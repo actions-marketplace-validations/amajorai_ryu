@@ -1,10 +1,11 @@
+import proofStyles from "./file-tree-theme-story.module.css";
 // Standalone browser story for the file-tree THEME path: the real
 // `useFileTreeThemeStyles` hook feeding a real `@pierre/trees` `<FileTree>`.
 //
 // This is the one part of the Pierre theming work that isn't a library-provided
-// option — trees has no light/dark mode of its own, so the hook resolves the
-// theme through `@pierre/diffs`' Shiki cache and pushes `--trees-theme-*` custom
-// properties onto the host element. Shiki's theme JSON only loads in a real
+// option, trees has no light/dark mode of its own, so the hook resolves the
+// theme through `@pierre/diffs`' Shiki cache and hands `--trees-theme-*` custom
+// properties (and the color scheme) to the host element's `style`. Shiki's theme JSON only loads in a real
 // browser (async `import()`), so a real Chromium is the only place this can be
 // proven.
 
@@ -41,8 +42,10 @@ async function resolveEveryCatalogTheme(): Promise<string[]> {
 	return failed;
 }
 
-(
-	window as unknown as { __resolveEveryCatalogTheme?: () => Promise<string[]> }
+/* SAFETY: This assignment publishes the actual locally declared resolveEveryCatalogTheme callback, whose complete return is Promise<string[]>. The optional private slot preserves the native browser Window and is not a decoded theme payload. */ (
+	window as typeof window & {
+		__resolveEveryCatalogTheme?: () => Promise<string[]>;
+	}
 ).__resolveEveryCatalogTheme = resolveEveryCatalogTheme;
 
 const PATHS = [
@@ -59,20 +62,23 @@ function ThemedTree() {
 		paths: PATHS,
 	});
 	return (
-		<FileTree
-			className="h-full w-full"
-			data-testid="tree"
-			model={model}
-			style={style}
-		/>
+		// Same seam as the Files panel: the hook's styles go on the tree host.
+		<div className="h-full w-full">
+			<FileTree
+				className="h-full w-full"
+				data-testid="tree"
+				model={model}
+				style={style}
+			/>
+		</div>
 	);
 }
 
 function Story() {
 	const prefs = useFileTreePrefs();
 	return (
-		<div style={{ padding: 24 }}>
-			<div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+		<div className={proofStyles.fixture1}>
+			<div className={proofStyles.fixture2}>
 				<button
 					data-testid="set-github-light"
 					onClick={() => setFileTreePrefs({ lightTheme: "github-light" })}
@@ -89,9 +95,9 @@ function Story() {
 				</button>
 			</div>
 			<div data-testid="pref">{prefs.lightTheme}</div>
-			{/* Keyed on the constructor-time options only — the same invariant the
+			{/* Keyed on the constructor-time options only, the same invariant the
 			    app relies on: a theme switch must NOT remount the tree. */}
-			<div style={{ height: 200 }}>
+			<div className={proofStyles.fixture3}>
 				<ThemedTree key={JSON.stringify(fileTreePrefsToOptions(prefs))} />
 			</div>
 		</div>

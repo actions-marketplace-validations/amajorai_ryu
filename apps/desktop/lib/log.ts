@@ -8,6 +8,8 @@
  *         log.error("[OAuth] callback failed:", err);
  */
 
+import { isNativeObjectLike } from "@ryu/ui/lib/native-primitive-observation.ts";
+
 type LogFn = (...args: unknown[]) => void;
 
 async function tauriLog(
@@ -21,7 +23,7 @@ async function tauriLog(
 		const fn_ = { trace, debug, info, warn, error }[level];
 		await fn_(message);
 	} catch {
-		// not in Tauri context — ignore
+		// Outside Tauri there is no log file; the console line already went out.
 	}
 }
 
@@ -31,7 +33,7 @@ function serialize(...args: unknown[]): string {
 			if (a instanceof Error) {
 				return `${a.message}\n${a.stack ?? ""}`;
 			}
-			if (typeof a === "object") {
+			if (a === null || isNativeObjectLike(a)) {
 				return JSON.stringify(a);
 			}
 			return String(a);
@@ -45,6 +47,7 @@ function makeLogger(
 ): LogFn {
 	return (...args: unknown[]) => {
 		consoleFn(...args);
+		// tauriLog catches its own failures, so this never drops a real error.
 		tauriLog(level, serialize(...args)).catch(() => undefined);
 	};
 }

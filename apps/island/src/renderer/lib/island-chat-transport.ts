@@ -4,8 +4,8 @@
 // the MAIN process (the renderer is cross-origin to Core, see main/ipc/core.ts).
 // The renderer can't fetch `/api/chat/stream` itself.
 //
-// What it buys: the main process already forwards the raw parsed SSE objects —
-// which ARE AI SDK `UIMessageChunk`s — over `core:streamPart`. Re-wrapping that
+// What it buys: the main process already forwards the raw parsed SSE objects,
+// which ARE AI SDK `UIMessageChunk`s, over `core:streamPart`. Re-wrapping that
 // event feed as a `ReadableStream<UIMessageChunk>` hands the island the exact
 // same message pipeline the desktop chat runs on. Tool calls, reasoning, file
 // parts, `data-*` widget parts and generated images all survive into
@@ -19,6 +19,7 @@ import type {
 	CoreStreamPartEvent,
 	CoreUiMessage,
 } from "../../shared/ipc.ts";
+import { validateCoreUiChunkStream } from "./core-stream-boundary.ts";
 
 /** Everything about a turn except its message history. */
 export type IslandTurnRequest = Omit<CoreChatStreamRequest, "messages">;
@@ -40,22 +41,20 @@ export interface IslandChatTransportOptions {
 }
 
 /**
- * Map a UIMessage to the wire shape. Parts are forwarded verbatim — that is what
+ * Map a UIMessage to the wire shape. Parts are forwarded verbatim, that is what
  * keeps prior tool calls in the model's view of the conversation on later turns.
  */
 function toCoreMessage(
 	message: UIMessage,
 	serverText: string | undefined
 ): CoreUiMessage {
-	const role = message.role as CoreUiMessage["role"];
+	const role = message.role;
 	if (serverText === undefined) {
-		return { id: message.id, role, parts: message.parts as unknown[] };
+		return { id: message.id, role, parts: message.parts };
 	}
 	// Substituted text replaces the text parts; non-text parts (attached images)
 	// are preserved so an image-plus-screen turn keeps both.
-	const nonText = (message.parts as { type?: string }[]).filter(
-		(part) => part?.type !== "text"
-	);
+	const nonText = message.parts.filter((part) => part?.type !== "text");
 	return {
 		id: message.id,
 		role,
@@ -84,7 +83,7 @@ export function createIslandChatTransport(
 			// replaced on subscribe
 		};
 
-		return new ReadableStream<UIMessageChunk>({
+		const rawStream = new ReadableStream<CoreStreamPartEvent["part"]>({
 			start(controller) {
 				const cleanup = (): void => {
 					offPart();
@@ -92,7 +91,7 @@ export function createIslandChatTransport(
 				};
 
 				const emitPart = (event: CoreStreamPartEvent): void => {
-					controller.enqueue(event.part as unknown as UIMessageChunk);
+					controller.enqueue(event.part);
 				};
 
 				const emitEnd = (event: CoreStreamEndEvent): void => {
@@ -155,7 +154,7 @@ export function createIslandChatTransport(
 							});
 						}
 					})
-					.catch((error: unknown) => {
+					.catch((error) => {
 						if (settled) {
 							return;
 						}
@@ -175,7 +174,7 @@ export function createIslandChatTransport(
 
 				abortSignal?.addEventListener("abort", () => {
 					// Only REQUEST the abort. Main tears down the fetch and emits the
-					// terminal `streamEnd`, which closes this controller — closing it
+					// terminal `streamEnd`, which closes this controller, closing it
 					// here instead would leave the chat runtime waiting forever.
 					if (streamId) {
 						window.island.core.abortStream(streamId).catch(() => {
@@ -194,6 +193,7 @@ export function createIslandChatTransport(
 				}
 			},
 		});
+		return validateCoreUiChunkStream(rawStream);
 	};
 
 	return {

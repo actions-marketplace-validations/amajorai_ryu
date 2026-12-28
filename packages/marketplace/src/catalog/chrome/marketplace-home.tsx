@@ -1,6 +1,14 @@
 "use client";
 
-import { Spinner } from "@ryu/ui/components/spinner.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import {
+	Empty,
+	EmptyContent,
+	EmptyDescription,
+	EmptyHeader,
+	EmptyTitle,
+} from "@ryu/ui/components/empty.tsx";
+import { Skeleton } from "@ryu/ui/components/skeleton.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import type { ComponentProps } from "react";
 import type {
@@ -54,20 +62,32 @@ export interface MarketplaceHomeRecommendations {
  */
 export default function MarketplaceHome({
 	className,
+	failed = false,
+	hideEmptyShelves = false,
 	loading = false,
+	onRetry,
 	recommendations,
 	shelves,
 }: {
 	className?: string;
+	/** The host's shelf feeds failed to load. With nothing to show, Home then says
+	 * so (and offers `onRetry`) instead of implying the store is empty. */
+	failed?: boolean;
+	/** Drop shelves that finished loading with no items, so the page-level
+	 * `Empty` is the only empty state. Desktop and the public web both opt in;
+	 * off by default for hosts that want every canonical shelf mounted. */
+	hideEmptyShelves?: boolean;
 	loading?: boolean;
+	onRetry?: () => void;
 	recommendations: MarketplaceHomeRecommendations;
 	shelves: MarketplaceHomeShelf[];
 }) {
 	const shelvesByKey = new Map(shelves.map((shelf) => [shelf.key, shelf]));
-	// Every host supplies data, never layout. Missing/empty data still leaves the
-	// canonical shelf mounted, so a failed or signed-out feed cannot make Home
-	// change shape on one surface but not the other.
-	const orderedShelves = MARKETPLACE_HOME_SHELVES.map(
+	// Every host supplies data, never layout. By default missing/empty data still
+	// leaves the canonical shelf mounted, so a failed or signed-out feed cannot
+	// make Home change shape on one surface but not the other. A host may opt out
+	// with `hideEmptyShelves`, which drops shelves that loaded with no items.
+	const canonicalShelves = MARKETPLACE_HOME_SHELVES.map(
 		(definition) =>
 			shelvesByKey.get(definition.key) ?? {
 				items: [],
@@ -75,6 +95,11 @@ export default function MarketplaceHome({
 				loading,
 			}
 	);
+	const orderedShelves = hideEmptyShelves
+		? canonicalShelves.filter(
+				(shelf) => shelf.loading || shelf.items.length > 0
+			)
+		: canonicalShelves;
 
 	return (
 		<div
@@ -86,6 +111,33 @@ export default function MarketplaceHome({
 				{orderedShelves.map((shelf) => (
 					<MarketplaceHomeShelfView key={shelf.key} shelf={shelf} />
 				))}
+				{orderedShelves.length === 0 && failed ? (
+					<Empty data-slot="marketplace-home-error" spacing="snug">
+						<EmptyHeader>
+							<EmptyTitle>Couldn't load the Marketplace</EmptyTitle>
+							{onRetry ? null : (
+								<EmptyDescription>
+									Reload the page, or browse a category above.
+								</EmptyDescription>
+							)}
+						</EmptyHeader>
+						{onRetry ? (
+							<EmptyContent>
+								<Button onClick={onRetry} size="sm" variant="outline">
+									Try again
+								</Button>
+							</EmptyContent>
+						) : null}
+					</Empty>
+				) : null}
+				{orderedShelves.length === 0 && !failed ? (
+					<Empty data-slot="marketplace-home-empty" spacing="snug">
+						<EmptyHeader>
+							<EmptyTitle>Nothing to show here yet</EmptyTitle>
+							<EmptyDescription>Browse a category above.</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
+				) : null}
 			</div>
 		</div>
 	);
@@ -114,18 +166,23 @@ function MarketplaceHomeShelfView({ shelf }: { shelf: MarketplaceHomeShelf }) {
 						<StoreCatalogCard {...item} key={item.id} />
 					))}
 				</StoreCardGrid>
-			) : (
-				<div
-					className="flex min-h-16 items-center justify-center rounded-lg border border-dashed px-4 text-muted-foreground text-sm"
+			) : null}
+			{shelf.items.length === 0 && shelf.loading ? (
+				<div aria-busy="true" data-slot="marketplace-home-loading">
+					<StoreCardGrid>
+						<Skeleton className="h-20" radius="row" />
+						<Skeleton className="h-20" radius="row" />
+					</StoreCardGrid>
+				</div>
+			) : null}
+			{shelf.items.length === 0 && !shelf.loading ? (
+				<p
+					className="text-detail text-muted-foreground"
 					data-slot="marketplace-home-empty"
 				>
-					{shelf.loading ? (
-						<Spinner className="size-4" />
-					) : (
-						<span>{shelf.emptyLabel ?? definition.emptyLabel}</span>
-					)}
-				</div>
-			)}
+					{shelf.emptyLabel ?? definition.emptyLabel}
+				</p>
+			) : null}
 		</section>
 	);
 }

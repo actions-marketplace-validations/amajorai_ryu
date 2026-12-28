@@ -1,7 +1,7 @@
 import {
 	type DocLinkItem,
 	setDocLinkProvider,
-} from "@ryu/ui/lib/editor-doc-links";
+} from "@ryu/ui/lib/editor-doc-links.ts";
 import { useEffect, useRef } from "react";
 import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
@@ -20,7 +20,7 @@ const MAX_SUGGESTIONS = 20;
  * on click, and navigation opens the target's editor tab.
  *
  * The provider is a single global seam in `@ryu/ui`, so the most-recently-mounted
- * document editor wins — fine for the common single-Space workflow. Mount this in
+ * document editor wins, fine for the common single-Space workflow. Mount this in
  * the page editor.
  */
 export function useRegisterDocLinks(spaceId: string): void {

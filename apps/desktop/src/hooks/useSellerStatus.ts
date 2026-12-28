@@ -7,7 +7,7 @@
 //
 // Onboarding opens a Stripe-hosted Express URL externally (KYC). Payout state is
 // materialized from the `account.updated` webhook, so the hook refetches on
-// window focus — landing back after Stripe onboarding flips payoutsEnabled
+// window focus, landing back after Stripe onboarding flips payoutsEnabled
 // without a manual reload.
 
 import { useCallback, useEffect, useState } from "react";
@@ -17,6 +17,7 @@ import {
 	type SellerError,
 	type SellerStatus,
 	startOnboarding,
+	toSellerError,
 } from "@/src/lib/api/seller.ts";
 
 interface UseSellerStatus {
@@ -57,12 +58,13 @@ export function useSellerStatus(): UseSellerStatus {
 			setStatus(data);
 			setError(null);
 		} catch (e) {
-			setError(e as SellerError);
+			setError(toSellerError(e));
 		} finally {
 			setLoading(false);
 		}
 	}, []);
 
+	// `refresh` records its own failure in `error`, so these catches see nothing.
 	useEffect(() => {
 		refresh().catch(() => undefined);
 	}, [refresh]);

@@ -1,4 +1,4 @@
-// Reactive failover — "my agent just hit its cap; retry the turn on whichever
+// Reactive failover: "my agent just hit its cap; retry the turn on whichever
 // plan still has room".
 //
 // Sits next to FallbackRulesSection because they share a home for a reason, but
@@ -13,7 +13,7 @@
 // Kernel-owned rather than an apps-store app's settings tab, for the same reason
 // spelled out in FallbackRulesSection: an app-registered tab inherits the app's
 // enablement, so disabling the app would leave turns still being rerouted with
-// no UI left to explain why. That trap is sharper here — this feature acts at
+// no UI left to explain why. That trap is sharper here, this feature acts at
 // the exact moment the user is least able to see what happened.
 //
 // One thing the copy must be honest about: an ACP agent owns its own session
@@ -22,18 +22,28 @@
 // real downgrade and it is why this ships off by default with a notify-only
 // setting to try first.
 
-import { Label } from "@ryu/ui/components/label";
-import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
+import { translate as tl } from "@ryu/i18n/core";
+import { formatPercent } from "@ryu/i18n/format-percent";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
+import {
+	ToggleGroup,
+	ToggleGroupItem,
+} from "@ryu/ui/components/toggle-group.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { sileo } from "sileo";
+import { CaptionInfo } from "@/src/components/gateway/quiet.tsx";
 import {
 	SettingsCard,
+	SettingsGroup,
+	SettingsItem,
 	SettingsSection,
 } from "@/src/components/settings/shared/settings-items.tsx";
 import { useAgents } from "@/src/hooks/useAgents.ts";
+import { useSubscriptions } from "@/src/hooks/useSubscriptions.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import type { RetryPolicy, RetryPolicyView } from "@/src/lib/api/routing.ts";
 import {
@@ -43,22 +53,26 @@ import {
 } from "@/src/lib/api/routing.ts";
 
 /** A human name for an agent id, mirroring Core's own note text. */
-const AGENT_LABELS: Record<string, string> = {
-	"acp:claude": "Claude",
-	"acp:codex": "Codex",
-	"acp:copilot": "Copilot",
-	"acp:glm": "GLM",
-	"acp:grok": "Grok",
-};
+const AGENT_LABELS = new Map<string, string>([
+	["acp:claude", "Claude"],
+	["acp:codex", "Codex"],
+	["acp:copilot", "Copilot"],
+	["acp:glm", "GLM"],
+	["acp:grok", "Grok"],
+]);
 
-function agentLabel(id: string): string {
-	return AGENT_LABELS[id] ?? id.replace(/^acp:/, "");
+/**
+ * The candidate's name: Core's own label from the subscriptions listing when it
+ * lists that id, else the static name, else the bare id.
+ */
+function agentLabel(id: string, listed: ReadonlyMap<string, string>): string {
+	return listed.get(id) ?? AGENT_LABELS.get(id) ?? id.replace(/^acp:/, "");
 }
 
 /**
  * The auto-retry card for the Gateway dialog's "Model routing" section.
  *
- * Every control writes immediately — there is no save button — matching the
+ * Every control writes immediately (there is no save button) matching the
  * other cards in this dialog.
  */
 export function AutoRetrySection({
@@ -71,6 +85,14 @@ export function AutoRetrySection({
 	const queryClient = useQueryClient();
 	const { agents } = useAgents();
 	const installed = new Set(agents.map((a) => a.id));
+	// Product names only (never account names), so the listing skips usage.
+	const subscriptions = useSubscriptions({ target, usage: "none" });
+	const listedLabels = new Map(
+		(subscriptions.data?.providers ?? []).map((provider) => [
+			provider.providerId,
+			provider.label,
+		])
+	);
 
 	const policyQuery = useQuery({
 		queryKey: ["retry-policy", target.url],
@@ -98,14 +120,21 @@ export function AutoRetrySection({
 	});
 
 	const policy = policyQuery.data?.policy ?? defaultRetryPolicy();
-	// Which agents may be named as candidates — served by Core, which owns the
+	// Which agents may be named as candidates, served by Core, which owns the
 	// window readers, so this form can never offer a plan whose headroom cannot
 	// actually be read. Narrowed to the ones this node has installed: an agent
 	// you never set up would report "not logged in" and never be picked anyway.
-	const pool = (policyQuery.data?.subscription_agents ?? []).filter((id) =>
-		installed.has(id)
-	);
-	const disabled = !canConfigure || save.isPending;
+	const pool = (policyQuery.data?.subscription_agents ?? [])
+		.filter((id) => installed.has(id))
+		.sort((left, right) => {
+			const leftOrder = policy.candidates.indexOf(left);
+			const rightOrder = policy.candidates.indexOf(right);
+			return (
+				(leftOrder < 0 ? Number.MAX_SAFE_INTEGER : leftOrder) -
+				(rightOrder < 0 ? Number.MAX_SAFE_INTEGER : rightOrder)
+			);
+		});
+	const disabled = !canConfigure || save.isPending || !policyQuery.isSuccess;
 
 	const commit = useCallback(
 		(patch: Partial<RetryPolicy>) => save.mutate({ ...policy, ...patch }),
@@ -121,53 +150,62 @@ export function AutoRetrySection({
 
 	return (
 		<SettingsSection
-			caption="Only runs when a turn actually fails, and only after Core re-reads the vendor's own 5-hour and weekly windows to confirm the plan really is out of room, so an unrelated failure never moves you off your agent."
+			caption={
+				<CaptionInfo
+					detail={
+						"Only runs when a turn actually fails, and only after Core re-reads the vendor's own 5-hour and weekly windows to confirm the plan really is out of room, so an unrelated failure never moves you off your agent."
+					}
+				>
+					{"Runs only when a turn fails and the plan is confirmed out of room."}
+				</CaptionInfo>
+			}
 			title="Auto-retry on another plan"
 		>
+			{policyQuery.isError ? (
+				<SettingsGroup>
+					<SettingsItem
+						actions={
+							<Button
+								onClick={() => void policyQuery.refetch()}
+								size="sm"
+								variant="ghost"
+							>
+								Retry auto-retry settings
+							</Button>
+						}
+						title={
+							<span role="alert">Could not load auto-retry settings.</span>
+						}
+					/>
+				</SettingsGroup>
+			) : null}
 			{policyQuery.isLoading ? (
 				<SettingsCard>
-					<Spinner />
+					<SkeletonRows />
 				</SettingsCard>
 			) : (
-				<div className="space-y-2">
-					<SettingsCard>
-						<div className="flex items-center justify-between gap-3">
-							<div className="space-y-1">
-								<Label htmlFor="auto-retry-enabled">
+				<>
+					<SettingsGroup>
+						<SettingsItem
+							actions={
+								<Switch
+									aria-label="Retry a capped turn on another subscription"
+									checked={policy.enabled}
+									disabled={disabled}
+									id="auto-retry-enabled"
+									onCheckedChange={(enabled) => commit({ enabled })}
+								/>
+							}
+							description="When the plan running a turn hits its cap, run that turn again on whichever of your other subscriptions has the most room left. The retry continues from Ryu's copy of the conversation, not the agent's own session, so it can lose vendor-side context."
+							title={
+								<label htmlFor="auto-retry-enabled">
 									Retry on another subscription
-								</Label>
-								<p className="text-muted-foreground text-xs">
-									When the plan running a turn hits its cap, run that turn again
-									on whichever of your other subscriptions has the most room
-									left. The retry continues from Ryu's copy of the conversation,
-									not the agent's own session, so it can lose vendor-side
-									context.
-								</p>
-							</div>
-							<Switch
-								aria-label="Retry a capped turn on another subscription"
-								checked={policy.enabled}
-								disabled={disabled}
-								id="auto-retry-enabled"
-								onCheckedChange={(enabled) => commit({ enabled })}
-							/>
-						</div>
-					</SettingsCard>
-
-					{policy.enabled ? (
-						<>
-							<SettingsCard>
-								<div className="flex items-center justify-between gap-3">
-									<div className="space-y-1">
-										<Label htmlFor="auto-retry-notify-only">
-											Just tell me — don't retry
-										</Label>
-										<p className="text-muted-foreground text-xs">
-											Show which plan had room (or when the first window
-											reopens) and leave the turn failed. Worth running for a
-											few days before letting it rewrite turns.
-										</p>
-									</div>
+								</label>
+							}
+						/>
+						{policy.enabled ? (
+							<SettingsItem
+								actions={
 									<Switch
 										aria-label="Notify only, do not retry"
 										checked={policy.notify_only}
@@ -175,68 +213,91 @@ export function AutoRetrySection({
 										id="auto-retry-notify-only"
 										onCheckedChange={(notify_only) => commit({ notify_only })}
 									/>
-								</div>
-							</SettingsCard>
-
-							<SettingsCard>
-								<div className="space-y-2">
-									<Label>Plans it may move to</Label>
-									<p className="text-muted-foreground text-xs">
-										{pool.length === 0
-											? "No subscription agents with readable usage windows are set up on this node yet."
-											: "Pick none to use any plan with room. Picking some makes them a priority order. The first one listed that has room wins."}
-									</p>
-									<div className="flex flex-wrap gap-2 pt-1">
+								}
+								description="Show which plan had room (or when the first window reopens) and leave the turn failed. Worth running for a few days before letting it rewrite turns."
+								title={
+									<label htmlFor="auto-retry-notify-only">
+										Just tell me — don't retry
+									</label>
+								}
+							/>
+						) : null}
+						{policy.enabled ? (
+							<SettingsItem
+								description={
+									pool.length === 0
+										? "No subscription agents with readable usage windows are set up on this node yet."
+										: "Pick none to use any plan with room. Picking some makes them a priority order. The first one listed that has room wins."
+								}
+								title="Plans it may move to"
+							>
+								{pool.length > 0 ? (
+									<ToggleGroup
+										aria-label="Plans it may move to"
+										className="flex-wrap pb-1"
+										multiple
+										onValueChange={(values: string[]) => {
+											const toggled =
+												pool.find(
+													(id) =>
+														values.includes(id) !==
+														policy.candidates.includes(id)
+												) ?? null;
+											if (toggled) {
+												toggleCandidate(toggled);
+											}
+										}}
+										spacing={1}
+										value={policy.candidates}
+										variant="default"
+									>
 										{pool.map((id) => {
-											const picked = policy.candidates.includes(id);
 											const order = policy.candidates.indexOf(id) + 1;
 											return (
-												<button
-													aria-pressed={picked}
-													className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-														picked
-															? "border-primary bg-primary/10 text-foreground"
-															: "border-border text-muted-foreground hover:text-foreground"
-													}`}
+												<ToggleGroupItem
+													className="h-8 rounded-lg px-2 font-normal text-muted-foreground text-sm aria-pressed:bg-accent aria-pressed:text-foreground"
 													disabled={disabled}
 													key={id}
-													onClick={() => toggleCandidate(id)}
-													type="button"
+													value={id}
 												>
-													{picked ? `${order}. ` : ""}
-													{agentLabel(id)}
-												</button>
+													{order > 0 ? `${order}. ` : ""}
+													{agentLabel(id, listedLabels)}
+												</ToggleGroupItem>
 											);
 										})}
-									</div>
-								</div>
-							</SettingsCard>
+									</ToggleGroup>
+								) : null}
+							</SettingsItem>
+						) : null}
+					</SettingsGroup>
 
+					{policy.enabled ? (
+						<div className="space-y-1.5">
 							<SettingsCard>
-								<div className="space-y-2">
-									<p className="text-muted-foreground text-xs">
-										Also the bar a plan has to clear to receive a retry, so
-										raising it both catches a cap sooner and refuses plans that
-										are nearly out themselves.
-									</p>
-									<FluidSlider
-										aria-label="Percent left below which a window counts as spent"
-										disabled={disabled}
-										format={(v) => `${v}% left`}
-										label="Count a window as spent below"
-										max={25}
-										min={0}
-										onValueChange={(spent_below_percent) =>
-											commit({ spent_below_percent })
-										}
-										step={1}
-										value={policy.spent_below_percent}
-									/>
-								</div>
+								<FluidSlider
+									aria-label="Percent left below which a window counts as spent"
+									disabled={disabled}
+									format={(v) =>
+										tl("{percent} left", { percent: formatPercent(v / 100) })
+									}
+									label="Count a window as spent below"
+									max={25}
+									min={0}
+									onValueChange={(spent_below_percent) =>
+										commit({ spent_below_percent })
+									}
+									step={1}
+									value={policy.spent_below_percent}
+								/>
 							</SettingsCard>
-						</>
+							<p className="px-3 text-muted-foreground text-xs leading-snug">
+								Also the bar a plan has to clear to receive a retry, so raising
+								it both catches a cap sooner and refuses plans that are nearly
+								out themselves.
+							</p>
+						</div>
 					) : null}
-				</div>
+				</>
 			)}
 		</SettingsSection>
 	);

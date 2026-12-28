@@ -4,8 +4,8 @@
 // the ACTIVE source advertises, not a fixed low→xhigh ladder.
 //
 // Two sources feed it and neither is hardcoded here:
-//   - a Pi PROVIDER row  — `catalog.thinkingLevels` (use-universal-picker.ts),
-//   - an external ACP AGENT — its own `select` config option, classified by
+//   - a Pi PROVIDER row, `catalog.thinkingLevels` (use-universal-picker.ts),
+//   - an external ACP AGENT, its own `select` config option, classified by
 //     `isReasoningOption` in packages/blocks/src/composer/composer-acp-sections.ts.
 //
 // Both arrive as a `ComposerSettingsSection` whose `items` are already in the
@@ -19,11 +19,11 @@
 // purple across whatever levels the source advertises, so the top detent is
 // always the top of the ramp regardless of how many there are. That ramp lives
 // in `@/src/lib/level-ramp.ts` because every stepped level slider in the app
-// (Detail level, Interface level) paints with it — and because its top stop is a
+// (Detail level, Interface level) paints with it, and because its top stop is a
 // CSS variable the use site must declare (`LEVEL_RAMP_CLASS`), which is only
 // safe to copy around if the class and the function ship together.
 
-import { RangeSlider } from "@ryu/ui/components/motion/range-slider";
+import { RangeSlider } from "@ryu/ui/components/motion/range-slider.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { useCallback } from "react";
 import type { ComposerSettingsSection } from "@/components/agent-elements/input/composer-settings-menu.tsx";
@@ -72,10 +72,10 @@ export function EffortSliderRow({
 			onKeyDown={(e) => e.stopPropagation()}
 		>
 			<div className="flex items-center justify-between gap-2">
-				<span className="text-[13px] text-muted-foreground">
+				<span className="text-(length:--text-detail) text-muted-foreground">
 					{section.label}
 				</span>
-				<span className="max-w-[140px] truncate text-[13px] text-foreground">
+				<span className="text-(length:--text-detail) max-w-[140px] truncate text-foreground">
 					{active?.name}
 				</span>
 			</div>
@@ -95,9 +95,9 @@ export function EffortSliderRow({
 					{items.map((item, i) => (
 						<span
 							className={cn(
-								"flex-1 truncate text-[10px] leading-none",
-								i === 0 && "text-left",
-								i === items.length - 1 && "text-right",
+								"flex-1 truncate text-xs leading-none",
+								i === 0 && "text-start",
+								i === items.length - 1 && "text-end",
 								i > 0 && i < items.length - 1 && "text-center",
 								i === activeIndex
 									? "text-foreground"

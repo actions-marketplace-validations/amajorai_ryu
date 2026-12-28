@@ -1,6 +1,6 @@
 // apps/desktop/src/lib/features.test.ts
 //
-// Tests for the sidebar feature-toggle store — the thin, friendly layer over the
+// Tests for the sidebar feature-toggle store, the thin, friendly layer over the
 // hidden-sections / hidden-chrome localStorage sets that Onboarding, Settings →
 // Features, and the sidebar Customize dialog all read and write.
 //
@@ -12,7 +12,7 @@
 // later un-hide is never re-applied.
 //
 // `features.ts` runs `seedDefault*` at module load (touching localStorage), so
-// register happy-dom and import it dynamically afterwards — mirroring
+// register happy-dom and import it dynamically afterwards, mirroring
 // `useDownloadsStore.test.ts`. Real `track()` is a no-op in test (no POSTHOG_KEY),
 // so analytics is intentionally left unmocked.
 
@@ -21,8 +21,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 // `isRegistered` is the registrator's OWN state, and it is the only thing
 // `register()` actually checks before throwing. The previous guard tested
 // `globalThis.window`, which is a different question: bun runs every file in this
-// package in ONE process, so the registrator module — and its private
-// `#registered` flag — is shared across files while `globalThis.window` is not a
+// package in ONE process, so the registrator module, and its private
+// `#registered` flag, is shared across files while `globalThis.window` is not a
 // reliable proxy for it. The result was "Happy DOM has already been globally
 // registered" thrown from whichever file happened to be evaluated second,
 // failing 25 tests across 9 files that all pass individually.
@@ -115,7 +115,7 @@ describe("setFeatureEnabled", () => {
 		persistHiddenSections(new Set(["workflows"]));
 		// This surface, holding no knowledge of that, disables "spaces".
 		setFeatureEnabled("spaces", false);
-		// Both must be hidden — the fresh read merged, it did not overwrite.
+		// Both must be hidden, the fresh read merged, it did not overwrite.
 		const hidden = loadHiddenSections();
 		expect(hidden.has("workflows")).toBe(true);
 		expect(hidden.has("spaces")).toBe(true);
@@ -154,7 +154,7 @@ describe("seedDefaultHiddenSections", () => {
 		// Only the newly-introduced "engines" gets freshly hidden.
 		expect(loadHiddenSections().has("engines")).toBe(true);
 		// The already-seeded ones were NOT re-added (hidden set still lacks them).
-		expect(loadHiddenSections().has("meetings" as never)).toBe(false);
+		expect(loadHiddenSections().has("meetings")).toBe(false);
 	});
 
 	test("is a no-op when the ledger already covers every default", () => {
@@ -179,5 +179,42 @@ describe("hidden-chrome set (parallel store)", () => {
 	test("corrupt chrome JSON falls back to an empty set", () => {
 		localStorage.setItem(CHROME_HIDDEN_KEY, "@@@");
 		expect(loadHiddenChrome().size).toBe(0);
+	});
+});
+
+describe("hidden-key storage admission", () => {
+	test("keeps every string key, including unknown names and duplicates", () => {
+		const keys = [
+			"",
+			"future.section",
+			"constructor",
+			"__proto__",
+			"équipe",
+			"future.section",
+		];
+		for (const key of [SECTION_HIDDEN_KEY, CHROME_HIDDEN_KEY]) {
+			localStorage.setItem(key, JSON.stringify(keys));
+		}
+		expect([...loadHiddenSections()]).toEqual([...new Set(keys)]);
+		expect([...loadHiddenChrome()]).toEqual([...new Set(keys)]);
+	});
+
+	test("rejects scalar and mixed-cell preferences without throwing or rewriting storage", () => {
+		for (const raw of ['"skills"', '["skills", 7]', "[null]", "{}"]) {
+			localStorage.setItem(SECTION_HIDDEN_KEY, raw);
+			localStorage.setItem(CHROME_HIDDEN_KEY, raw);
+			expect([...loadHiddenSections()]).toEqual([]);
+			expect([...loadHiddenChrome()]).toEqual([]);
+			expect(localStorage.getItem(SECTION_HIDDEN_KEY)).toBe(raw);
+			expect(localStorage.getItem(CHROME_HIDDEN_KEY)).toBe(raw);
+		}
+	});
+
+	test("does not write defaults when the seeded ledger has invalid cells", () => {
+		const raw = '["skills", 7]';
+		localStorage.setItem(HIDDEN_SEEDED_KEY, raw);
+		seedDefaultHiddenSections();
+		expect(localStorage.getItem(HIDDEN_SEEDED_KEY)).toBe(raw);
+		expect(localStorage.getItem(SECTION_HIDDEN_KEY)).toBeNull();
 	});
 });

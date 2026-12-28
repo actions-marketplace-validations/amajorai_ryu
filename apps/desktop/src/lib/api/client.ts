@@ -1,19 +1,33 @@
+import {
+	type AppResponseValue,
+	appResponseValueSchema,
+} from "@ryuhq/core-client/app-request-json";
+import { mayAttachAccountJwt as sharedMayAttachAccountJwt } from "@ryuhq/protocol/account-jwt-gate";
+import type { z } from "zod";
 // apps/desktop/src/lib/api/client.ts
 //
 // Shared HTTP plumbing for the typed Core/Gateway client modules. Every domain
 // module (agents, system, engines, chat, ...) builds on these helpers so bearer
 // auth and base-URL handling live in exactly one place. The base URL + token
 // always come from the node store (`getActiveNode()` -> { url, token, userJwt }), never
-// hardcoded — Core listens on :7980 but the active node may be remote.
+// hardcoded, Core listens on :7980 but the active node may be remote.
 
-import { TOKEN_KEY } from "@/lib/auth-client.ts";
 import {
 	isDevMetricsEnabled,
 	normalizePath,
 	recordHttpSample,
 } from "@/src/lib/dev-metrics.ts";
+import { isLinkAddedNode } from "@/src/lib/link-added-nodes.ts";
 import { getRealtimeJwt } from "@/src/lib/realtime/jwt.ts";
 import type { Node } from "@/src/store/useNodeStore.ts";
+import { ApiError, appDisabledFromBody } from "./client-api-error.ts";
+import { parseApiErrorBody } from "./client-errors.ts";
+import { identityHeaders } from "./client-identity.ts";
+
+export { ApiError, AppDisabledError } from "./client-api-error.ts";
+export { currentClientId, identityHeaders } from "./client-identity.ts";
+export { type JsonBody, readJsonBody } from "./client-json-body.ts";
+export { BUYER_TOKEN_HEADER, buyerTokenHeader } from "./client-transport.ts";
 
 export const USER_JWT_HEADER = "x-ryu-user-jwt";
 
@@ -21,8 +35,75 @@ export const USER_JWT_HEADER = "x-ryu-user-jwt";
 export interface ApiTarget {
 	token: string | null;
 	url: string;
-	/** Managed-node user JWT; not a node secret and never persisted as one. */
+	/** Managed-node delegation, retained under the legacy field name. */
 	userJwt?: string | null;
+}
+
+/** Never send a general account JWT to a target with no admission credential. */
+export function maySendUserIdentity(target: ApiTarget): boolean {
+	return Boolean(target.token?.trim() || target.userJwt?.trim());
+}
+
+/**
+ * Whether the signed-in, account-wide JWT may be attached for `target`. The
+ * node must hold an admission credential ({@link maySendUserIdentity}) and be
+ * reached over a confidential transport: `https:`, or plain `http:` only to this
+ * machine. Over cleartext `http:` to another host, anyone on the path could read
+ * the token and replay it. A managed delegation in `target.userJwt` is a
+ * separate, node-bound credential that this check does not govern.
+ *
+ * A node saved from a `ryu://nodes/connect` link never qualifies
+ * (`link-added-nodes.ts`): the link supplied its address and its token, so
+ * neither says whose server it is. The rule itself is the shared
+ * `@ryuhq/protocol/account-jwt-gate`, the one mobile and the extension use.
+ *
+ * Residual: a node the user added by hand over `https:` still receives the
+ * account JWT, whoever runs it, and Core still admits that JWT as a bearer on
+ * the user's managed nodes. Closing that needs a node-audience bound
+ * credential checked by Core.
+ */
+export function mayAttachAccountJwt(target: ApiTarget): boolean {
+	return sharedMayAttachAccountJwt({
+		addedByLink: isLinkAddedNode(target.url),
+		delegation: target.userJwt,
+		token: target.token,
+		url: target.url,
+	});
+}
+
+/**
+ * The signed-in account JWT for a transport that attaches it as an extra header
+ * instead of through {@link requestHeaders} (chat streams), or `null` when
+ * {@link mayAttachAccountJwt} refuses the target. Realtime joins and WebSocket
+ * tickets use {@link realtimeJwtForTarget}.
+ */
+export async function accountJwtForTarget(
+	target: ApiTarget
+): Promise<string | null> {
+	if (!mayAttachAccountJwt(target)) {
+		return null;
+	}
+	return await getRealtimeJwt();
+}
+
+/** The target's own node-bound managed delegation, or `null`. */
+export function managedDelegationFor(target: ApiTarget): string | null {
+	return target.userJwt?.trim() ? target.userJwt : null;
+}
+
+/**
+ * The identity JWT a realtime join or WebSocket ticket carries for `target`.
+ * Realtime replaces the target's `userJwt` with this value, so where
+ * {@link mayAttachAccountJwt} withholds the account JWT the target's own
+ * managed delegation is kept instead of being stripped.
+ */
+export async function realtimeJwtForTarget(
+	target: ApiTarget
+): Promise<string | null> {
+	if (!mayAttachAccountJwt(target)) {
+		return managedDelegationFor(target);
+	}
+	return await getRealtimeJwt();
 }
 
 /** Narrow a full node (or any url/token pair) down to an {@link ApiTarget}. */
@@ -38,14 +119,14 @@ export function toTarget(
 
 /**
  * Build request headers for a direct-fetch call site. A node bearer wins; a
- * managed target may fall back to its short-lived user JWT and carries that JWT
+ * managed target may fall back to its short-lived node delegation and carries it
  * in the explicit identity header as well.
  */
 export function makeHeaders(
 	token: string | null,
 	userJwt: string | null = null
-): Record<string, string> {
-	const headers: Record<string, string> = {
+) {
+	const headers: RequestInit["headers"] = {
 		"Content-Type": "application/json",
 	};
 	const admissionBearer = token ?? userJwt;
@@ -64,7 +145,7 @@ export function apiUrl(target: ApiTarget, path: string): string {
 	const suffix = path.startsWith("/") ? path : `/${path}`;
 	// An empty base silently produced a SAME-ORIGIN relative URL. On the webapp
 	// that is app.ryuhq.com, whose nginx SPA fallback answers any unknown path
-	// with index.html and a 200 — so the caller parsed HTML as JSON and surfaced
+	// with index.html and a 200, so the caller parsed HTML as JSON and surfaced
 	// "JSON.parse: unexpected character at line 1 column 1" instead of anything
 	// pointing at the real problem (no node URL). Fail loudly instead.
 	if (!base) {
@@ -82,6 +163,8 @@ export interface RequestOptions {
 	headers?: Record<string, string>;
 	method?: string;
 	signal?: AbortSignal;
+	/** Send no bearer or identity headers for public endpoints such as /api/health. */
+	skipAuthentication?: boolean;
 	/** Skip the control-plane JWT exchange for node-local liveness probes. */
 	skipUserJwt?: boolean;
 }
@@ -96,123 +179,9 @@ export type AuthenticatedFetchOptions = Omit<RequestInit, "headers"> & {
 	headers?: RequestHeaderOverrides;
 	/** Standalone local bootstrap has no control-plane session to exchange. */
 	skipUserJwt?: boolean;
+	/** Send no bearer or identity headers for public endpoints such as /api/health. */
+	skipAuthentication?: boolean;
 };
-
-/**
- * The dedicated header carrying the user's CONTROL-PLANE (Better-Auth) session
- * bearer to Core on a Marketplace install for optional account-aware operations.
- * Kept distinct from `Authorization`
- * (which holds the Core node token, a machine secret the control plane does not
- * recognize as a user). Core forwards this to the Marketplace install handoff when present.
- */
-export const BUYER_TOKEN_HEADER = "X-Ryu-Buyer-Token";
-
-/** Only a Core running on this machine may receive the control-plane session. */
-function isLoopbackTarget(url: string): boolean {
-	try {
-		const parsed = new URL(url);
-		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-			return false;
-		}
-		if (parsed.username || parsed.password) {
-			return false;
-		}
-		const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-		if (hostname === "localhost" || hostname === "::1") {
-			return true;
-		}
-		const octets = hostname.split(".");
-		return (
-			octets.length === 4 &&
-			octets.every(
-				(octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255
-			) &&
-			octets[0] === "127"
-		);
-	} catch {
-		return false;
-	}
-}
-
-/**
- * Build the buyer-token header from the signed-in control-plane session token,
- * but only for a loopback Core target. A remote or malformed target gets no
- * session credential; the node token remains the only credential sent there.
- */
-export function buyerTokenHeader(
-	target: Pick<ApiTarget, "url">
-): Record<string, string> {
-	if (!isLoopbackTarget(target.url)) {
-		return {};
-	}
-	try {
-		const token = localStorage.getItem(TOKEN_KEY);
-		if (token) {
-			return { [BUYER_TOKEN_HEADER]: token };
-		}
-	} catch {
-		// No storage — install proceeds anonymously.
-	}
-	return {};
-}
-
-/** localStorage key for this install's stable, randomly-generated client id. */
-const CLIENT_ID_KEY = "ryu_client_id";
-/** localStorage key the app store persists the signed-in OIDC user under. */
-const OIDC_USER_KEY = "ryu_oidc_user";
-
-/** Stable per-install id, generated once and persisted. Used to dedup presence. */
-function clientId(): string {
-	try {
-		let id = localStorage.getItem(CLIENT_ID_KEY);
-		if (!id) {
-			id =
-				typeof crypto?.randomUUID === "function"
-					? crypto.randomUUID()
-					: `desktop-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-			localStorage.setItem(CLIENT_ID_KEY, id);
-		}
-		return id;
-	} catch {
-		return "desktop-unknown";
-	}
-}
-
-/** This install's stable client id (the value sent as `X-Ryu-Client-Id`). */
-export function currentClientId(): string {
-	return clientId();
-}
-
-/**
- * Self-declared presence identity headers, sent on every Core request so the
- * node's connections registry can show "who is connected" (see
- * apps/core/src/connections). This is ATTRIBUTION, not authentication: the node
- * token in `Authorization` is the real trust boundary; these are display labels
- * a node operator can see. User fields are URL-encoded so a non-ASCII display
- * name is still a valid HTTP header value (Core percent-decodes them).
- */
-export function identityHeaders(): Record<string, string> {
-	const headers: Record<string, string> = {
-		"X-Ryu-Client-Id": clientId(),
-		"X-Ryu-Client-Label": "Desktop",
-		"X-Ryu-Surface": "desktop",
-	};
-	try {
-		const raw = localStorage.getItem(OIDC_USER_KEY);
-		if (raw) {
-			const user = JSON.parse(raw) as { name?: string; email?: string };
-			if (user.email) {
-				headers["X-Ryu-User-Id"] = encodeURIComponent(user.email);
-			}
-			if (user.name) {
-				headers["X-Ryu-User-Name"] = encodeURIComponent(user.name);
-			}
-		}
-	} catch {
-		// Not signed in / no storage — presence still works, just shows as anonymous.
-	}
-	return headers;
-}
 
 /**
  * The header carrying the signed-in human's VERIFIED identity to Core on every
@@ -241,12 +210,18 @@ const PROTECTED_REQUEST_HEADERS = new Set([
  * via the cached, single-flight {@link getRealtimeJwt}. Returns `{}` when signed
  * out or the control plane is unreachable, so a local-first single-user node
  * keeps working with just its node token (Core then falls back to full trust).
+ * A managed delegation is sent as is; the account JWT only where
+ * {@link mayAttachAccountJwt} allows it.
  */
 async function verifiedUserHeader(
-	managedUserJwt?: string | null
+	target: ApiTarget
 ): Promise<Record<string, string>> {
+	const managedUserJwt = target.userJwt;
 	if (managedUserJwt?.trim()) {
 		return { [USER_JWT_HEADER]: managedUserJwt };
+	}
+	if (!mayAttachAccountJwt(target)) {
+		return {};
 	}
 	try {
 		const jwt = await getRealtimeJwt();
@@ -254,176 +229,16 @@ async function verifiedUserHeader(
 			return { [USER_JWT_HEADER]: jwt };
 		}
 	} catch {
-		// Signed out / offline — proceed with attribution + node token only.
+		// Signed out / offline, proceed with attribution + node token only.
 	}
 	return {};
-}
-
-/**
- * Thrown when Core refuses a first-party route because the App that owns it is
- * disabled (or not installed). Core answers `503 {"error":"app_disabled","app":
- * "<id>","message":"Enable the X app"}` (see `apps/core/src/server/mod.rs`
- * `app_disabled_response`); this is the typed, catchable client view. Surfaces
- * catch it to offer a one-click "Enable" instead of showing a dead error string.
- */
-export class AppDisabledError extends Error {
-	/** The owning App's manifest id the caller must enable (e.g. `@ryu/meetings`). */
-	readonly app: string;
-	constructor(app: string, message: string) {
-		super(message);
-		this.name = "AppDisabledError";
-		this.app = app;
-	}
-}
-
-/** Detect the `503 {error:"app_disabled", app, message}` contract in a response
- *  body and produce a typed {@link AppDisabledError}, or `null` when the body is
- *  not that shape. Kept in one place so every gated endpoint decodes it the same. */
-function appDisabledFromBody(
-	status: number,
-	text: string
-): AppDisabledError | null {
-	if (status !== 503 || !text) {
-		return null;
-	}
-	try {
-		const body = JSON.parse(text) as {
-			error?: string;
-			app?: string;
-			message?: string;
-		};
-		if (body.error === "app_disabled" && typeof body.app === "string") {
-			return new AppDisabledError(
-				body.app,
-				body.message ?? "This app is disabled."
-			);
-		}
-	} catch {
-		// Non-JSON 503 — not the app_disabled contract.
-	}
-	return null;
-}
-
-/**
- * A non-2xx response from a node. Carries the HTTP `status` and, when Core sent
- * one, the `{ "error": "…" }` body as {@link serverMessage}, so a caller can tell
- * "this Core is too old to have the route" (404) apart from "Core refused"
- * (403) instead of guessing from a bare message string.
- *
- * `message` keeps the historical `"<path> failed: <status>"` shape — callers that
- * only log or match on the text are unaffected.
- */
-export class ApiError extends Error {
-	readonly status: number;
-	readonly serverMessage?: string;
-
-	constructor(path: string, status: number, serverMessage?: string) {
-		super(`${path} failed: ${status}`);
-		this.name = "ApiError";
-		this.status = status;
-		this.serverMessage = serverMessage;
-	}
-}
-
-/** Pull Core's `{ "error": "…" }` message out of an error body, if it has one. */
-function serverErrorFromBody(text: string): string | undefined {
-	if (!text) {
-		return undefined;
-	}
-	try {
-		const parsed = JSON.parse(text) as { error?: unknown };
-		return typeof parsed.error === "string" ? parsed.error : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-/** A response body read once and decoded leniently by {@link readJsonBody}. */
-export interface JsonBody<T> {
-	/** The parsed JSON body, or `null` when the body was empty or not JSON. */
-	data: T | null;
-	/**
-	 * A human-readable failure message, or `null` when the response was a 2xx
-	 * carrying a JSON (or empty) body. Set for every non-2xx, and for a 2xx whose
-	 * body is not JSON at all — a caller can treat a non-null `error` as "failed"
-	 * without ever calling `JSON.parse` itself.
-	 */
-	error: string | null;
-	status: number;
-}
-
-/** Collapse a raw error body to one short line so a stray HTML page or stack
- *  trace cannot fill a panel. */
-function snippet(text: string): string {
-	return text.trim().replace(/\s+/g, " ").slice(0, 200);
-}
-
-/**
- * Read a response body ONCE and decode it as JSON without ever throwing a
- * `SyntaxError` at the caller.
- *
- * This exists because the hand-rolled `fetch` clients used to call `resp.json()`
- * before checking `resp.ok`: any non-JSON error body (an axum extractor
- * rejection is `text/plain`, a proxy error page is HTML) surfaced in the UI as
- * `Unexpected token 'E', "Expected r"... is not valid JSON` instead of the real
- * reason. Status is inspected first here, the body is read as text, and JSON is
- * only attempted — never required.
- *
- * `label` names the operation for the fallback message (`"<label> failed: 415"`).
- * When the failing body is not JSON its first line is appended, so the server's
- * actual complaint still reaches the user.
- */
-export async function readJsonBody<T>(
-	resp: Response,
-	label: string
-): Promise<JsonBody<T>> {
-	const text = await resp.text().catch(() => "");
-	let data: T | null = null;
-	if (text) {
-		try {
-			data = JSON.parse(text) as T;
-		} catch {
-			// Not JSON — `data` stays null and the raw text becomes the message.
-			data = null;
-		}
-	}
-
-	if (resp.ok) {
-		if (text && data === null) {
-			// A 2xx that is not JSON means we reached something that is not this
-			// node's API (SPA/proxy fallback serving index.html), same failure mode
-			// `request()` reports below.
-			const contentType = resp.headers.get("content-type") ?? "unknown";
-			return {
-				data: null,
-				status: resp.status,
-				error: `${label} returned ${contentType}, not JSON — the node URL may be wrong or unreachable.`,
-			};
-		}
-		return { data, status: resp.status, error: null };
-	}
-
-	const serverError =
-		data && typeof data === "object"
-			? (data as { error?: unknown }).error
-			: undefined;
-	if (typeof serverError === "string" && serverError) {
-		return { data, status: resp.status, error: serverError };
-	}
-	const base = `${label} failed: ${resp.status}`;
-	const detail = snippet(text);
-	return {
-		data,
-		status: resp.status,
-		error: detail ? `${base} — ${detail}` : base,
-	};
 }
 
 /**
  * The complete header set {@link request} sends: node token, client attribution,
  * and the verified-user JWT.
  *
- * Exported for the one caller that cannot go through {@link request} — a
+ * Exported for the one caller that cannot go through {@link request}, a
  * progress-reporting upload needs `XMLHttpRequest.upload.onprogress`, which
  * `fetch` has no equivalent for. Composing the headers here rather than
  * re-listing them at that call site is what stops the two paths from drifting on
@@ -432,14 +247,18 @@ export async function readJsonBody<T>(
 export async function requestHeaders(
 	target: ApiTarget,
 	extra?: RequestHeaderOverrides,
-	options: { skipUserJwt?: boolean } = {}
+	options: { skipUserJwt?: boolean; skipAuthentication?: boolean } = {}
 ): Promise<Record<string, string>> {
-	const headers: Record<string, string> = {
-		// Local and self-hosted nodes use their node bearer. Managed nodes fall back
-		// to the short-lived user JWT returned by the control plane.
-		...makeHeaders(target.token, target.userJwt ?? null),
-		...identityHeaders(),
-		...(options.skipUserJwt ? {} : await verifiedUserHeader(target.userJwt)),
+	const headers: RequestInit["headers"] = {
+		...(options.skipAuthentication
+			? undefined
+			: makeHeaders(target.token, target.userJwt ?? null)),
+		...(options.skipAuthentication ? undefined : identityHeaders()),
+		...(options.skipAuthentication ||
+		options.skipUserJwt ||
+		!maySendUserIdentity(target)
+			? undefined
+			: await verifiedUserHeader(target)),
 	};
 	for (const [name, value] of Object.entries(extra ?? {})) {
 		if (PROTECTED_REQUEST_HEADERS.has(name.toLowerCase())) {
@@ -462,16 +281,26 @@ export async function requestHeaders(
  * Perform a raw-body request against Core with the complete authenticated header
  * set. Unlike {@link request}, this never serializes or parses the body: streams,
  * blobs, FormData, and callers with custom response handling keep their semantics.
+ * Browser HTTP caching is disabled unless the raw caller explicitly opts into it.
  */
 export async function authenticatedFetch(
 	target: ApiTarget,
 	path: string,
 	options: AuthenticatedFetchOptions = {}
 ): Promise<Response> {
-	const { headers: extraHeaders, skipUserJwt, ...init } = options;
+	const {
+		headers: extraHeaders,
+		skipUserJwt,
+		skipAuthentication,
+		...init
+	} = options;
 	return await fetch(apiUrl(target, path), {
 		...init,
-		headers: await requestHeaders(target, extraHeaders, { skipUserJwt }),
+		cache: options.cache ?? "no-store",
+		headers: await requestHeaders(target, extraHeaders, {
+			skipUserJwt,
+			skipAuthentication,
+		}),
 	});
 }
 
@@ -486,7 +315,7 @@ export async function authenticatedFetch(
 export async function request<T>(
 	target: ApiTarget,
 	path: string,
-	options: RequestOptions = {}
+	...[options = {}, responseCodec]: [RequestOptions | undefined, z.ZodType<T>]
 ): Promise<T> {
 	// Developer-mode timing. The gate is checked before anything is allocated, so
 	// a release build without Developer Mode pays one boolean read per call and
@@ -511,9 +340,13 @@ export async function request<T>(
 	let resp: Response;
 	try {
 		resp = await fetch(apiUrl(target, path), {
+			// Mutable node APIs must reach the captured authority without sharing
+			// a browser cache transaction with an in-flight request for another identity.
+			cache: "no-store",
 			method,
 			headers: await requestHeaders(target, options.headers, {
 				skipUserJwt: options.skipUserJwt,
+				skipAuthentication: options.skipAuthentication,
 			}),
 			body:
 				options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -528,27 +361,44 @@ export async function request<T>(
 	}
 	meter(resp.status);
 	if (!resp.ok) {
+		// An unreadable body still throws below, as an ApiError with the status.
 		const text = await resp.text().catch(() => "");
 		const disabled = appDisabledFromBody(resp.status, text);
 		if (disabled) {
 			throw disabled;
 		}
-		throw new ApiError(path, resp.status, serverErrorFromBody(text));
+		const serverError = parseApiErrorBody(text);
+		let body: unknown;
+		try {
+			body = JSON.parse(text);
+		} catch {
+			// A non-JSON error body has no structured payload; the error still throws.
+			body = undefined;
+		}
+		throw new ApiError(
+			path,
+			resp.status,
+			serverError.message,
+			serverError.code,
+			body
+		);
 	}
 	// Some endpoints (DELETE, no-content) return an empty body.
 	const text = await resp.text();
 	if (!text) {
-		return undefined as T;
+		return responseCodec.parse(undefined);
 	}
+	let decoded: AppResponseValue;
 	try {
-		return JSON.parse(text) as T;
+		decoded = appResponseValueSchema.parse(JSON.parse(text));
 	} catch {
 		// A 200 that isn't JSON means we reached something that is not this node's
-		// API — typically an SPA/proxy fallback serving index.html. Report that
+		// API, typically an SPA/proxy fallback serving index.html. Report that
 		// rather than leaking a bare JSON.parse SyntaxError to the caller.
 		const contentType = resp.headers.get("content-type") ?? "unknown";
 		throw new Error(
 			`${path} returned ${contentType}, not JSON — the node URL may be wrong or unreachable.`
 		);
 	}
+	return responseCodec.parse(decoded);
 }

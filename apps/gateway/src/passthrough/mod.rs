@@ -1,11 +1,11 @@
 //! Transparent passthrough proxy for native-format agent CLIs (M2 / subscription
 //! governance).
 //!
-//! Some agents — notably **Claude Code** — speak a provider-native wire format
+//! Some agents (notably **Claude Code**) speak a provider-native wire format
 //! (Anthropic Messages) and authenticate with the user's **own** subscription
 //! credential (a Pro/Max OAuth bearer), not an API key. The regular gateway chat
 //! path can't govern them: it speaks OpenAI-compat and substitutes its *own*
-//! provider key. Reverse-engineering each ACP transport is also a dead end — the
+//! provider key. Reverse-engineering each ACP transport is also a dead end, the
 //! LLM HTTP call happens *inside* the agent subprocess, invisible to ACP.
 //!
 //! The mechanism that *does* work is a **same-format transparent reverse proxy**.
@@ -14,13 +14,21 @@
 //! Anthropic, we don't translate formats at all: we accept the native request,
 //! apply request-side DLP/firewall + audit, then forward it upstream to
 //! `api.anthropic.com` with the caller's **own** `Authorization` header
-//! **unchanged** — preserving their subscription billing. We never inject a BYOK
+//! **unchanged**, preserving their subscription billing. We never inject a BYOK
 //! key (that would flip auth off the subscription).
 //!
 //! ## Security boundary
 //! This endpoint forwards the user's subscription bearer in transit, so it is
-//! bound **loopback-only** — a request from a non-loopback peer is refused. A
-//! remote gateway must never carry a user's subscription credential.
+//! bound **loopback-only**, a request from a non-loopback peer is refused. A
+//! remote gateway must never carry a user's subscription credential, so the
+//! route is also refused outright in fleet mode, where external callers reach
+//! the process through a co-located proxy and appear as loopback.
+//!
+//! The route takes no Gateway credential (the `Authorization` header is the
+//! user's own subscription bearer), so loopback is not an identity:
+//! `x-ryu-user-id` / `x-ryu-agent-id` / `x-ryu-feature` are recorded only when
+//! the request also presents the master key or a `trusted_forwarder` key in
+//! `x-ryu-gateway-key`, and no `x-ryu-*` header is forwarded upstream.
 //!
 //! ## Supported agents
 //! - **Claude Code** → Anthropic Messages (`/passthrough/anthropic/*`), upstream
@@ -32,54 +40,88 @@
 //!
 //! ## Redaction scope
 //! - **Request-side** redaction (what goes upstream) buffers cleanly and is the
-//!   primary DLP win — applied here when the firewall is enabled (Anthropic
-//!   Messages `system`/`messages`, Codex Responses `instructions`/`input`).
-//! - **Response-side** redaction (#455): as the upstream SSE response streams
-//!   back, each complete event is reassembled across network-chunk boundaries and
-//!   its assistant-text delta (`text_delta` for Anthropic,
-//!   `output_text.delta` for Responses) is run through the firewall's
-//!   config-gated `sanitize` — matched PII/secret spans are rewritten to
-//!   `[REDACTED:…]` *before* the bytes reach the caller. All non-text events
-//!   (message_start/stop, ping, function-call deltas, …) pass through verbatim,
-//!   and SSE framing is preserved. The accumulated redacted text is still scanned
-//!   once at stream end to audit any residual outbound violation. Fail-open on a
-//!   scanner-less config or an unparseable event (the raw bytes pass through).
-//!   The firewall's stable-marker `redact_outbound` secret scrubber (GitHub PATs,
-//!   `sk-` keys, AWS AKIAs, `Bearer`/`token=`/`password=` params) also runs per
-//!   text-delta and over any non-streaming (JSON) response body at stream end.
-//!   Response redaction uses a bounded contiguous pass so a secret split across
-//!   adjacent text-delta events is handled before any bytes are returned.
+//!   primary DLP win, applied here with the resolved (node → org → trusted
+//!   agent) scanner when the firewall is enabled. It covers every
+//!   prompt-bearing string, including tool results, tool inputs, replayed
+//!   function-call output and tool definitions
+//!   (`ryu_gw_passthrough::visit_request_strings_mut`). Agent traffic always
+//!   redacts rather than following a Block policy: a blocked turn would re-send
+//!   the same history and stall the session. A PII/secret match that survives
+//!   redaction refuses the request, and control-plane locked guardrails and the
+//!   model allowlist are enforced as on the chat path.
+//! - **Provider and region policy** applies to every passthrough endpoint before
+//!   the body is read: the fixed upstream (`anthropic` for Claude Code,
+//!   `openai` for Codex) must be in `approvedProviders`, and because neither
+//!   upstream has verified region metadata, any `allowedRegions` restriction
+//!   refuses the route. When a trusted credential vouches for `x-ryu-user-id`,
+//!   the node policy is narrowed by that caller's own rules first.
+//! - **Response-side** redaction (#455) runs only when the resolved scanner is
+//!   `enabled` (`scan_outbound` is not consulted); otherwise the upstream body
+//!   streams through untouched. When it runs, the whole response is buffered
+//!   (capped at 8 MiB; past the cap, or on an upstream read error, the body
+//!   fails with nothing delivered), so the caller gets no byte until the
+//!   upstream finishes. An SSE body (any body containing `data:`) has its
+//!   assistant text (`text_delta` for Anthropic, `output_text.delta` for
+//!   Responses) joined across events and passed once through `sanitize` (gated
+//!   by `redact_pii`/`redact_secrets`) and the stable-marker `redact_outbound`
+//!   scrub, so a secret split across deltas is caught; the result goes into
+//!   the first text event and later text events are emptied. Other events
+//!   (tool-call and thinking deltas, unparseable `data:` lines) keep their
+//!   bytes apart from a final `redact_outbound` over the whole body. Any other
+//!   body (JSON) gets only `redact_outbound`. The redacted text is then scanned
+//!   once for an outbound audit row; nothing is blocked.
 
 use std::net::SocketAddr;
 
 use axum::{
     body::{Body, Bytes},
-    extract::{ConnectInfo, Path, State},
     http::{HeaderMap, HeaderName, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde_json::Value;
 use tracing::warn;
 
-use crate::{audit::AuditRecord, firewall::FirewallBackend, state::SharedState};
+use crate::{firewall::FirewallBackend, state::SharedState};
 
-// The pure passthrough wire-format redaction engine — the request-body DLP
-// redactors, the streaming-SSE response redactor (event reassembly + per-delta
-// sanitize), the upstream URL / path helpers, and the `WireFormat` marker — was
-// extracted to the `ryu-gw-passthrough` crate ("engine moves, wiring stays",
-// mirroring `ryu-gw-firewall`). The reverse-proxy `forward` orchestration below,
-// audit emission, the loopback boundary, and the `PassthroughBackend` /
-// `PassthroughRegistry` pipeline wiring stay here and consume the crate. The
-// engine reaches the firewall only through the crate's narrow
+// The pure passthrough wire-format redaction engine (the request-body DLP
+// redactors, the SSE response redactors: the contiguous `redact_sse_stream` the
+// Gateway uses and the per-event `redact_sse_event`, the upstream URL / path
+// helpers, and the `WireFormat` marker) was extracted to the
+// `ryu-gw-passthrough` crate ("engine moves, wiring stays", mirroring
+// `ryu-gw-firewall`). The reverse-proxy `forward` orchestration below, audit
+// emission, the loopback boundary, and the `PassthroughBackend` /
+// `PassthroughRegistry` pipeline wiring stay in this module and its submodules.
+// The engine reaches the firewall only through the crate's narrow
 // [`ryu_gw_passthrough::PassthroughFirewall`] trait, implemented just below for
 // the gateway's `dyn FirewallBackend` (the `with_firewall` closure type) and its
-// concrete `FirewallScanner` (the redaction unit tests). `WireFormat` is
-// re-exported so `crate::passthrough::WireFormat` paths resolve unchanged.
-pub(crate) use ryu_gw_passthrough::WireFormat;
+// concrete `FirewallScanner` (the resolved per-request scanner that response
+// redaction and the redaction tests use). `WireFormat` is re-exported so
+// `crate::passthrough::WireFormat` paths resolve unchanged.
 use ryu_gw_passthrough::{
-    build_upstream_url, is_messages_path, is_responses_path, is_safe_upstream_path,
-    redact_request_body, redact_sse_stream, PassthroughFirewall,
+    build_upstream_url, classify_path, is_safe_upstream_path, PassthroughFirewall,
 };
+pub(crate) use ryu_gw_passthrough::{PassthroughRoute, WireFormat};
+
+mod audit_rows;
+mod registry;
+mod request;
+mod response;
+mod routes;
+mod upstream;
+
+use audit_rows::{emit_audit, provider_label, refuse_request};
+pub(crate) use registry::PassthroughRegistry;
+// Kept at their pre-split paths (`crate::passthrough::BuiltinPassthrough` is a
+// doc link; the trait is implemented by the registry tests).
+#[allow(unused_imports)]
+pub(crate) use registry::{BuiltinPassthrough, PassthroughBackend};
+use request::{
+    authorize_upstream, govern_message_batch, govern_prompt, passthrough_policy,
+    PassthroughIdentity,
+};
+use response::redact_response_passthrough;
+pub use routes::{anthropic, codex};
+use upstream::{passthrough_client_for, with_route_deadline, STRIPPED_REQUEST_HEADERS};
 
 impl PassthroughFirewall for dyn FirewallBackend + '_ {
     fn sanitize(&self, text: &str) -> String {
@@ -98,129 +140,17 @@ impl PassthroughFirewall for crate::firewall::FirewallScanner {
         FirewallBackend::redact_outbound(self, text)
     }
 }
-
-/// Default upstream the Anthropic passthrough forwards to. Overridable via
-/// `RYU_PASSTHROUGH_ANTHROPIC_UPSTREAM` (the "nothing hardcoded" knob — point it
-/// at a regional endpoint or a test double without a rebuild).
-const DEFAULT_ANTHROPIC_UPSTREAM: &str = "https://api.anthropic.com";
-
-/// Default upstream the Codex (ChatGPT-login) passthrough forwards to. This is
-/// OpenAI's special Codex backend for subscription accounts. Overridable via
-/// `RYU_PASSTHROUGH_CODEX_UPSTREAM` (the "nothing hardcoded" knob).
-const DEFAULT_CODEX_UPSTREAM: &str = "https://chatgpt.com/backend-api/codex";
-
-/// Hop-by-hop / connection headers that must NOT be forwarded verbatim — reqwest
-/// recomputes host/length and manages the connection itself. Everything else
-/// (notably `authorization`, `anthropic-version`, `anthropic-beta`, `x-api-key`)
-/// is forwarded UNCHANGED so the caller's own subscription auth reaches upstream.
-const STRIPPED_REQUEST_HEADERS: &[&str] = &[
-    "host",
-    "content-length",
-    "connection",
-    "accept-encoding",
-    "transfer-encoding",
-];
-
-// Provider credentials and prompt bodies must never follow an upstream redirect.
-fn passthrough_http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .expect("failed to build passthrough HTTP client")
-    })
-}
-
-fn anthropic_upstream() -> String {
-    std::env::var("RYU_PASSTHROUGH_ANTHROPIC_UPSTREAM")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_ANTHROPIC_UPSTREAM.to_string())
-}
-
-fn codex_upstream() -> String {
-    std::env::var("RYU_PASSTHROUGH_CODEX_UPSTREAM")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CODEX_UPSTREAM.to_string())
-}
-
-/// `ANY /passthrough/anthropic/{*path}` — transparent reverse proxy to Anthropic.
-///
-/// Pointed at by Claude Code via `ANTHROPIC_BASE_URL=<gateway>/passthrough/anthropic`;
-/// the CLI appends `/v1/messages` (and `/v1/messages/count_tokens`, etc.), which
-/// arrive here as `path`.
-pub async fn anthropic(
-    State(state): State<SharedState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(path): Path<String>,
-    method: Method,
-    headers: HeaderMap,
-    raw_query: axum::extract::RawQuery,
-    body: Bytes,
-) -> Response {
-    let backend = state.passthrough.active();
-    backend
-        .forward(
-            WireFormat::Anthropic,
-            anthropic_upstream(),
-            is_messages_path(&path),
-            state,
-            peer,
-            path,
-            method,
-            headers,
-            raw_query,
-            body,
-        )
-        .await
-}
-
-/// `ANY /passthrough/openai-responses/{*path}` — transparent reverse proxy to the
-/// OpenAI Codex backend for ChatGPT-login (subscription) accounts.
-///
-/// Pointed at by Codex via an isolated `CODEX_HOME` whose `config.toml` sets a
-/// custom `model_provider.base_url = <gateway>/passthrough/openai-responses` with
-/// `wire_api = "responses"` and no `env_key`; Codex appends `/responses` and
-/// sends its OAuth bearer + `ChatGPT-Account-ID` header, which we forward
-/// upstream UNCHANGED (subscription-preserving).
-pub async fn codex(
-    State(state): State<SharedState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path(path): Path<String>,
-    method: Method,
-    headers: HeaderMap,
-    raw_query: axum::extract::RawQuery,
-    body: Bytes,
-) -> Response {
-    let backend = state.passthrough.active();
-    backend
-        .forward(
-            WireFormat::OpenAiResponses,
-            codex_upstream(),
-            is_responses_path(&path),
-            state,
-            peer,
-            path,
-            method,
-            headers,
-            raw_query,
-            body,
-        )
-        .await
-}
-
 /// Shared transparent reverse-proxy core for every passthrough route. Applies the
-/// loopback boundary, request-side DLP (when `redact_body` and the firewall are
-/// on), forwards with the caller's own credentials unchanged, emits audit, and
-/// streams the response through a scan-and-audit tee (no response redaction).
+/// loopback boundary, the provider and data-region policy (narrowed by a vouched
+/// caller's rules), the deny-by-default endpoint classification (`route`),
+/// the model allowlist and request-side DLP on prompt endpoints, forwards with
+/// the caller's own credentials unchanged, emits audit, and, when the resolved
+/// scanner is enabled, holds the response for one redact-and-audit pass.
 #[allow(clippy::too_many_arguments)]
 async fn forward(
     format: WireFormat,
     upstream_base: &str,
-    redact_body: bool,
+    route: PassthroughRoute,
     state: SharedState,
     peer: SocketAddr,
     path: String,
@@ -229,11 +159,21 @@ async fn forward(
     raw_query: axum::extract::RawQuery,
     body: Bytes,
 ) -> Response {
-    // ── Security boundary: loopback only ──────────────────────────────────────
+    // ── Security boundary: loopback only, never on a hosted gateway ───────────
     // This path forwards the user's subscription bearer; never expose it to a
-    // remote peer even if the gateway itself binds 0.0.0.0.
+    // remote peer even if the gateway itself binds 0.0.0.0. In fleet mode an
+    // external caller arrives through the co-located proxy and appears as
+    // 127.0.0.1, so loopback proves nothing there: a hosted gateway must never
+    // carry a subscription credential at all.
     if !peer.ip().is_loopback() {
         return (StatusCode::FORBIDDEN, "passthrough proxy is loopback-only").into_response();
+    }
+    if crate::custody::exposure_hardened(state.config.fleet, state.custody) {
+        return (
+            StatusCode::FORBIDDEN,
+            "passthrough proxy is disabled in fleet mode",
+        )
+            .into_response();
     }
 
     if !is_safe_upstream_path(&path) {
@@ -244,18 +184,73 @@ async fn forward(
     let url = build_upstream_url(upstream_base, &path, raw_query.0.as_deref());
 
     // Control-plane attribution (profiles / usage-points): tag the audit row with
-    // the forwarded end-user id + product surface when Core relays them. `None`
-    // for a bare subscription CLI (self-hosted) — the row is still recorded.
-    let user_id = header_string(&headers, "x-ryu-user-id");
-    let agent_id = header_string(&headers, "x-ryu-agent-id");
-    let feature = header_string(&headers, "x-ryu-feature");
+    // the forwarded end-user id + product surface only when a trusted forwarder
+    // vouches for them. The route itself takes no Gateway credential, so a bare
+    // `x-ryu-user-id` is self-asserted and is never recorded.
+    let PassthroughIdentity {
+        user_id,
+        agent_id,
+        feature,
+    } = PassthroughIdentity::from_headers(&state, &headers);
 
-    // ── Request-side DLP: redact the outbound body when the firewall is on ─────
-    // Prompt-bearing messages and count_tokens endpoints are scanned; unrelated
-    // provider sub-paths are proxied untouched.
-    let scan_inbound = state.with_firewall(|fw| fw.config().enabled && fw.config().scan_inbound);
-    if redact_body
-        && scan_inbound
+    // ── Request-side DLP ───────────────────────────────────────────────────────
+    // The resolved scanner (node → org → trusted agent overlay) redacts every
+    // prompt-bearing string on prompt endpoints. Only the short inert allow-list
+    // (model listing, batch status) is proxied uninspected; any other endpoint
+    // cannot be evaluated, so it is refused while a prompt policy is in force.
+    // Agent traffic always redacts (it never blocks on a redactable match,
+    // whatever the firewall policy), because a blocked turn would re-send the
+    // same history and stall the agent session for good.
+    let scanner = state.passthrough_scanner(agent_id.as_deref());
+    let policy = passthrough_policy(&state, user_id.as_deref()).await;
+    // ── Provider and data-region policy ───────────────────────────────────────
+    // Enforced on every passthrough endpoint, before the body is read, as on
+    // every other Gateway PEP (`inference_governance::authorize_provider_region`).
+    if let Err(reason) = authorize_upstream(format, &policy) {
+        return refuse_request(
+            &state,
+            format,
+            "unknown",
+            started,
+            reason,
+            (user_id, agent_id, feature),
+        );
+    }
+    let redact = scanner.config().enabled && scanner.config().scan_inbound;
+    // An inert endpoint carries no prompt; a body on one is not inert.
+    let route = match route {
+        PassthroughRoute::Inert if !body.is_empty() => PassthroughRoute::Unknown,
+        route => route,
+    };
+    let governed = redact
+        || policy.requires_firewall()
+        || !policy.approved_models.is_empty()
+        || !policy.available;
+    if route == PassthroughRoute::Unknown {
+        let reason =
+            format!("passthrough endpoint '{method} {path}' carries no inspectable prompt");
+        if governed {
+            return refuse_request(
+                &state,
+                format,
+                "unknown",
+                started,
+                format!("{reason} and is not allowed while prompt policy is enforced"),
+                (user_id, agent_id, feature),
+            );
+        }
+        warn!(
+            provider = provider_label(format),
+            %reason,
+            "passthrough: proxying an uninspected endpoint"
+        );
+    }
+    let prompt_route = matches!(
+        route,
+        PassthroughRoute::Prompt | PassthroughRoute::MessageBatch
+    );
+    let inspect = prompt_route && (redact || policy.requires_firewall());
+    if inspect
         && headers.get_all("content-encoding").iter().any(|value| {
             value
                 .to_str()
@@ -269,28 +264,45 @@ async fn forward(
             .into_response();
     }
     let mut model = "unknown".to_string();
-    let forward_body: Bytes = if redact_body {
+    let forward_body: Bytes = if prompt_route {
         match serde_json::from_slice::<Value>(&body) {
             Ok(mut json) => {
-                if let Some(m) = json.get("model").and_then(Value::as_str) {
-                    model = m.to_string();
-                }
-                let redacted = state.with_firewall(|fw| {
-                    let cfg = fw.config();
-                    if cfg.enabled && cfg.scan_inbound {
-                        redact_request_body(format, fw, &mut json);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if redacted {
-                    serde_json::to_vec(&json).map(Bytes::from).unwrap_or(body)
+                let governed_prompt = if route == PassthroughRoute::MessageBatch {
+                    govern_message_batch(
+                        scanner.as_ref(),
+                        &policy,
+                        redact,
+                        governed,
+                        &mut json,
+                        &mut model,
+                    )
                 } else {
-                    body
+                    govern_prompt(
+                        format,
+                        scanner.as_ref(),
+                        &policy,
+                        redact,
+                        &mut json,
+                        &mut model,
+                    )
+                };
+                match governed_prompt {
+                    Ok(true) => serde_json::to_vec(&json).map(Bytes::from).unwrap_or(body),
+                    Ok(false) => body,
+                    Err(reason) => {
+                        return refuse_request(
+                            &state,
+                            format,
+                            &model,
+                            started,
+                            reason,
+                            (user_id, agent_id, feature),
+                        );
+                    }
                 }
             }
-            Err(_) if scan_inbound => {
+            // While any prompt policy applies, a body it cannot read is refused.
+            Err(_) if governed => {
                 return (
                     StatusCode::BAD_REQUEST,
                     "passthrough prompt must be valid JSON",
@@ -304,12 +316,32 @@ async fn forward(
     };
 
     // ── Forward upstream with the caller's OWN credentials unchanged ───────────
-    let mut req = passthrough_http_client()
-        .request(method.clone(), &url)
-        .body(forward_body);
+    let client = match passthrough_client_for(format).await {
+        Ok(client) => client,
+        Err(reason) => {
+            emit_audit(
+                &state,
+                format,
+                &model,
+                started.elapsed().as_millis() as u64,
+                Some(reason.to_owned()),
+                user_id.clone(),
+                agent_id.clone(),
+                feature.clone(),
+            );
+            return (StatusCode::SERVICE_UNAVAILABLE, reason).into_response();
+        }
+    };
+    let mut req = with_route_deadline(
+        client.request(method.clone(), &url).body(forward_body),
+        prompt_route,
+    );
     let mut req_headers = reqwest::header::HeaderMap::new();
     for (name, value) in &headers {
-        if STRIPPED_REQUEST_HEADERS.contains(&name.as_str()) {
+        // `x-ryu-*` headers are Gateway-local attribution and proof headers; the
+        // provider never needs them.
+        if STRIPPED_REQUEST_HEADERS.contains(&name.as_str()) || name.as_str().starts_with("x-ryu-")
+        {
             continue;
         }
         if let Ok(v) = reqwest::header::HeaderValue::from_bytes(value.as_bytes()) {
@@ -353,12 +385,11 @@ async fn forward(
         feature.clone(),
     );
 
-    // ── Stream the upstream response through a redact-and-audit tee ────────────
-    // Each complete SSE event is reassembled across network-chunk boundaries; the
-    // assistant-text delta is sanitized in place (matched PII/secrets → [REDACTED])
-    // before reaching the caller, all other events pass verbatim, and the
-    // accumulated redacted text is scanned once at stream end to audit any
-    // residual outbound violation (#455).
+    // ── Response: one buffered redact-and-audit pass, or verbatim ──────────────
+    // With the resolved scanner enabled, the whole (bounded) body is redacted in
+    // one contiguous pass before any byte reaches the caller, then audited
+    // (`response::redact_response_passthrough`, #455). Disabled, it streams
+    // through untouched.
     let mut out = Response::builder().status(status);
     for (name, value) in resp.headers() {
         // Drop framing headers reqwest already decoded; copy the rest (notably
@@ -375,13 +406,13 @@ async fn forward(
             }
         }
     }
-    let scan_enabled = state.with_firewall(|fw| fw.config().enabled);
     let upstream_body = Body::from_stream(resp.bytes_stream());
-    let response_body = if scan_enabled {
+    let response_body = if scanner.config().enabled {
         redact_response_passthrough(
             upstream_body,
             format,
             state.clone(),
+            scanner,
             user_id,
             agent_id,
             feature,
@@ -393,724 +424,13 @@ async fn forward(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// Read an optional non-empty header value as an owned string. Mirrors the
-/// `x-ryu-*` tag extraction used on the chat path so passthrough audit rows carry
-/// the same control-plane attribution.
-fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// A short, format-specific provider label for audit rows.
-fn provider_label(format: WireFormat) -> &'static str {
-    match format {
-        WireFormat::Anthropic => "anthropic-passthrough",
-        WireFormat::OpenAiResponses => "codex-passthrough",
-    }
-}
-
-fn emit_audit(
-    state: &SharedState,
-    format: WireFormat,
-    model: &str,
-    latency_ms: u64,
-    error: Option<String>,
-    user_id: Option<String>,
-    agent_id: Option<String>,
-    feature: Option<String>,
-) {
-    state.log_audit(AuditRecord {
-        request_id: format!(
-            "pt-{}-{}",
-            provider_label(format),
-            chrono::Utc::now().timestamp_millis()
-        ),
-        api_key: "passthrough".to_string(),
-        user_name: None,
-        org_id: None,
-        team_id: None,
-        project_id: None,
-        provider: provider_label(format).to_string(),
-        model: model.to_string(),
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_hit: false,
-        latency_ms,
-        eval_score: None,
-        error,
-        skill_ids: None,
-        session_id: None,
-        user_id,
-        agent_id,
-        feature,
-        managed_inference: false,
-        provider_cost_micro_usd: None,
-        event_type: crate::audit::EventType::ModelCall,
-        backend: None,
-        command: None,
-        duration_ms: None,
-        exit_code: None,
-        widget_instance_id: None,
-    });
-}
-
-// ── Response-side redaction + audit (#455) ────────────────────────────────────
-
-const MAX_REDACT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-
-/// Tee state for the response redaction. The whole response is held to give the
-/// DLP pass one contiguous assistant-text stream; a bounded cap prevents this
-/// security fix from becoming an unbounded buffering DoS.
-struct ResponseRedactState {
-    inner: axum::body::BodyDataStream,
-    state: SharedState,
-    format: WireFormat,
-    /// Raw response bytes held until the single contiguous DLP pass. Holding a
-    /// bounded response is deliberate: per-delta redaction can miss a secret
-    /// split across two SSE events, while an unbounded hold would be a DoS.
-    raw: Vec<u8>,
-    /// Set once the trailing remainder + audit have been flushed at stream end.
-    flushed: bool,
-    /// Forwarded end-user id (`x-ryu-user-id`) for the end-of-stream audit row.
-    user_id: Option<String>,
-    /// Forwarded agent id (`x-ryu-agent-id`) for the end-of-stream audit row.
-    agent_id: Option<String>,
-    /// Forwarded product surface (`x-ryu-feature`) for the end-of-stream audit row.
-    feature: Option<String>,
-}
-
-/// Stream the upstream response to the client after one contiguous, bounded DLP
-/// pass. This catches credentials split across SSE text-delta events before any
-/// response bytes leave the Gateway.
-fn redact_response_passthrough(
-    body: Body,
-    format: WireFormat,
-    state: SharedState,
-    user_id: Option<String>,
-    agent_id: Option<String>,
-    feature: Option<String>,
-) -> Body {
-    use futures_util::StreamExt;
-
-    let init = ResponseRedactState {
-        inner: body.into_data_stream(),
-        state,
-        format,
-        raw: Vec::new(),
-        flushed: false,
-        user_id,
-        agent_id,
-        feature,
-    };
-
-    let transformed = futures_util::stream::unfold(init, |mut s| async move {
-        loop {
-            if s.flushed {
-                return None;
-            }
-            match s.inner.next().await {
-                Some(Ok(bytes)) => {
-                    if s.raw.len().saturating_add(bytes.len()) > MAX_REDACT_RESPONSE_BYTES {
-                        s.flushed = true;
-                        return Some((
-                            Err(std::io::Error::other(
-                                "passthrough response exceeded the DLP buffer cap",
-                            )),
-                            s,
-                        ));
-                    }
-                    s.raw.extend_from_slice(&bytes);
-                    continue;
-                }
-                Some(Err(e)) => {
-                    return Some((Err(std::io::Error::other(e.to_string())), s));
-                }
-                None => {
-                    if s.flushed {
-                        return None;
-                    }
-                    s.flushed = true;
-                    let raw = String::from_utf8_lossy(&s.raw).to_string();
-                    let (redacted, audit_text) = if raw.contains("data:") {
-                        s.state
-                            .with_firewall(|fw| redact_sse_stream(s.format, fw, &raw))
-                    } else {
-                        s.state.with_firewall(|fw| {
-                            let (redacted, _) = fw.redact_outbound(&raw);
-                            (redacted.clone(), redacted)
-                        })
-                    };
-                    audit_outbound(
-                        &s.state,
-                        s.format,
-                        &audit_text,
-                        s.user_id.clone(),
-                        s.agent_id.clone(),
-                        s.feature.clone(),
-                    );
-                    if redacted.is_empty() {
-                        return None;
-                    }
-                    return Some((Ok(Bytes::from(redacted.into_bytes())), s));
-                }
-            }
-        }
-    });
-
-    Body::from_stream(transformed)
-}
-
-/// Run the single end-of-stream outbound audit over the accumulated (already
-/// redacted) assistant text. A residual hit here means a secret slipped through
-/// per-delta redaction (e.g. split across two deltas — the known limitation).
-fn audit_outbound(
-    state: &SharedState,
-    format: WireFormat,
-    text: &str,
-    user_id: Option<String>,
-    agent_id: Option<String>,
-    feature: Option<String>,
-) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(violation) = state.with_firewall(|fw| fw.scan_outbound(text)) {
-        warn!(
-            provider = provider_label(format),
-            pattern = %violation.pattern_name,
-            "passthrough: residual outbound firewall violation after streaming redaction"
-        );
-        emit_audit(
-            state,
-            format,
-            "unknown",
-            0,
-            Some(format!(
-                "outbound firewall violation: {}",
-                violation.pattern_name
-            )),
-            user_id,
-            agent_id,
-            feature,
-        );
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{FirewallConfig, FirewallPolicy};
-    use crate::firewall::FirewallScanner;
-    use ryu_gw_passthrough::{drain_complete_events, redact_sse_event};
-    // Request-body redactors are consumed only by these tests (the non-test path
-    // calls `redact_request_body`); import them test-locally to avoid an unused
-    // import in the non-test build.
-    use ryu_gw_passthrough::{redact_anthropic_body, redact_responses_body};
-
-    #[tokio::test]
-    async fn credential_client_does_not_follow_redirects() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let app = axum::Router::new()
-            .route(
-                "/start",
-                axum::routing::post(|| async {
-                    axum::response::Redirect::temporary("/credential-sink")
-                }),
-            )
-            .route(
-                "/credential-sink",
-                axum::routing::post(|| async { "leaked" }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let response = passthrough_http_client()
-            .post(format!("http://{address}/start"))
-            .header("x-api-key", "test-secret")
-            .body("private prompt")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(response.url().path(), "/start");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn inbound_scanning_refuses_uninspectable_prompts_before_forwarding() {
-        let mut state = crate::state::AppState::new_for_test_default();
-        state.firewall = crate::firewall::FirewallRegistry::new(FirewallConfig {
-            enabled: true,
-            scan_inbound: true,
-            ..FirewallConfig::default()
-        });
-        let state = std::sync::Arc::new(state);
-        for (encoding, body, expected) in [
-            (None, "not-json", StatusCode::BAD_REQUEST),
-            (Some("gzip"), "{}", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-        ] {
-            let mut headers = HeaderMap::new();
-            if let Some(encoding) = encoding {
-                headers.insert("content-encoding", encoding.parse().unwrap());
-            }
-            let response = forward(
-                WireFormat::Anthropic,
-                "http://127.0.0.1:1",
-                true,
-                state.clone(),
-                "127.0.0.1:10000".parse().unwrap(),
-                "v1/messages".into(),
-                Method::POST,
-                headers,
-                axum::extract::RawQuery(None),
-                Bytes::from(body),
-            )
-            .await;
-            assert_eq!(response.status(), expected);
-        }
-    }
-
-    fn enabled_scanner() -> FirewallScanner {
-        FirewallScanner::new(FirewallConfig {
-            enabled: true,
-            scan_inbound: true,
-            policy: FirewallPolicy::Sanitize,
-            redact_pii: true,
-            redact_secrets: true,
-            ..FirewallConfig::default()
-        })
-    }
-
-    #[test]
-    fn redacts_string_content_and_system() {
-        let fw = enabled_scanner();
-        let mut body = serde_json::json!({
-            "model": "claude-opus-4-8",
-            "system": "Reach me at admin@example.com",
-            "messages": [
-                { "role": "user", "content": "my key is sk-abcdefghijklmnopqrstuvwx" }
-            ]
-        });
-        redact_anthropic_body(&fw, &mut body);
-        assert!(!body["system"]
-            .as_str()
-            .unwrap()
-            .contains("admin@example.com"));
-        assert!(!body["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("sk-abcdefghijklmnopqrstuvwx"));
-    }
-
-    #[test]
-    fn redacts_content_block_array() {
-        let fw = enabled_scanner();
-        let mut body = serde_json::json!({
-            "messages": [
-                { "role": "user", "content": [
-                    { "type": "text", "text": "ssn 123-45-6789 here" }
-                ]}
-            ]
-        });
-        redact_anthropic_body(&fw, &mut body);
-        let text = body["messages"][0]["content"][0]["text"].as_str().unwrap();
-        assert!(!text.contains("123-45-6789"), "got: {text}");
-    }
-
-    // ── Codex (OpenAI Responses) passthrough (#455) ──────────────────────────
-
-    #[test]
-    fn redacts_responses_instructions_and_input_string() {
-        let fw = enabled_scanner();
-        let mut body = serde_json::json!({
-            "model": "gpt-5.5-codex",
-            "instructions": "Email admin@example.com if stuck",
-            "input": "my key is sk-abcdefghijklmnopqrstuvwx"
-        });
-        redact_responses_body(&fw, &mut body);
-        assert!(!body["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("admin@example.com"));
-        assert!(!body["input"]
-            .as_str()
-            .unwrap()
-            .contains("sk-abcdefghijklmnopqrstuvwx"));
-    }
-
-    #[test]
-    fn redacts_responses_input_item_array() {
-        let fw = enabled_scanner();
-        let mut body = serde_json::json!({
-            "input": [
-                { "role": "user", "content": [
-                    { "type": "input_text", "text": "ssn 123-45-6789 here" }
-                ]}
-            ]
-        });
-        redact_responses_body(&fw, &mut body);
-        let text = body["input"][0]["content"][0]["text"].as_str().unwrap();
-        assert!(!text.contains("123-45-6789"), "got: {text}");
-    }
-
-    // ── Response-side streaming redaction (#455) ──────────────────────────────
-
-    /// Feed `raw` through the redactor one chunk at a time (mimicking arbitrary
-    /// network-chunk boundaries, including a split mid-event) and return the full
-    /// emitted output, asserting nothing is dropped and framing is reassembled.
-    fn redact_in_chunks(
-        format: WireFormat,
-        fw: &FirewallScanner,
-        raw: &[u8],
-        chunk: usize,
-    ) -> String {
-        let mut pending: Vec<u8> = Vec::new();
-        let mut out: Vec<u8> = Vec::new();
-        for piece in raw.chunks(chunk) {
-            pending.extend_from_slice(piece);
-            let (emitted, _) = drain_complete_events(format, fw, &mut pending);
-            out.extend_from_slice(&emitted);
-        }
-        // Flush any trailing partial event at stream end.
-        if !pending.is_empty() {
-            let tail = String::from_utf8_lossy(&pending).to_string();
-            let (emitted, _) = redact_sse_event(format, fw, &tail);
-            out.extend_from_slice(emitted.as_bytes());
-        }
-        String::from_utf8(out).unwrap()
-    }
-
-    #[test]
-    fn anthropic_response_redacts_secret_in_text_delta() {
-        let fw = enabled_scanner();
-        let transcript = concat!(
-            "event: message_start\n",
-            "data: {\"type\":\"message_start\"}\n\n",
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"my key is sk-abcdefghijklmnopqrstuvwx ok\"}}\n\n",
-            "event: message_stop\n",
-            "data: {\"type\":\"message_stop\"}\n\n",
-        );
-        // Split the transcript into small chunks so events span chunk boundaries.
-        let out = redact_in_chunks(WireFormat::Anthropic, &fw, transcript.as_bytes(), 7);
-        assert!(
-            !out.contains("sk-abcdefghijklmnopqrstuvwx"),
-            "secret should be redacted, got: {out}"
-        );
-        assert!(
-            out.contains("[REDACTED:"),
-            "expected a redaction marker: {out}"
-        );
-        // Non-text events pass through verbatim, framing preserved.
-        assert!(out.contains("\"type\":\"message_start\""));
-        assert!(out.contains("event: content_block_delta\n"));
-    }
-
-    #[test]
-    fn responses_response_redacts_secret_in_text_delta() {
-        let fw = enabled_scanner();
-        let transcript = concat!(
-            "data: {\"type\":\"response.created\"}\n\n",
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"here sk-abcdefghijklmnopqrstuvwx done\"}\n\n",
-            "data: {\"type\":\"response.completed\"}\n\n",
-            "data: [DONE]\n\n",
-        );
-        let out = redact_in_chunks(WireFormat::OpenAiResponses, &fw, transcript.as_bytes(), 5);
-        assert!(
-            !out.contains("sk-abcdefghijklmnopqrstuvwx"),
-            "secret should be redacted, got: {out}"
-        );
-        assert!(
-            out.contains("[REDACTED:"),
-            "expected a redaction marker: {out}"
-        );
-        // Sentinel and non-text events untouched.
-        assert!(out.contains("[DONE]"));
-        assert!(out.contains("\"type\":\"response.created\""));
-    }
-
-    #[test]
-    fn non_text_events_pass_through_unchanged() {
-        let fw = enabled_scanner();
-        // A ping + a non-text-delta event: must be byte-identical after redaction.
-        let transcript =
-            "event: ping\ndata: {\"type\":\"ping\"}\n\ndata: {\"type\":\"response.created\"}\n\n";
-        let out = redact_in_chunks(WireFormat::Anthropic, &fw, transcript.as_bytes(), 3);
-        assert_eq!(out, transcript);
-    }
-
-    #[test]
-    fn unparseable_data_line_passes_through() {
-        let fw = enabled_scanner();
-        let event = "data: not-json-at-all\n\n";
-        let (out, text) = redact_sse_event(WireFormat::Anthropic, &fw, event);
-        assert_eq!(out, event);
-        assert!(text.is_empty());
-    }
-
-    /// OUTBOUND-DLP wiring proof: a GitHub OAuth PAT (`gho_…`) inside an
-    /// Anthropic `text_delta` survives a small network-chunk split and is redacted
-    /// by `redact_outbound`. `gho_` is deliberately chosen because the config-gated
-    /// `sanitize` secret set does NOT match it — only the new outbound rule does —
-    /// so a passing assertion proves the wiring, not pre-existing behavior.
-    #[test]
-    fn anthropic_response_redacts_outbound_only_secret_across_chunks() {
-        let fw = enabled_scanner();
-        let secret = "gho_abcdefghijklmnopqrstuvwxyz0123456789";
-        let transcript = format!(
-            concat!(
-                "event: content_block_delta\n",
-                "data: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"here is {} done\"}}}}\n\n",
-            ),
-            secret
-        );
-        let out = redact_in_chunks(WireFormat::Anthropic, &fw, transcript.as_bytes(), 7);
-        assert!(
-            !out.contains(secret),
-            "outbound-only secret must be redacted, got: {out}"
-        );
-        assert!(
-            out.contains("[REDACTED:gh_pat]"),
-            "expected stable outbound marker: {out}"
-        );
-    }
-
-    #[test]
-    fn codex_upstream_is_swappable() {
-        std::env::set_var(
-            "RYU_PASSTHROUGH_CODEX_UPSTREAM",
-            "http://test-upstream.local",
-        );
-        assert_eq!(codex_upstream(), "http://test-upstream.local");
-        std::env::remove_var("RYU_PASSTHROUGH_CODEX_UPSTREAM");
-    }
-}
-
-// ─── Swappable passthrough proxy backend (W6c decomposition) ─────────────────
-
-/// The native-format passthrough reverse proxy as a swappable capability. The
-/// built-in [`BuiltinPassthrough`] (the transparent loopback [`forward`] core) is
-/// the default; an alternative (e.g. a mesh-relayed or policy-augmented proxy)
-/// can register without touching the route handlers, mirroring the
-/// [`crate::budget::BudgetRegistry`] inversion. Async because the proxy streams
-/// the upstream response, so it follows the [`crate::providers`] async-trait shape
-/// rather than the sync budget closure.
-#[async_trait::async_trait]
-pub(crate) trait PassthroughBackend: Send + Sync {
-    /// Proxy one native-format request upstream and stream the response back.
-    #[allow(clippy::too_many_arguments)]
-    async fn forward(
-        &self,
-        format: WireFormat,
-        upstream_base: String,
-        redact_body: bool,
-        state: SharedState,
-        peer: SocketAddr,
-        path: String,
-        method: Method,
-        headers: HeaderMap,
-        raw_query: axum::extract::RawQuery,
-        body: Bytes,
-    ) -> Response;
-}
-
-/// The built-in passthrough proxy: delegates to the module's transparent
-/// loopback [`forward`] core. Byte-identical to the pre-inversion behavior.
-pub(crate) struct BuiltinPassthrough;
-
-#[async_trait::async_trait]
-impl PassthroughBackend for BuiltinPassthrough {
-    async fn forward(
-        &self,
-        format: WireFormat,
-        upstream_base: String,
-        redact_body: bool,
-        state: SharedState,
-        peer: SocketAddr,
-        path: String,
-        method: Method,
-        headers: HeaderMap,
-        raw_query: axum::extract::RawQuery,
-        body: Bytes,
-    ) -> Response {
-        forward(
-            format,
-            &upstream_base,
-            redact_body,
-            state,
-            peer,
-            path,
-            method,
-            headers,
-            raw_query,
-            body,
-        )
-        .await
-    }
-}
-
-/// Id-keyed registry over [`PassthroughBackend`] implementations with a live-swap
-/// discipline, matching [`crate::budget::BudgetRegistry`] in shape but yielding an
-/// `Arc<dyn PassthroughBackend>` (not a borrowing closure) so the active backend
-/// survives the streamed `.await` — the same discipline the async smart router
-/// uses. The built-in [`BuiltinPassthrough`] is registered under
-/// [`PassthroughRegistry::BUILTIN`] and active by default.
-pub(crate) struct PassthroughRegistry {
-    inner: std::sync::RwLock<PassthroughRegistryInner>,
-}
-
-struct PassthroughRegistryInner {
-    backends: std::collections::HashMap<String, std::sync::Arc<dyn PassthroughBackend>>,
-    order: Vec<String>,
-    active_id: String,
-    active: std::sync::Arc<dyn PassthroughBackend>,
-}
-
-impl PassthroughRegistry {
-    /// Stable id of the built-in in-process passthrough proxy.
-    pub const BUILTIN: &'static str = "builtin";
-
-    /// Build the registry with the built-in passthrough proxy as the default
-    /// active backend.
-    pub fn new() -> Self {
-        let builtin: std::sync::Arc<dyn PassthroughBackend> =
-            std::sync::Arc::new(BuiltinPassthrough);
-        let mut backends = std::collections::HashMap::new();
-        backends.insert(Self::BUILTIN.to_string(), std::sync::Arc::clone(&builtin));
-        Self {
-            inner: std::sync::RwLock::new(PassthroughRegistryInner {
-                backends,
-                order: vec![Self::BUILTIN.to_string()],
-                active_id: Self::BUILTIN.to_string(),
-                active: builtin,
-            }),
-        }
-    }
-
-    /// Clone the active backend out under a brief read lock (recovering from a
-    /// poisoned lock). The returned `Arc` holds no lock, so the handler can keep
-    /// it across the streamed `.await`.
-    pub fn active(&self) -> std::sync::Arc<dyn PassthroughBackend> {
-        match self.inner.read() {
-            Ok(guard) => std::sync::Arc::clone(&guard.active),
-            Err(poisoned) => std::sync::Arc::clone(&poisoned.into_inner().active),
-        }
-    }
-
-    /// Register a backend under a stable id (open extension point). Re-registering
-    /// replaces in place; refreshes the live handle if it is the active id.
-    #[allow(dead_code)]
-    pub fn register(&self, id: impl Into<String>, backend: std::sync::Arc<dyn PassthroughBackend>) {
-        let id = id.into();
-        let mut guard = match self.inner.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if !guard.backends.contains_key(&id) {
-            guard.order.push(id.clone());
-        }
-        let is_active = id == guard.active_id;
-        guard.backends.insert(id, std::sync::Arc::clone(&backend));
-        if is_active {
-            guard.active = backend;
-        }
-    }
-
-    /// Select the active backend by id. `false` (unchanged) if `id` is unknown.
-    pub fn set_active(&self, id: &str) -> bool {
-        let mut guard = match self.inner.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        match guard.backends.get(id).map(std::sync::Arc::clone) {
-            Some(backend) => {
-                guard.active = backend;
-                guard.active_id = id.to_string();
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// The id of the currently active backend.
-    #[allow(dead_code)]
-    pub fn active_id(&self) -> String {
-        match self.inner.read() {
-            Ok(g) => g.active_id.clone(),
-            Err(p) => p.into_inner().active_id.clone(),
-        }
-    }
-
-    /// The registered backend ids in registration order.
-    pub fn available(&self) -> Vec<String> {
-        match self.inner.read() {
-            Ok(g) => g.order.clone(),
-            Err(p) => p.into_inner().order.clone(),
-        }
-    }
-}
-
-impl Default for PassthroughRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+mod passthrough_registry_tests;
 #[cfg(test)]
-mod passthrough_registry_tests {
-    use super::*;
-
-    /// A stub backend answering with a fixed sentinel response — proof the registry
-    /// dispatches to a swapped-in impl.
-    struct StubPassthrough;
-    #[async_trait::async_trait]
-    impl PassthroughBackend for StubPassthrough {
-        async fn forward(
-            &self,
-            _format: WireFormat,
-            _upstream_base: String,
-            _redact_body: bool,
-            _state: SharedState,
-            _peer: SocketAddr,
-            _path: String,
-            _method: Method,
-            _headers: HeaderMap,
-            _raw_query: axum::extract::RawQuery,
-            _body: Bytes,
-        ) -> Response {
-            (StatusCode::IM_A_TEAPOT, "stub").into_response()
-        }
-    }
-
-    #[test]
-    fn builtin_is_the_default_active_backend() {
-        let reg = PassthroughRegistry::new();
-        assert_eq!(reg.active_id(), PassthroughRegistry::BUILTIN);
-        assert_eq!(
-            reg.available(),
-            vec![PassthroughRegistry::BUILTIN.to_string()]
-        );
-    }
-
-    #[test]
-    fn register_then_set_active_swaps_the_live_backend() {
-        let reg = PassthroughRegistry::new();
-        reg.register(
-            "stub",
-            std::sync::Arc::new(StubPassthrough) as std::sync::Arc<dyn PassthroughBackend>,
-        );
-        // Registered but not active: built-in is still the active id.
-        assert_eq!(reg.active_id(), PassthroughRegistry::BUILTIN);
-        assert_eq!(reg.available().len(), 2);
-
-        assert!(reg.set_active("stub"));
-        assert_eq!(reg.active_id(), "stub");
-
-        // Unknown id is a no-op keeping the current active backend.
-        assert!(!reg.set_active("nope"));
-        assert_eq!(reg.active_id(), "stub");
-    }
-}
+mod policy_tests;
+#[cfg(test)]
+mod redaction_tests;
+#[cfg(test)]
+mod response_tests;
+#[cfg(test)]
+mod tests;

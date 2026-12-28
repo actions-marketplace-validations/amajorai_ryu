@@ -11,6 +11,9 @@
  */
 
 @import "@ryu/ui/companion-theme.css";
+/* Accordions and `motion-details` fold-outs spring open and shut. */
+@import "@ryu/ui/springs.css";
+@import "@ryu/ui/fold-outs.css";
 
 /* Tailwind does not discover workspace dependencies through node_modules.
  * Bundle the canonical controls' utilities with every Companion, including
@@ -158,7 +161,7 @@ body {
 		summary,
 		[tabindex]
 	):focus-visible {
-	outline: 2px solid color-mix(in oklch, var(--ring) 75%, transparent);
+	outline: 2px solid var(--ring);
 	outline-offset: 2px;
 }
 
@@ -358,7 +361,7 @@ body {
 	padding: var(--ryu-app-gutter);
 	overflow: auto;
 	background: var(--ryu-app-panel);
-	border-left: 1px solid var(--border);
+	border-inline-start: 1px solid var(--border);
 }
 
 .ryu-app-form {

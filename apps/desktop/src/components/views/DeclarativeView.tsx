@@ -1,9 +1,9 @@
 // The **desktop renderer** for the declarative view tier (the Raycast model on
-// Ryu's contribution registry). A companion app returns a `ViewSpec` — pure DATA
-// tagged by a `view` kind — and this component maps it to real `@ryu/ui` components.
+// Ryu's contribution registry). A companion app returns a `ViewSpec`, pure DATA
+// tagged by a `view` kind, and this component maps it to real `@ryu/ui` components.
 // The app writes the spec ONCE; the desktop renders it full-size here, the island
 // renders the SAME spec compact (`@ryu/blocks/island/declarative-view`). No bundle,
-// no theme bridge, no way to make it ugly — the host owns the components.
+// no theme bridge, no way to make it ugly, the host owns the components.
 //
 // Actions are LIVE: every action surface threads `onAction(action, ctx)` where the
 // ctx carries collected form `values` and the selected/owning `item` (the raw source
@@ -15,52 +15,33 @@
 // The vocabulary + types are the single source of truth in `@ryu/app-host/views`.
 
 import type {
-	SourceItem,
 	ViewAction,
 	ViewActionContext,
 	ViewActionHttpMethod,
-	ViewBadge,
-	ViewField,
-	ViewItem,
-	ViewSource,
 	ViewSpec,
-	ViewTone,
 } from "@ryu/app-host/views";
 import {
 	helloListDetail,
-	sourceItemsFromResponse,
+	type sourceItemsFromResponse,
 	validateView,
 } from "@ryu/app-host/views";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+
 import {
 	Card,
 	CardContent,
 	CardHeader,
 	CardTitle,
-} from "@ryu/ui/components/card";
+} from "@ryu/ui/components/card.tsx";
 import {
 	Empty,
-	EmptyContent,
 	EmptyDescription,
 	EmptyHeader,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { Input } from "@ryu/ui/components/input";
-import {
-	Item,
-	ItemActions,
-	ItemContent,
-	ItemDescription,
-	ItemGroup,
-	ItemTitle,
-} from "@ryu/ui/components/item";
-import { Label } from "@ryu/ui/components/label";
-import {
-	NativeSelect,
-	NativeSelectOption,
-} from "@ryu/ui/components/native-select";
-import { Switch } from "@ryu/ui/components/switch";
+} from "@ryu/ui/components/empty.tsx";
+
+import { Label } from "@ryu/ui/components/label.tsx";
+
 import {
 	Table,
 	TableBody,
@@ -68,9 +49,9 @@ import {
 	TableHead,
 	TableHeader,
 	TableRow,
-} from "@ryu/ui/components/table";
-import { Textarea } from "@ryu/ui/components/textarea";
-import { useEffect, useMemo, useState } from "react";
+} from "@ryu/ui/components/table.tsx";
+import { FormRenderer } from "./DeclarativeView.form.tsx";
+import { Actions, ListDetail } from "./DeclarativeView.parts.tsx";
 
 /** Fires when a user activates any action in the rendered view. The renderer
  *  supplies the context (form `values`, the owning/selected `item`); the page
@@ -79,7 +60,7 @@ import { useEffect, useMemo, useState } from "react";
 export type ViewActionHandler = (
 	action: ViewAction,
 	ctx: ViewActionContext
-) => void;
+) => void | Promise<void>;
 
 /** The host's authenticated Core fetch seam a source-carrying view uses at mount.
  *  Resolves parsed JSON; rejects on a non-2xx. The spec never sees a token. */
@@ -87,335 +68,7 @@ export type ViewSourceFetcher = (
 	method: ViewActionHttpMethod,
 	path: string,
 	signal?: AbortSignal
-) => Promise<unknown>;
-
-type BadgeVariant = React.ComponentProps<typeof Badge>["variant"];
-type ButtonVariant = React.ComponentProps<typeof Button>["variant"];
-
-/** Map the vocabulary's abstract tone to a concrete `@ryu/ui` Badge variant. The
- *  design system has no literal "success"/"warning" badge, so tones collapse onto
- *  the nearest primitive — the renderer, not the app, owns this mapping. */
-function badgeVariant(tone: ViewTone | undefined): BadgeVariant {
-	switch (tone) {
-		case "danger":
-			return "destructive";
-		case "warning":
-		case "info":
-			return "outline";
-		case "success":
-			return "default";
-		default:
-			return "secondary";
-	}
-}
-
-function buttonVariant(style: ViewAction["style"]): ButtonVariant {
-	switch (style) {
-		case "primary":
-			return "default";
-		case "danger":
-			return "destructive";
-		default:
-			return "outline";
-	}
-}
-
-function Badges({ badges }: { badges?: ViewBadge[] }) {
-	if (!badges || badges.length === 0) {
-		return null;
-	}
-	return (
-		<span className="flex flex-wrap gap-1">
-			{badges.map((b, i) => (
-				<Badge key={`${b.label}-${i}`} variant={badgeVariant(b.tone)}>
-					{b.label}
-				</Badge>
-			))}
-		</span>
-	);
-}
-
-function Actions({
-	actions,
-	onAction,
-	ctx,
-}: {
-	actions?: ViewAction[];
-	onAction?: ViewActionHandler;
-	ctx?: ViewActionContext;
-}) {
-	if (!actions || actions.length === 0) {
-		return null;
-	}
-	return (
-		<div className="flex flex-wrap gap-2">
-			{actions.map((a) => (
-				<Button
-					key={a.id}
-					onClick={() => onAction?.(a, ctx ?? {})}
-					size="sm"
-					variant={buttonVariant(a.style)}
-				>
-					{a.label}
-				</Button>
-			))}
-		</div>
-	);
-}
-
-/** A declared (non-source) item's fields as a `{{item.<key>}}` templating base. */
-function itemRecord(item: ViewItem): Record<string, unknown> {
-	return { ...item };
-}
-
-/**
- * Fetch a `list-detail` view's declarative `source` at mount (and whenever
- * `reloadToken` bumps, e.g. after a successful action), mapping response rows to
- * items via the vocabulary's field-map. `null` while unresolved (the caller
- * falls back to the spec's static `items`); a failed fetch degrades to `[]`.
- */
-function useSourceItems(
-	source: ViewSource | undefined,
-	fetchJson: ViewSourceFetcher | undefined,
-	reloadToken: number
-): SourceItem[] | null {
-	const [items, setItems] = useState<SourceItem[] | null>(null);
-	useEffect(() => {
-		if (!(source && fetchJson)) {
-			setItems(null);
-			return;
-		}
-		const controller = new AbortController();
-		fetchJson(source.http.method ?? "GET", source.http.path, controller.signal)
-			.then((payload) => {
-				if (!controller.signal.aborted) {
-					setItems(sourceItemsFromResponse(source, payload));
-				}
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) {
-					setItems([]);
-				}
-			});
-		return () => {
-			controller.abort();
-		};
-	}, [source, fetchJson, reloadToken]);
-	return items;
-}
-
-function ListDetail({
-	spec,
-	onAction,
-	fetchJson,
-	reloadToken,
-}: {
-	spec: Extract<ViewSpec, { view: "list-detail" }>;
-	onAction?: ViewActionHandler;
-	fetchJson?: ViewSourceFetcher;
-	reloadToken: number;
-}) {
-	const sourceItems = useSourceItems(spec.source, fetchJson, reloadToken);
-	const rows: SourceItem[] = useMemo(
-		() =>
-			sourceItems ??
-			spec.items.map((item) => ({ item, raw: itemRecord(item) })),
-		[sourceItems, spec.items]
-	);
-	// The selection is the `{{item.<key>}}` base for the GLOBAL actions; per-row
-	// actions always fire with their own row. First row selected by default.
-	const [selectedId, setSelectedId] = useState<string | null>(null);
-	const selected =
-		rows.find((r) => r.item.id === selectedId) ?? rows[0] ?? null;
-
-	if (rows.length === 0) {
-		return (
-			<Empty>
-				<EmptyHeader>
-					<EmptyTitle>{spec.emptyText ?? "Nothing here yet."}</EmptyTitle>
-				</EmptyHeader>
-				<EmptyContent>
-					<Actions actions={spec.actions} ctx={{}} onAction={onAction} />
-				</EmptyContent>
-			</Empty>
-		);
-	}
-	return (
-		<div className="flex flex-col gap-3">
-			<Actions
-				actions={spec.actions}
-				ctx={{ item: selected?.raw }}
-				onAction={onAction}
-			/>
-			<ItemGroup>
-				{rows.map(({ item, raw }) => {
-					const rowActions = [
-						...(item.actions ?? []),
-						...(spec.itemActions ?? []),
-					];
-					return (
-						<Item
-							data-selected={selected?.item.id === item.id || undefined}
-							key={item.id}
-							onClick={() => setSelectedId(item.id)}
-							variant="outline"
-						>
-							<ItemContent>
-								<ItemTitle>
-									{item.title}
-									<Badges badges={item.badges} />
-								</ItemTitle>
-								{item.subtitle ? (
-									<ItemDescription>{item.subtitle}</ItemDescription>
-								) : null}
-								{item.detail ? (
-									<ItemDescription>{item.detail}</ItemDescription>
-								) : null}
-							</ItemContent>
-							{item.accessory ? (
-								<span className="text-muted-foreground text-xs">
-									{item.accessory}
-								</span>
-							) : null}
-							{rowActions.length > 0 ? (
-								<ItemActions>
-									<Actions
-										actions={rowActions}
-										ctx={{ item: raw }}
-										onAction={onAction}
-									/>
-								</ItemActions>
-							) : null}
-						</Item>
-					);
-				})}
-			</ItemGroup>
-		</div>
-	);
-}
-
-/** One controlled form field, rendered by its declared `type`. */
-function FormField({
-	field,
-	value,
-	onChange,
-}: {
-	field: ViewField;
-	value: unknown;
-	onChange: (next: unknown) => void;
-}) {
-	switch (field.type) {
-		case "switch":
-			return (
-				<Switch
-					checked={value === true}
-					id={field.id}
-					onCheckedChange={(checked) => onChange(checked)}
-				/>
-			);
-		case "select":
-			return (
-				<NativeSelect
-					id={field.id}
-					onChange={(e) => onChange(e.target.value)}
-					required={field.required}
-					value={String(value ?? "")}
-				>
-					{(field.options ?? []).map((opt) => (
-						<NativeSelectOption key={opt.value} value={opt.value}>
-							{opt.label}
-						</NativeSelectOption>
-					))}
-				</NativeSelect>
-			);
-		case "textarea":
-			return (
-				<Textarea
-					id={field.id}
-					onChange={(e) => onChange(e.target.value)}
-					placeholder={field.placeholder}
-					required={field.required}
-					value={String(value ?? "")}
-				/>
-			);
-		case "number":
-			return (
-				<Input
-					id={field.id}
-					onChange={(e) =>
-						onChange(e.target.value === "" ? "" : Number(e.target.value))
-					}
-					placeholder={field.placeholder}
-					required={field.required}
-					type="number"
-					value={String(value ?? "")}
-				/>
-			);
-		default:
-			return (
-				<Input
-					id={field.id}
-					onChange={(e) => onChange(e.target.value)}
-					placeholder={field.placeholder}
-					required={field.required}
-					type="text"
-					value={String(value ?? "")}
-				/>
-			);
-	}
-}
-
-function initialFormValues(fields: ViewField[]): Record<string, unknown> {
-	const values: Record<string, unknown> = {};
-	for (const field of fields) {
-		values[field.id] = field.value ?? (field.type === "switch" ? false : "");
-	}
-	return values;
-}
-
-function FormRenderer({
-	spec,
-	onAction,
-}: {
-	spec: Extract<ViewSpec, { view: "form" }>;
-	onAction?: ViewActionHandler;
-}) {
-	// Controlled inputs: the collected values ARE the form-submit contract — the
-	// `Record<string,unknown>` handed to every action fired from this form.
-	const [values, setValues] = useState<Record<string, unknown>>(() =>
-		initialFormValues(spec.fields)
-	);
-	const setField = (id: string, next: unknown) =>
-		setValues((prev) => ({ ...prev, [id]: next }));
-	return (
-		<form
-			className="flex max-w-md flex-col gap-4"
-			onSubmit={(e) => {
-				e.preventDefault();
-				if (spec.submit) {
-					onAction?.(spec.submit, { values });
-				}
-			}}
-		>
-			{spec.fields.map((field) => (
-				<div className="flex flex-col gap-1.5" key={field.id}>
-					<Label htmlFor={field.id}>{field.label}</Label>
-					<FormField
-						field={field}
-						onChange={(next) => setField(field.id, next)}
-						value={values[field.id]}
-					/>
-				</div>
-			))}
-			<Actions actions={spec.actions} ctx={{ values }} onAction={onAction} />
-			{spec.submit ? (
-				<Button type="submit" variant={buttonVariant(spec.submit.style)}>
-					{spec.submit.label}
-				</Button>
-			) : null}
-		</form>
-	);
-}
+) => Promise<Parameters<typeof sourceItemsFromResponse>[1]>;
 
 /**
  * Render a {@link ViewSpec} with the desktop's own `@ryu/ui` components. Unknown or
@@ -474,7 +127,7 @@ export function DeclarativeView({
 									<TableHead
 										className={
 											col.align === "right"
-												? "text-right"
+												? "text-end"
 												: col.align === "center"
 													? "text-center"
 													: undefined
@@ -571,9 +224,7 @@ export function DeclarativeView({
 					{spec.stats.map((stat) => (
 						<Card key={stat.id}>
 							<CardHeader>
-								<CardTitle className="text-muted-foreground text-xs">
-									{stat.label}
-								</CardTitle>
+								<CardTitle variant="metric-label">{stat.label}</CardTitle>
 							</CardHeader>
 							<CardContent>
 								<div className="font-medium text-2xl">{stat.value}</div>
@@ -600,7 +251,7 @@ export function DeclarativeView({
 	}
 }
 
-/** A storybook-style harness rendering the shared `hello list-detail` example — the
+/** A storybook-style harness rendering the shared `hello list-detail` example, the
  *  desktop half of the "one spec, two renderers" proof. Reachable at the
  *  `/dev/declarative-view` route (registered in `usePluginContributionRoutes`). */
 export function HelloDeclarativeViewHarness() {

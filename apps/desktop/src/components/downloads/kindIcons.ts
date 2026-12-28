@@ -3,7 +3,7 @@
 // One glyph per artifact family, shared by the download rows and the
 // available-updates rows so the same kind never wears two different icons
 // across the tray. Keyed loosely (string) because Core's `DownloadKind` and the
-// desktop's `UpdateKind` overlap but are not identical — `other` is the
+// desktop's `UpdateKind` overlap but are not identical, `other` is the
 // fallback for anything unmapped.
 
 import {
@@ -19,22 +19,24 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 
-export const KIND_ICON: Record<string, IconSvgElement> = {
-	agent: Target01Icon,
-	app: Package01Icon,
-	embedding: BrainIcon,
-	engine: LayerIcon,
-	mcp: PlugSocketIcon,
-	media: Image02Icon,
-	model: BrainIcon,
-	other: Package01Icon,
-	plugin: PlugSocketIcon,
-	skill: PotionIcon,
-	tool: Wrench01Icon,
-	voice: AudioWave01Icon,
-};
+export const KIND_ICON = new Map<string, IconSvgElement>(
+	Object.entries({
+		agent: Target01Icon,
+		app: Package01Icon,
+		embedding: BrainIcon,
+		engine: LayerIcon,
+		mcp: PlugSocketIcon,
+		media: Image02Icon,
+		model: BrainIcon,
+		other: Package01Icon,
+		plugin: PlugSocketIcon,
+		skill: PotionIcon,
+		tool: Wrench01Icon,
+		voice: AudioWave01Icon,
+	})
+);
 
 /** The glyph for a kind, falling back to the generic package. */
 export function kindIcon(kind: string): IconSvgElement {
-	return KIND_ICON[kind] ?? KIND_ICON.other;
+	return KIND_ICON.get(kind) ?? Package01Icon;
 }

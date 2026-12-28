@@ -18,6 +18,8 @@ permissions:
 jobs:
   notes:
     runs-on: ubuntu-latest
+    # Its secrets live in the `release` environment: runs from main and v* tags only.
+    environment: release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,6 +36,7 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENCODE_MODEL: deepseek-v4.1-flash
           OPENCODE_MAX_TOKENS: "16000"
+          AI_NOTES_BATCH_SIZE: "20"
           OPENCODE_SESSION_ID: "ryu-${{ github.repository }}-${{ github.run_id }}"
         shell: bash
         run: |

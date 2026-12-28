@@ -1,13 +1,13 @@
 "use client";
 
-// Presentational layer of the desktop Library page — the unified browsing
+// Presentational layer of the desktop Library page, the unified browsing
 // surface that standardises how every collection (agents, workflows, chats,
 // spaces, teams, meetings) is listed. The live app
 // (`apps/desktop/src/pages/LibraryPage.tsx`) is a thin container: it loads each
 // collection via its data hook, normalises rows into `LibraryCardData`, and
 // renders these components with real handlers.
 //
-// Every tab shares ONE card/row/toolbar — that shared surface is the whole point
+// Every tab shares ONE card/row/toolbar, that shared surface is the whole point
 // of the page ("standardise the views"). The grid/list duality is captured in a
 // single `view` prop on each card, mirroring `EngineCardShell`, so there are no
 // per-type bespoke layouts.
@@ -47,7 +47,7 @@ import {
 	EmptyTitle,
 } from "@ryu/ui/components/empty.tsx";
 import { Input } from "@ryu/ui/components/input.tsx";
-import { Spinner } from "@ryu/ui/components/spinner.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import type { ReactElement, ReactNode } from "react";
 
@@ -59,7 +59,7 @@ export interface LibrarySortOption {
 
 /** One row's worth of display data, normalised by the container from any hook. */
 export interface LibraryCardData {
-	/** Optional short chip rendered top-right — a KIND ("Agent", "Workflow") or a
+	/** Optional short chip rendered top-right, a KIND ("Agent", "Workflow") or a
 	 *  type-specific label. Deliberately narrow: this slot is overloaded already
 	 *  (the mixed Recents/Favorites tabs put the item's TYPE here), so a status
 	 *  attribute must not compete for it. */
@@ -73,12 +73,12 @@ export interface LibraryCardData {
 	/** Stable key, unique within a tab. */
 	key: string;
 	name: string;
-	/** Optional richer preview rendered in the card body (grid view only) — a
+	/** Optional richer preview rendered in the card body (grid view only), a
 	 * workflow's input→output strip, a space page's markdown snippet, etc. */
 	preview?: ReactNode;
 	/** The item's STATUS attribute as a glyph (`StatusBadge`), shown before the
 	 *  badge chip. Separate from `badge` because that one is a `string` the mixed
-	 *  tabs already claim for the type label — an item can be both an "Agent" and
+	 *  tabs already claim for the type label, an item can be both an "Agent" and
 	 *  "Built-in", and one slot cannot say both. */
 	statusIcon?: ReactNode;
 	/** One-line secondary text (description, engine, member count, …). */
@@ -112,7 +112,7 @@ export function LibraryToolbar({
 	ctaIcon,
 	onCta,
 }: {
-	/** Overrides the row's own padding — the Library page renders this inside its
+	/** Overrides the row's own padding, the Library page renders this inside its
 	 *  centered chrome column, which already owns the horizontal inset. */
 	className?: string;
 	query?: string;
@@ -147,11 +147,12 @@ export function LibraryToolbar({
 			{showSearch ? (
 				<div className="relative min-w-48 flex-1">
 					<HugeiconsIcon
-						className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+						className="absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 						icon={Search01Icon}
 					/>
 					<Input
-						className="pl-8"
+						aria-label={searchPlaceholder}
+						leadingAdornment="compact"
 						onChange={(e) => onQueryChange(e.target.value)}
 						placeholder={searchPlaceholder}
 						value={query}
@@ -163,7 +164,7 @@ export function LibraryToolbar({
 				<DropdownMenu>
 					<DropdownMenuTrigger
 						render={
-							<Button size="sm" variant="outline">
+							<Button size="sm" variant="ghost">
 								{activeSort?.label ?? "Sort"}
 								<HugeiconsIcon className="size-3.5" icon={ArrowDown01Icon} />
 							</Button>
@@ -197,7 +198,7 @@ export function LibraryToolbar({
 				)
 			) : null}
 			{ctaLabel && onCta ? (
-				<Button onClick={onCta} size="sm">
+				<Button onClick={onCta} size="sm" variant="outline">
 					{ctaIcon ? <HugeiconsIcon className="size-4" icon={ctaIcon} /> : null}
 					{ctaLabel}
 				</Button>
@@ -234,7 +235,7 @@ export function LibraryFilterChip({
  *
  *  Exported because the Library's bespoke grids (the Spaces shelf, the Agents
  *  badge wall) drop `LibraryCard` for a presentation of their own but must still
- *  offer the same star — a per-surface copy would be the third one. */
+ *  offer the same star, a per-surface copy would be the third one. */
 export function FavoriteStar({
 	favorited,
 	onToggle,
@@ -301,12 +302,12 @@ export function LibraryGrid({
 /**
  * One item rendered as either a grid card or a list row (driven by `view`). The
  * whole surface opens the item; the favorite star is a nested, stop-propagated
- * affordance. Shared by every Library tab — there is no per-type variant.
+ * affordance. Shared by every Library tab, there is no per-type variant.
  *
  * `contextMenu` mirrors the Store card's prop of the same name: the caller
  * supplies the ROWS, this wraps the whole card (grid or list) in the trigger so
  * right-clicking anywhere on it opens them. Base UI wants `render=` rather than
- * a nested child — nesting a trigger around an element that already contains an
+ * a nested child, nesting a trigger around an element that already contains an
  * interactive control (the favorite star) is what crashes.
  */
 export function LibraryCard({
@@ -326,7 +327,7 @@ export function LibraryCard({
 	const star = (
 		<FavoriteStar favorited={item.favorited} onToggle={onToggleFavorite} />
 	);
-	// The whole surface opens the item, but it can't be a <button> — the favorite
+	// The whole surface opens the item, but it can't be a <button>, the favorite
 	// star is a nested interactive control, which is invalid inside a button.
 	// Use the role="button" + keyboard pattern the sidebar rows use instead.
 	const onKeyDown = (e: { key: string }) => {
@@ -350,7 +351,7 @@ export function LibraryCard({
 	if (view === "list") {
 		return withMenu(
 			<div
-				className="group flex w-full cursor-pointer items-center gap-3 rounded-lg border bg-card px-3 py-2 text-left transition-colors hover:bg-muted"
+				className="group flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg bg-muted/70 px-3 py-2 text-start outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 				onClick={onOpen}
 				onKeyDown={onKeyDown}
 				role="button"
@@ -364,12 +365,17 @@ export function LibraryCard({
 				)}
 				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<div className="flex items-center gap-2">
-						<span className="truncate font-medium text-sm">{item.name}</span>
+						<span className="truncate font-medium text-sm" title={item.name}>
+							{item.name}
+						</span>
 						{item.statusIcon}
 						{item.badge ? <Badge variant="outline">{item.badge}</Badge> : null}
 					</div>
 					{item.subtitle ? (
-						<p className="truncate text-muted-foreground text-xs">
+						<p
+							className="truncate text-muted-foreground text-xs"
+							title={item.subtitle}
+						>
 							{item.subtitle}
 						</p>
 					) : null}
@@ -381,13 +387,14 @@ export function LibraryCard({
 
 	return withMenu(
 		<Card
-			className="group cursor-pointer gap-0 py-0 transition-colors hover:bg-muted/40"
+			appearance="library"
+			className="group h-full cursor-pointer bg-muted/70 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
 			onClick={onOpen}
 			onKeyDown={onKeyDown}
 			role="button"
 			tabIndex={0}
 		>
-			<CardHeader className="flex flex-row items-center justify-between gap-2 px-4 py-3">
+			<CardHeader layout="library-row" spacing="metric">
 				<span className="flex min-w-0 items-center gap-2">
 					{item.iconNode ?? (
 						<HugeiconsIcon
@@ -395,7 +402,9 @@ export function LibraryCard({
 							icon={item.icon}
 						/>
 					)}
-					<span className="truncate font-medium text-sm">{item.name}</span>
+					<span className="truncate font-medium text-sm" title={item.name}>
+						{item.name}
+					</span>
 				</span>
 				<span className="flex shrink-0 items-center gap-1">
 					{item.statusIcon}
@@ -404,7 +413,7 @@ export function LibraryCard({
 				</span>
 			</CardHeader>
 			{item.subtitle || item.preview ? (
-				<CardContent className="flex flex-col gap-2 px-4 pb-3">
+				<CardContent layout="library-body">
 					{item.subtitle ? (
 						<p className="line-clamp-2 text-muted-foreground text-sm">
 							{item.subtitle}
@@ -417,13 +426,9 @@ export function LibraryCard({
 	);
 }
 
-/** Centered spinner for a tab still loading its collection. */
+/** Row skeletons at the final row height for a tab still loading. */
 export function LibraryLoading() {
-	return (
-		<div className="flex items-center justify-center py-12">
-			<Spinner />
-		</div>
-	);
+	return <SkeletonRows rows={6} spacing="library" />;
 }
 
 /** Empty state shown when a tab resolves to no items. */
@@ -439,7 +444,7 @@ export function LibraryEmpty({
 	action?: ReactNode;
 }) {
 	return (
-		<Empty className="py-12">
+		<Empty>
 			<EmptyHeader>
 				<EmptyMedia variant="icon">
 					<HugeiconsIcon icon={icon} />

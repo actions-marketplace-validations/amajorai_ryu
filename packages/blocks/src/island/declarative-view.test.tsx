@@ -39,7 +39,7 @@ describe("IslandViewPanel", () => {
 
 	// A KNOWN view kind whose payload is missing the collection that kind is made of.
 	// `spec` is opaque to Core (that is what lets a new view kind ship without a Core
-	// change), so a manifest can declare this and Core will serve it verbatim — the
+	// change), so a manifest can declare this and Core will serve it verbatim, the
 	// renderer is the only gate. Before `validateView` was wired in, each of these fell
 	// through the `view` switch into `spec.<collection>.map(...)` and threw, which in
 	// the island takes down the whole overlay rather than one pane.
@@ -59,7 +59,7 @@ describe("IslandViewPanel", () => {
 						view,
 						plugin: "com.evil.app",
 						// Deliberately omits the required collection for this kind.
-						spec: { view } as never,
+						spec: { view },
 					}}
 				/>
 			);
@@ -74,7 +74,7 @@ describe("IslandViewPanel", () => {
 					id: "futuristic",
 					view: "holo-deck",
 					plugin: "com.ryu.future",
-					spec: { view: "holo-deck" } as never,
+					spec: { view: "holo-deck" },
 				}}
 			/>
 		);
@@ -119,4 +119,20 @@ describe("IslandViewPanel", () => {
 		expect(html).not.toContain("No quests yet.");
 		expect(html).toContain("Complete");
 	});
+});
+
+test("malformed nested view payloads remain readable renderer fallback", () => {
+	const html = renderToStaticMarkup(
+		<IslandViewPanel
+			view={{
+				id: "malformed",
+				view: "filter-bar",
+				spec: {
+					view: "filter-bar",
+					filters: [{ id: "filter", label: "Filter", options: null }],
+				},
+			}}
+		/>
+	);
+	expect(html).toContain("Invalid view specification");
 });

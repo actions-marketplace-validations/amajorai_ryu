@@ -1,14 +1,14 @@
 //! The desktop half of the midnight auto-wipe: the one place the user's choice
 //! is stored, and the only place it may be written.
 //!
-//! Core owns the behaviour (`apps/core/src/midnight_wipe.rs`) — it arms the node
+//! Core owns the behaviour (`apps/core/src/midnight_wipe.rs`), it arms the node
 //! reset at boot when a calendar day has turned. This module owns the SETTING,
 //! because the setting has to live somewhere both sides can see and the wipe
 //! cannot destroy:
 //!
-//!   * NOT `preferences.db` — that file is INSIDE the directory being wiped, so a
+//!   * NOT `preferences.db`: that file is INSIDE the directory being wiped, so a
 //!     user's "turn this off" would be erased by the next wipe it failed to stop.
-//!   * NOT localStorage — every channel ships the same bundle identifier
+//!   * NOT localStorage: every channel ships the same bundle identifier
 //!     (`ai.amajor.ryu.desktop`), so a webview store is shared with the stable
 //!     install rather than scoped to canary.
 //!
@@ -17,7 +17,7 @@
 //! side writes `enabled` and never touches `last_wipe_date`.
 //!
 //! The write path is fail-closed in the direction that matters: a profile that
-//! cannot be wiped (release, dev, beta — anything not canary/nightly) cannot have
+//! cannot be wiped (release, dev, beta, anything not canary/nightly) cannot have
 //! the flag ENABLED at all. Turning it off is always allowed.
 
 use std::path::PathBuf;
@@ -28,17 +28,17 @@ use serde::{Deserialize, Serialize};
 /// both sides; nothing else connects the two crates.
 pub const STATE_FILE: &str = "midnight-wipe.json";
 
-/// Must match Core's `midnight_wipe::WIPE_PROFILES` — and, by construction, the
+/// Must match Core's `midnight_wipe::WIPE_PROFILES`, and, by construction, the
 /// profiles a prerelease bundle activates for itself
 /// (`profile::VERSION_ACTIVATED_PROFILES`). Core enforces this again on its own
 /// side; this copy only decides whether the UI may offer the switch.
 pub const WIPE_PROFILES: &[&str] = &["canary", "nightly"];
 
-/// `<os-config>/ryu{suffix}/` — the mirror of Core's `paths::config_dir()`.
+/// `<os-config>/ryu{suffix}/`: the mirror of Core's `paths::config_dir()`.
 ///
 /// `None` when the OS config dir cannot be resolved. Core falls back to the data
 /// dir in that case; this side deliberately does not, because a state file inside
-/// the wiped root is exactly what Core's `StateInsideWipedRoot` guard refuses —
+/// the wiped root is exactly what Core's `StateInsideWipedRoot` guard refuses,
 /// so writing one would just produce a setting that silently never applies.
 fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join(format!("ryu{}", crate::profile::suffix())))
@@ -74,11 +74,22 @@ fn write_state(state: &MidnightWipeState) -> Result<(), String> {
         "could not resolve this machine's config directory, so the setting has nowhere to live"
             .to_string()
     })?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "midnight-wipe state path has no parent".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())
+    // Core reads this file at boot and writes it atomically; an in-place write
+    // here could be observed half-written (parsed as default) or, if
+    // interrupted, drop Core's `last_wipe_date` so a toggle re-arms a wipe that
+    // already ran today.
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut staged, &json).map_err(|e| e.to_string())?;
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    staged
+        .persist(&path)
+        .map(|_| ())
+        .map_err(|e| e.error.to_string())
 }
 
 /// True when the running build's profile is one the wipe may ever target.
@@ -90,7 +101,7 @@ fn profile_supports_wipe(profile: &str) -> bool {
 #[derive(Debug, Serialize)]
 pub struct MidnightWipeStatus {
     /// Whether this build may offer the setting at all. `false` on stable and dev
-    /// — the row is hidden, not merely disabled, because there is nothing it
+    /// the row is hidden, not merely disabled, because there is nothing it
     /// could do.
     pub supported: bool,
     /// The active profile (`canary`, `nightly`, `release`, …). The row labels
@@ -128,7 +139,7 @@ pub fn get_midnight_wipe() -> MidnightWipeStatus {
 }
 
 /// Persist the flag. Refuses to ENABLE it on a profile that shares the stable
-/// data folder — that is the whole point of the guard, and a Tauri command is
+/// data folder, that is the whole point of the guard, and a Tauri command is
 /// callable from anything running in the webview, so it is enforced here too and
 /// not only in the UI that hides the row.
 #[tauri::command]
@@ -155,7 +166,7 @@ mod tests {
 
     /// The cross-crate contract. Core composes `<config>/ryu{suffix}/<file>` from
     /// its own constants; if either literal drifts, the desktop writes a flag Core
-    /// never reads and the switch does nothing at all — silently.
+    /// never reads and the switch does nothing at all, silently.
     #[test]
     fn the_state_file_contract_matches_core() {
         assert_eq!(STATE_FILE, "midnight-wipe.json");
@@ -175,7 +186,7 @@ mod tests {
     }
 
     /// The setting may only be offered where the profile guarantees an isolated
-    /// data folder — and every profile it IS offered on must be one this bundle
+    /// data folder, and every profile it IS offered on must be one this bundle
     /// can actually activate from its own version.
     #[test]
     fn only_the_isolated_prerelease_profiles_support_a_wipe() {

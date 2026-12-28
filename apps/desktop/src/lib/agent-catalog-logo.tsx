@@ -1,5 +1,6 @@
-import { cn } from "@ryu/ui/lib/utils";
-import { useState } from "react";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
+import { type CSSProperties, useState } from "react";
 import {
 	AgentLogo,
 	engineForAgent,
@@ -21,7 +22,7 @@ const svglUrl = (slug: string) => `/assets/logos/${slug}.svg`;
  * A `{ light, dark }` spec is only needed for marks with achromatic parts that
  * disappear against the opposite surface (kimi's panel, mistral's unfilled
  * squares). Solid brand colours (amp's blue, jetbrains' gradient) read on both
- * themes, so they stay single-asset — a dark variant would only mis-colour them.
+ * themes, so they stay single-asset, a dark variant would only mis-colour them.
  */
 // Re-exported from `agent-logos`, NOT declared here. It used to live in this file
 // alone, which meant the marks existed only while a CATALOG ROW was on screen: the
@@ -40,13 +41,19 @@ function SvglLogo({
 	className?: string;
 	size: string;
 }) {
-	const style = { width: size, height: size };
-	if (typeof spec === "string") {
+	const style: CSSProperties & { "--agent-logo-size": string } = {
+		"--agent-logo-size": size,
+	};
+	if (isNativeText(spec)) {
 		return (
-			// biome-ignore lint/performance/noImgElement lint/correctness/useImageSize: bundled logo asset
+			// bundled logo asset
 			<img
 				alt={alt}
-				className={cn(className, "shrink-0 object-contain")}
+				className={cn(
+					className,
+					"shrink-0 object-contain",
+					"size-(--agent-logo-size)"
+				)}
 				draggable={false}
 				src={svglUrl(spec)}
 				style={style}
@@ -55,18 +62,26 @@ function SvglLogo({
 	}
 	return (
 		<>
-			{/* biome-ignore lint/performance/noImgElement lint/correctness/useImageSize: bundled logo asset */}
+			{/* bundled logo asset */}
 			<img
 				alt={alt}
-				className={cn(className, "block shrink-0 object-contain dark:hidden")}
+				className={cn(
+					className,
+					"block shrink-0 object-contain dark:hidden",
+					"size-(--agent-logo-size)"
+				)}
 				draggable={false}
 				src={svglUrl(spec.light)}
 				style={style}
 			/>
-			{/* biome-ignore lint/performance/noImgElement lint/correctness/useImageSize: bundled logo asset */}
+			{/* bundled logo asset */}
 			<img
 				alt={alt}
-				className={cn(className, "hidden shrink-0 object-contain dark:block")}
+				className={cn(
+					className,
+					"hidden shrink-0 object-contain dark:block",
+					"size-(--agent-logo-size)"
+				)}
 				draggable={false}
 				src={svglUrl(spec.dark)}
 				style={style}
@@ -81,7 +96,7 @@ export function AgentCatalogLogo({
 	className,
 	size = "16px",
 }: {
-	/** Only four fields are ever read — `id`, `name`, `engine`, `registryId` — so
+	/** Only four fields are ever read (`id`, `name`, `engine`, `registryId`) so
 	 *  the parameter is typed as that subset rather than the whole catalog entry.
 	 *  The Store's Home shelf has a normalized `HomeCard`, not an
 	 *  `AgentCatalogEntry`, and widening here is honest where a cast at the call
@@ -129,7 +144,7 @@ export function AgentCatalogLogo({
 		);
 	}
 
-	// No engine brand, no registry id — the Ryu ghost is the sensible default.
+	// No engine brand, no registry id, the Ryu ghost is the sensible default.
 	return <AgentLogo className={className} engine={engine} size={size} />;
 }
 
@@ -151,18 +166,25 @@ function AcpBrandLogo({
 	size: string;
 }) {
 	const [failed, setFailed] = useState(false);
+	const style: CSSProperties & { "--agent-logo-size": string } = {
+		"--agent-logo-size": size,
+	};
 	if (failed) {
 		return <AgentLogo className={className} engine={engine} size={size} />;
 	}
 	return (
-		// biome-ignore lint/performance/noImgElement lint/correctness/useImageSize: bundled logo asset
+		// bundled logo asset
 		<img
 			alt={alt}
-			className={cn(className, "shrink-0 object-contain dark:invert")}
+			className={cn(
+				className,
+				"shrink-0 object-contain dark:invert",
+				"size-(--agent-logo-size)"
+			)}
 			draggable={false}
 			onError={() => setFailed(true)}
 			src={`/assets/logos/acp/${registryId}.svg`}
-			style={{ width: size, height: size }}
+			style={style}
 		/>
 	);
 }

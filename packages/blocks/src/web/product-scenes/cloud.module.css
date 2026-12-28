@@ -1,0 +1,234 @@
+/*
+ * Ryu Cloud card motion, one 10s loop that starts and ends on the still (the
+ * laptop asleep, the node running three runs).
+ *   0-60%   the runs fill and restart on the node (each from its own point)
+ *   56-62%  the laptop wakes to a finished result
+ *   66-74%  it hands the node the next run
+ *   82-90%  it goes back to sleep
+ * Calls ride the model and tool wires on the shared flow loop. Base rules are
+ * the still; keyframes animate transform and opacity only.
+ */
+
+.lid,
+.node {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+}
+
+.screen {
+	opacity: 0.08;
+	fill: currentColor;
+}
+
+.base,
+.rule {
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+	stroke-linecap: round;
+}
+
+.rule {
+	stroke-opacity: 0.22;
+}
+
+.moon {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.2;
+	stroke-linejoin: round;
+}
+
+.result,
+.awake,
+.handoff {
+	opacity: 0;
+}
+
+.led {
+	fill: var(--scene-accent);
+}
+
+.track {
+	opacity: 0.16;
+	fill: currentColor;
+}
+
+.fill {
+	fill: var(--scene-accent);
+	transform: scaleX(var(--fill));
+	transform-origin: left center;
+	transform-box: fill-box;
+}
+
+/* A run fills from its still point, finishes, and a new one grows back to it. */
+@keyframes run-a {
+	0% {
+		transform: scaleX(0.7);
+	}
+	18%,
+	24% {
+		transform: scaleX(1);
+	}
+	26% {
+		transform: scaleX(0.04);
+	}
+	100% {
+		transform: scaleX(0.7);
+	}
+}
+
+@keyframes run-b {
+	0% {
+		transform: scaleX(0.4);
+	}
+	40%,
+	46% {
+		transform: scaleX(1);
+	}
+	48% {
+		transform: scaleX(0.04);
+	}
+	100% {
+		transform: scaleX(0.4);
+	}
+}
+
+@keyframes run-c {
+	0% {
+		transform: scaleX(0.85);
+	}
+	8%,
+	14% {
+		transform: scaleX(1);
+	}
+	16% {
+		transform: scaleX(0.04);
+	}
+	100% {
+		transform: scaleX(0.85);
+	}
+}
+
+@keyframes screen {
+	0%,
+	56%,
+	90%,
+	100% {
+		opacity: 0.08;
+	}
+	62%,
+	84% {
+		opacity: 0.22;
+	}
+}
+
+@keyframes asleep {
+	0%,
+	56%,
+	90%,
+	100% {
+		opacity: 1;
+	}
+	60%,
+	86% {
+		opacity: 0;
+	}
+}
+
+@keyframes awake {
+	0%,
+	58%,
+	88%,
+	100% {
+		opacity: 0;
+	}
+	62%,
+	84% {
+		opacity: 1;
+	}
+}
+
+@keyframes result {
+	0%,
+	58%,
+	70%,
+	100% {
+		opacity: 0;
+	}
+	62%,
+	66% {
+		opacity: 1;
+	}
+}
+
+@keyframes handoff {
+	0%,
+	66% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	67% {
+		opacity: 1;
+	}
+	74% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	76%,
+	100% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .runA,
+	.root[data-inview] .runB,
+	.root[data-inview] .runC,
+	.root[data-inview] .screen,
+	.root[data-inview] .moon,
+	.root[data-inview] .asleep,
+	.root[data-inview] .awake,
+	.root[data-inview] .result,
+	.root[data-inview] .handoff {
+		animation-duration: 10s;
+		animation-timing-function: linear;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .runA {
+		animation-name: run-a;
+	}
+
+	.root[data-inview] .runB {
+		animation-name: run-b;
+	}
+
+	.root[data-inview] .runC {
+		animation-name: run-c;
+	}
+
+	.root[data-inview] .screen {
+		animation-name: screen;
+	}
+
+	.root[data-inview] .moon,
+	.root[data-inview] .asleep {
+		animation-name: asleep;
+	}
+
+	.root[data-inview] .awake {
+		animation-name: awake;
+	}
+
+	.root[data-inview] .result {
+		animation-name: result;
+	}
+
+	.root[data-inview] .handoff {
+		animation-name: handoff;
+	}
+}

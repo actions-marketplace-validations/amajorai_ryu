@@ -3,9 +3,34 @@ import {
 	DETAIL_CONTENT_VPAD,
 	DETAIL_MAX_H,
 	DETAIL_SIZES,
+	islandMaterialContours,
+	LOGO_CIRCLE,
 	pillHeight,
 	pillOverflows,
+	SPLIT_GAP,
 } from "./island-config.ts";
+
+test("native material follows the logo and detail without filling their gap", () => {
+	expect(islandMaterialContours(true, null, "collapsed")).toEqual([
+		{ x: 0, y: 0, ...LOGO_CIRCLE },
+	]);
+	expect(islandMaterialContours(true, DETAIL_SIZES.idle, "idle")).toEqual([
+		{ x: 0, y: 0, ...LOGO_CIRCLE },
+		{ x: LOGO_CIRCLE.width + SPLIT_GAP, y: 0, ...DETAIL_SIZES.idle },
+	]);
+	expect(
+		islandMaterialContours(false, DETAIL_SIZES.expanded, "expanded")
+	).toEqual([{ x: 0, y: 0, ...DETAIL_SIZES.expanded }]);
+});
+
+test("suggestion actions sit inside the chip, so it adds no extra material shapes", () => {
+	expect(
+		islandMaterialContours(true, DETAIL_SIZES.suggestion, "suggestion")
+	).toEqual([
+		{ x: 0, y: 0, ...LOGO_CIRCLE },
+		{ x: LOGO_CIRCLE.width + SPLIT_GAP, y: 0, ...DETAIL_SIZES.suggestion },
+	]);
+});
 
 describe("pillHeight", () => {
 	test("keeps the base height until the content needs more", () => {

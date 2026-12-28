@@ -2,22 +2,21 @@
 // store-chrome-story.{html,tsx}`), which mounts the REAL `StoreSectionTabs` and
 // `StoreGlobalSearch` from `packages/blocks/src/desktop/store.tsx`.
 //
-// Why a browser and not happy-dom: every claim here is a LAYOUT claim — whether
+// Why a browser and not happy-dom: every claim here is a LAYOUT claim, whether
 // the strip overflows, which edge is faded, whether the bottom bar covers the
 // last row. jsdom/happy-dom report 0 for every width, which is precisely the
 // failure mode that let the sidebar's label fade ship broken (an inline box
 // measuring 0 against 0 and concluding "not clipped").
 //
 // Contract asserted:
-//   • the strip is the shared `pills` tab variant — real `role="tab"` children
+//   • the strip is the shared `pills` tab variant, real `role="tab"` children
 //     with `aria-selected`, and Base UI's roving arrow-key navigation, which the
 //     hand-rolled buttons it replaced did not have;
 //   • the group dividers (non-tab spans inside the tab list) do not swallow
 //     arrow-key focus;
 //   • the scrolled-edge fade engages ONLY while that edge has more to show
-//     (`data-edges`: none → end → both → start), and an overflowing edge also
-//     reveals the compact rounded popover controls that replaced the strip's
-//     visible scrollbars;
+//     (`data-edges`: none → end → both → start), and directional arrows page
+//     the strip while staying disabled at the corresponding edge;
 //   • NEITHER scrollbar is reachable on the strip: the old code hid them with a
 //     `scrollbar-none` class defined in no stylesheet, and left `overflow-y` to
 //     resolve to `auto` beside a non-visible `overflow-x`;
@@ -97,8 +96,11 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 				'[data-testid="narrow-panel"] [role="tab"][aria-selected="true"]'
 			)
 		).toHaveText(/Home/);
-		// The list is the `pills` variant of the shared primitive.
-		await expect(narrowScroller(page)).toHaveAttribute("data-variant", "pills");
+		// The list is the `muted-pills` variant of the shared primitive.
+		await expect(narrowScroller(page)).toHaveAttribute(
+			"data-variant",
+			"muted-pills"
+		);
 	});
 
 	test("renders authoritative totals as muted bare numbers", async ({
@@ -204,7 +206,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		// strict-mode violation.
 		//
 		// Models sits past the right edge of the 420px column, so it has to be
-		// scrolled into view first — and the click must land AFTER that scroll
+		// scrolled into view first, and the click must land AFTER that scroll
 		// settles, or it hits whichever pill is still under the pointer.
 		const models = page
 			.getByTestId("narrow-panel")
@@ -219,7 +221,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		await page.goto(STORY_URL);
 		// Agents is the last tab of the "discover" cluster; Workflows opens "build",
 		// so a divider <span> sits between them inside the tab list. Scoped to one
-		// panel — the story mounts three strips.
+		// panel, the story mounts three strips.
 		const agents = page
 			.getByTestId("narrow-panel")
 			.getByRole("tab", { name: "Agents" });
@@ -239,7 +241,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		await page.goto(STORY_URL);
 		const scroller = narrowScroller(page);
 		// 12 sections in a 420px column overflow, and the strip starts at scrollLeft
-		// 0 — so only the trailing edge is faded.
+		// 0, so only the trailing edge is faded.
 		const metrics = await scroller.evaluate((el) => ({
 			client: el.clientWidth,
 			scroll: el.scrollWidth,
@@ -286,7 +288,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 
 	test("the tab strip contains tabs only", async ({ page }) => {
 		await page.goto(STORY_URL);
-		// No input, button-that-is-not-a-tab, or select smuggled into the list —
+		// No input, button-that-is-not-a-tab, or select smuggled into the list,
 		// non-tab children are what made the strip's overflow measurement a moving
 		// target in the first place.
 		const strays = narrowScroller(page).locator(
@@ -319,7 +321,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		const input = globalSearch(page, "page");
 		await input.fill("notion");
 		await expect(input).toHaveValue("notion");
-		// Escape clears it in place — there is no dialog to dismiss.
+		// Escape clears it in place, there is no dialog to dismiss.
 		await input.press("Escape");
 		await expect(input).toHaveValue("");
 	});
@@ -340,7 +342,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		// In the flow, not floated over the content: the retired bottom bar was
 		// `absolute`, and that is what forced every section to reserve its height.
 		const positioned = await input.evaluate((el) => {
-			let node: HTMLElement | null = el as HTMLElement;
+			let node: Element | null = el;
 			while (node && node.getAttribute("data-testid") !== "page-shell") {
 				if (getComputedStyle(node).position === "absolute") {
 					return true;
@@ -363,13 +365,16 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 
 	// The strip's own scrollbars. `overflow-x-auto` alone resolves `overflow-y` to
 	// `auto` too, so a one-line pill row reserved a vertical bar as well as a
-	// horizontal one — and the class meant to hide them (`scrollbar-none`) is
+	// horizontal one, and the class meant to hide them (`scrollbar-none`) is
 	// defined in no stylesheet in this repo. Asserted on the computed overflow and
 	// on the measured gap between the client box and the border box, which is what
 	// a painted scrollbar actually costs.
 	test("the strip shows neither scrollbar", async ({ page }) => {
 		await page.goto(STORY_URL);
 		const metrics = await narrowScroller(page).evaluate((el) => {
+			if (!(el instanceof HTMLElement)) {
+				throw new Error("Store strip must be a native HTML element");
+			}
 			const s = getComputedStyle(el);
 			return {
 				gutterX: el.offsetHeight - el.clientHeight,
@@ -382,7 +387,7 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 		expect(metrics.gutterY).toBeLessThanOrEqual(1);
 	});
 
-	test("an overflowing edge offers rounded popover controls that page the strip", async ({
+	test("an overflowing edge offers directional arrows that page the strip", async ({
 		page,
 	}, testInfo) => {
 		await page.goto(STORY_URL);
@@ -391,27 +396,18 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 			timeout: 10_000,
 		});
 		const panel = page.getByTestId("narrow-panel");
-		const trigger = panel.getByRole("button", {
-			name: "Open tab scroll controls",
+		const controls = panel.getByRole("group", {
+			name: "Tab scrolling controls",
 		});
-		await expect(trigger).toHaveCount(1);
-		// At rest it is invisible; the strip's hover is what reveals the compact
-		// trigger and its two-button popover.
-		expect(await trigger.evaluate((el) => getComputedStyle(el).opacity)).toBe(
-			"0"
-		);
-		await scroller.hover();
-		const controls = page.locator('[data-slot="tabs-overflow-controls"]');
 		await expect(controls).toBeVisible();
 		const backward = controls.getByRole("button", { name: "Scroll tabs left" });
 		const forward = controls.getByRole("button", { name: "Scroll tabs right" });
 		await expect(backward).toBeDisabled();
 		await expect(forward).toBeEnabled();
-		await expect(controls).toHaveClass(/rounded-full/);
-		await expect(backward).toHaveClass(/rounded-full/);
-		await expect(forward).toHaveClass(/rounded-full/);
+		await expect(backward).toHaveClass(/rounded-l-full/);
+		await expect(forward).toHaveClass(/rounded-r-full/);
 		await page.screenshot({
-			path: testInfo.outputPath("tabs-overflow-controls-proof.png"),
+			path: testInfo.outputPath("tabs-overflow-arrows-proof.png"),
 		});
 		const before = await scroller.evaluate((el) => el.scrollLeft);
 		await forward.click();
@@ -425,9 +421,9 @@ test.describe("store section tabs — pills, edges, and the global search", () =
 	test("a strip that fits offers no overflow controls", async ({ page }) => {
 		await page.goto(STORY_URL);
 		await expect(
-			page
-				.locator('[data-testid="wide-panel"]')
-				.getByRole("button", { name: "Open tab scroll controls" })
+			page.locator(
+				'[data-testid="wide-panel"] [data-slot="tabs-overflow-controls"]'
+			)
 		).toHaveCount(0);
 	});
 

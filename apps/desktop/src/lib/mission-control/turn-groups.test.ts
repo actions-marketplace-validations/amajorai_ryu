@@ -5,12 +5,24 @@
 // next one belongs to it), the prose SPLIT at the first tool call (rationale
 // before / outcome after, and answer-only turns are all outcome), write-beats-
 // read path ranking, terminal-state driven status, and the newest-snapshot-wins
-// rule for todos — the last of which is what makes the dashboard's "what's
+// rule for todos, the last of which is what makes the dashboard's "what's
 // left" honest rather than a pile of stale plans.
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
+import {
+	formatMessage,
+	type MessageValuesInput,
+	messageIdForLiteral,
+} from "@ryu/i18n/core";
+// The provider registers its runtime here; a test registers a stand-in.
+import {
+	registerActiveI18nRuntime,
+	unregisterActiveI18nRuntime,
+} from "../../../../../packages/i18n/src/active-locale.ts";
 import {
 	buildMissionDigest,
+	firstString,
+	type MissionRawInput,
 	type MissionStreamMessage,
 	type MissionStreamPart,
 	toolNameOf,
@@ -23,7 +35,7 @@ const text = (body: string): MissionStreamPart => ({
 
 const tool = (
 	name: string,
-	input: unknown,
+	input: MissionRawInput,
 	state = "output-available"
 ): MissionStreamPart => ({
 	type: `tool-${name}`,
@@ -332,5 +344,66 @@ describe("buildMissionDigest — totals", () => {
 		expect(digest.turns).toEqual([]);
 		expect(digest.files).toEqual([]);
 		expect(digest.totals.turns).toBe(0);
+	});
+});
+
+it("tool field projection preserves own prototype keys and live optional transport values", () => {
+	const input = {
+		...JSON.parse('{"__proto__":" source path ","file_path":" src/owner.ts "}'),
+		future: {
+			omitted: undefined,
+			count: Number.POSITIVE_INFINITY,
+			nested: [undefined, null],
+		},
+	};
+	expect(firstString(input, ["__proto__"])).toBe("source path");
+	expect(firstString(input, ["missing", "file_path"])).toBe("src/owner.ts");
+	expect(
+		firstString({ file_path: 1, path: "fallback.ts" }, ["file_path", "path"])
+	).toBe("fallback.ts");
+	expect(firstString(["path"], ["0"])).toBeUndefined();
+	expect(firstString(null, ["file_path"])).toBeUndefined();
+	const digest = buildMissionDigest([
+		user("Read the file"),
+		assistant("fixture", [tool("Read", input)]),
+	]);
+	expect(digest.turns[0]?.files).toEqual([
+		{ path: "src/owner.ts", kind: "read", count: 1 },
+	]);
+	expect(input.future.nested[0]).toBeUndefined();
+	expect(Object.hasOwn(input, "__proto__")).toBe(true);
+});
+
+describe("buildMissionDigest — headlines in the UI language", () => {
+	const RAN = "ran {count, plural, one {# command} other {# commands}}";
+	const RAN_RU =
+		"{count, plural, one {выполнена # команда} few {выполнены # команды} many {выполнено # команд} other {выполнено # команды}}";
+	const runtime = {
+		direction: "ltr" as const,
+		locale: "ru",
+		translate(id: string, values?: MessageValuesInput, fallback?: string) {
+			const source = id === messageIdForLiteral(RAN) ? RAN_RU : fallback;
+			return formatMessage(source ?? id, values, "ru");
+		},
+	};
+
+	afterEach(() => {
+		unregisterActiveI18nRuntime(runtime);
+	});
+
+	it("uses the locale's plural categories, not an English +s", () => {
+		registerActiveI18nRuntime(runtime);
+		const ran = (count: number) =>
+			buildMissionDigest([
+				user("go"),
+				assistant(
+					"a1",
+					Array.from({ length: count }, () => tool("Bash", { command: "ls" }))
+				),
+			]).turns[0].headline;
+
+		expect(ran(1)).toBe("выполнена 1 команда");
+		expect(ran(3)).toBe("выполнены 3 команды");
+		expect(ran(5)).toBe("выполнено 5 команд");
 	});
 });

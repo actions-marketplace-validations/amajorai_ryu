@@ -6,7 +6,7 @@
 //
 // Why a badge and not more label text: the download center mixes engines,
 // weights, adapters, tool binaries and unpack steps, and the only thing that used
-// to distinguish them was a parenthetical some call sites bothered to append —
+// to distinguish them was a parenthetical some call sites bothered to append,
 // "nomic-embed-text-v1.5 (embedding model)" got one, "whisper.cpp" and
 // "OuteTTS" got nothing, and Kokoro sent the same string for two different files.
 // Core now tags every task with a structured `role`; this maps that to one short
@@ -20,7 +20,7 @@
 import type { DownloadKind, DownloadRole } from "@/src/lib/api/downloads.ts";
 import { ggufFileRole } from "./friendly.ts";
 
-/** Visual tone for a badge — the same vocabulary the catalog tokens use. */
+/** Visual tone for a badge, the same vocabulary the catalog tokens use. */
 export type BadgeTone =
 	| "neutral"
 	| "blue"
@@ -33,11 +33,11 @@ export type BadgeTone =
 export interface DownloadBadge {
 	label: string;
 	tone: BadgeTone;
-	/** Hover explanation — what this artifact actually does. */
+	/** Hover explanation: what this artifact actually does. */
 	tooltip: string;
 }
 
-const ROLE_BADGE: Record<DownloadRole, DownloadBadge | null> = {
+const ROLE_BADGE = {
 	engine: {
 		label: "Engine",
 		tooltip: "The program that runs models locally on this machine.",
@@ -117,6 +117,11 @@ const ROLE_BADGE: Record<DownloadRole, DownloadBadge | null> = {
 		tooltip: "An app or plugin and the files it needs to run.",
 		tone: "neutral",
 	},
+	plugin_model: {
+		label: "Local model",
+		tooltip: "A model checkpoint installed for a local plugin.",
+		tone: "blue",
+	},
 	mcp_server: {
 		label: "MCP",
 		tooltip: "A tool server agents can connect to.",
@@ -129,20 +134,21 @@ const ROLE_BADGE: Record<DownloadRole, DownloadBadge | null> = {
 		tone: "neutral",
 	},
 	other: null,
-};
+} satisfies Record<DownloadRole, DownloadBadge | null>;
 
 /** Last-resort mapping for tasks from an older Core, which have no role. */
-const KIND_BADGE: Partial<Record<DownloadKind, DownloadBadge>> = {
-	engine: ROLE_BADGE.engine as DownloadBadge,
-	agent: ROLE_BADGE.agent as DownloadBadge,
-	tool: ROLE_BADGE.tool as DownloadBadge,
-	skill: ROLE_BADGE.skill as DownloadBadge,
-	mcp: ROLE_BADGE.mcp_server as DownloadBadge,
-	embedding: ROLE_BADGE.embedding_model as DownloadBadge,
-	voice: ROLE_BADGE.voice_model as DownloadBadge,
-	media: ROLE_BADGE.image_model as DownloadBadge,
-	model: ROLE_BADGE.chat_model as DownloadBadge,
-};
+const KIND_BADGE = {
+	engine: ROLE_BADGE.engine,
+	agent: ROLE_BADGE.agent,
+	tool: ROLE_BADGE.tool,
+	skill: ROLE_BADGE.skill,
+	mcp: ROLE_BADGE.mcp_server,
+	embedding: ROLE_BADGE.embedding_model,
+	voice: ROLE_BADGE.voice_model,
+	media: ROLE_BADGE.image_model,
+	model: ROLE_BADGE.chat_model,
+	other: null,
+} satisfies Record<DownloadKind, DownloadBadge | null>;
 
 /**
  * The type badge for a download, or `null` when nothing useful can be said.
@@ -189,7 +195,7 @@ function refineFromLabel(
 // The role parentheticals Core appends to a label. Now that the badge carries the
 // type, repeating it in the name reads as a stutter ("Nomic Embed Text V1.5 ·
 // embedding model" next to an "Embedding" badge), so it is stripped for display
-// only — the raw label is still what the row's hover shows.
+// only, the raw label is still what the row's hover shows.
 const ROLE_SUFFIX_RE =
 	/\s*\((chat|embedding|reranker|classifier|vision adapter|speech|voice)\s*(model|adapter)?\)\s*$/i;
 

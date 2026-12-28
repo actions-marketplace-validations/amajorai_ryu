@@ -1,3 +1,4 @@
+import type { LiteralMessage } from "@ryu/i18n";
 import type {
 	CatalogEntry,
 	CatalogExtensionSummary,
@@ -9,11 +10,13 @@ import type {
 /** The host relationship shared by the web, mobile, and browser-extension
  * clients. Keep this here because it describes Ryu's shell architecture, not a
  * publisher's runtime claim. */
-const WRAPPED_SURFACES: Record<string, string> = {
-	extension: "desktop",
-	mobile: "desktop",
-	web: "desktop",
-};
+const WRAPPED_SURFACES = new Map(
+	Object.entries({
+		extension: "desktop",
+		mobile: "desktop",
+		web: "desktop",
+	})
+);
 
 const LEGACY_SURFACES = [
 	"gateway",
@@ -56,20 +59,23 @@ export function surfaceSupportRows(
 	const names = detail?.surfaces ?? entry.surfaces ?? [];
 	if (names.length > 0) {
 		const supported = new Set(names);
-		return unique(names).map((surface) => ({
-			inheritedFrom:
-				WRAPPED_SURFACES[surface] && supported.has(WRAPPED_SURFACES[surface])
-					? WRAPPED_SURFACES[surface]
-					: undefined,
-			surface,
-			support: "supported",
-		}));
+		return unique(names).map((surface) => {
+			const inheritedFrom = WRAPPED_SURFACES.get(surface);
+			return {
+				inheritedFrom:
+					inheritedFrom && supported.has(inheritedFrom)
+						? inheritedFrom
+						: undefined,
+				surface,
+				support: "supported",
+			};
+		});
 	}
 	if (entry.descriptor_only) {
 		return [];
 	}
 	return LEGACY_SURFACES.map((surface) => ({
-		inheritedFrom: WRAPPED_SURFACES[surface],
+		inheritedFrom: WRAPPED_SURFACES.get(surface),
 		surface,
 		support: "legacy",
 	}));
@@ -98,12 +104,13 @@ export function surfaceSupportLabel(support?: string | null): string {
 
 /** Short explanation of the host inheritance row. */
 export function inheritedSurfaceLabel(
+	tl: LiteralMessage,
 	inheritedFrom?: string | null
 ): string | null {
 	return inheritedFrom?.toLowerCase() === "desktop"
 		? "Uses the shared Desktop shell"
 		: inheritedFrom
-			? `Uses ${inheritedFrom} as its shell base`
+			? tl("Uses {inheritedFrom} as its shell base", { inheritedFrom })
 			: null;
 }
 
@@ -141,6 +148,9 @@ function addGroup(
 	groups.set(target, { features: cleanFeatures, label, target });
 }
 
+// The group and feature words below are stable English ids shared with the
+// server and Core builders; the panel translates them through
+// `implementation-labels.ts`, whose test reads this file for new words.
 function shellFeatures(
 	api: NonNullable<PluginCatalogDetail["apiSurface"]>
 ): string[] {

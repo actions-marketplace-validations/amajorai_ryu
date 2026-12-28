@@ -1,14 +1,14 @@
 "use client";
 
+import { useDirection } from "@ryu/ui/components/direction.tsx";
 import {
 	HoverCard,
 	HoverCardContent,
 	HoverCardTrigger,
-} from "@ryu/ui/components/hover-card";
-import { cn } from "@ryu/ui/lib/utils";
+} from "@ryu/ui/components/hover-card.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { type ReactNode, useRef, useState } from "react";
-
-const SIDEBAR_PREVIEW_BOUNDARY_SELECTOR = "[data-sidebar-preview-boundary]";
+import { sidebarPreviewAnchor } from "./sidebar-preview-anchor.ts";
 
 /**
  * Shared sidebar-row preview: always shows on hover (unlike OverflowTooltip,
@@ -19,13 +19,15 @@ export function SidebarItemPreview({
 	children,
 	content,
 	className,
+	spacing,
 	renderContent,
-	side = "right",
+	side = "inline-end",
 	sideOffset = 14,
 }: {
 	children: ReactNode;
 	content: ReactNode;
 	className?: string;
+	spacing?: "conversation-preview";
 	/** Render optional expensive content only after the hover card opens. */
 	renderContent?: (open: boolean) => ReactNode;
 	side?: "top" | "bottom" | "left" | "right" | "inline-start" | "inline-end";
@@ -33,33 +35,8 @@ export function SidebarItemPreview({
 }) {
 	const triggerRef = useRef<HTMLAnchorElement>(null);
 	const [open, setOpen] = useState(false);
-	const getPreviewAnchor = () => {
-		const trigger = triggerRef.current;
-		if (!trigger) {
-			return null;
-		}
-
-		const boundary = trigger.closest<HTMLElement>(
-			SIDEBAR_PREVIEW_BOUNDARY_SELECTOR
-		);
-		if (!boundary) {
-			return trigger;
-		}
-
-		return {
-			contextElement: trigger,
-			getBoundingClientRect: () => {
-				const triggerRect = trigger.getBoundingClientRect();
-				const boundaryRect = boundary.getBoundingClientRect();
-				return DOMRect.fromRect({
-					height: triggerRect.height,
-					width: 0,
-					x: boundaryRect.right,
-					y: triggerRect.top,
-				});
-			},
-		};
-	};
+	const dir = useDirection();
+	const getPreviewAnchor = () => sidebarPreviewAnchor(triggerRef.current, dir);
 
 	return (
 		<HoverCard onOpenChange={setOpen}>
@@ -75,12 +52,11 @@ export function SidebarItemPreview({
 				align="start"
 				alignOffset={0}
 				anchor={getPreviewAnchor}
-				className={cn(
-					"w-80 max-w-[min(20rem,calc(100vw-2rem))] p-4 text-sm",
-					className
-				)}
+				appearance="sidebar-preview"
+				className={cn(className)}
 				side={side}
 				sideOffset={sideOffset}
+				spacing={spacing}
 			>
 				{content}
 				{renderContent ? renderContent(open) : null}
@@ -89,7 +65,7 @@ export function SidebarItemPreview({
 	);
 }
 
-/** Title block used by chat / plugin sidebar previews — wraps the full name. */
+/** Title block used by chat / plugin sidebar previews, wraps the full name. */
 export function SidebarPreviewTitle({
 	title,
 	children,
@@ -99,7 +75,10 @@ export function SidebarPreviewTitle({
 }) {
 	return (
 		<div className="flex flex-col gap-2">
-			<p className="wrap-break-word font-medium text-sm leading-snug">
+			<p
+				className="wrap-break-word font-medium text-sm leading-snug"
+				data-ryu-i18n="off"
+			>
 				{title}
 			</p>
 			{children}
@@ -117,7 +96,7 @@ export function SidebarPreviewMeta({
 	value: ReactNode;
 	/**
 	 * Wrap the value over several lines instead of end-truncating it. For a
-	 * filesystem path the tail IS the useful half — end-truncation hides the leaf
+	 * filesystem path the tail IS the useful half, end-truncation hides the leaf
 	 * and leaves only the shared prefix every row already has in common, which is
 	 * the exact reason the leaf-only version of this row was useless.
 	 */
@@ -151,10 +130,8 @@ export function SidebarPreviewTitleHistory({
 	}
 	const prior = entries.slice(0, -1);
 	return (
-		<div className="flex flex-col gap-1 border-border/60 border-t pt-2">
-			<p className="text-[11px] text-muted-foreground uppercase tracking-wide">
-				Title history
-			</p>
+		<div className="flex flex-col gap-1 border-border border-t pt-2">
+			<p className="text-detail text-muted-foreground">Title history</p>
 			<ul className="flex flex-col gap-0.5">
 				{prior.map((entry, index) => (
 					<li

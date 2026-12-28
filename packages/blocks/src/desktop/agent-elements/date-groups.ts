@@ -20,7 +20,12 @@
 // comes straight from `startOfTodayMs` so a transcript can never disagree with
 // the sidebar's buckets about where a day starts.
 
+import { translate } from "@ryu/i18n/core";
 import { formatDate, startOfTodayMs } from "@ryu/ui/lib/timezone.ts";
+import type { NativeSdkValue } from "./utils/native-sdk-observation.ts";
+
+// Model code has no `useLiteralMessages()`; the active runtime translates.
+const tl = translate;
 
 /** The one field of a message this module reads, when it is there at all. */
 export interface DatedMessage {
@@ -78,13 +83,21 @@ function dayStartDaysBefore(startOfToday: number, days: number): number {
 }
 
 /** `createdAt` as epoch ms, or `null` when it is absent or unparseable. */
-function readCreatedAt(msg: object | undefined): number | null {
-	const value = (msg as DatedMessage | undefined)?.createdAt;
+function readCreatedAt(msg: NativeSdkValue): number | null {
+	// SAFETY: This is only an optional native member observation. It does not
+	// classify the receiver or its timestamp; the cell stays in the full SDK
+	// opaque domain, with ordinary scalar boxing/nullish behavior unchanged.
+	const value = (msg as { createdAt?: NativeSdkValue } | undefined)?.createdAt;
 	if (value === undefined || value === null) {
 		return null;
 	}
+	// SAFETY: The native Date constructor owns coercion and rejection here.
+	// Its declared input slot annotates this immediate call only; the opaque
+	// operand is not promised to be a decoded Date/string/number elsewhere.
 	const ms =
-		value instanceof Date ? value.getTime() : new Date(value).getTime();
+		value instanceof Date
+			? value.getTime()
+			: new Date(value as ConstructorParameters<typeof Date>[0]).getTime();
 	return Number.isNaN(ms) ? null : ms;
 }
 
@@ -97,13 +110,32 @@ function readCreatedAt(msg: object | undefined): number | null {
  * messages with no `createdAt` at all, and imported ACP threads
  * (apps/core/src/native_history.rs) carry no per-message time either.
  */
-function turnTimeMs(turn: DayGroupableTurn): number | null {
+export function turnTimeMs(turn: DayGroupableTurn): number | null {
 	const fromUser = readCreatedAt(turn.userMsg);
 	if (fromUser !== null) {
 		return fromUser;
 	}
 	for (const msg of turn.assistantMsgs ?? []) {
 		const ms = readCreatedAt(msg);
+		if (ms !== null) {
+			return ms;
+		}
+	}
+	return null;
+}
+
+/**
+ * When the first dated turn after `turnIndex` began, or `null` when this is
+ * the newest dated turn. Undated turns in between are skipped, so a turn's
+ * window always closes on a real instant.
+ */
+export function nextTurnTimeMs(
+	turns: readonly DayGroupableTurn[],
+	turnIndex: number
+): number | null {
+	for (let index = turnIndex + 1; index < turns.length; index++) {
+		const turn = turns[index];
+		const ms = turn ? turnTimeMs(turn) : null;
 		if (ms !== null) {
 			return ms;
 		}
@@ -158,9 +190,11 @@ export function groupTurnsByDay(
  * spring-forward case is what would otherwise print last Friday as plain
  * "Friday" on a Friday.
  *
- * There is deliberately NO midnight timer refreshing "Today": the next message
- * (or any other render) re-evaluates it, and a background interval per open
- * transcript costs more than the staleness it fixes.
+ * This function owns no timer. A mounted `MessageList` passes a
+ * `startOfToday` that follows the shared display-day store
+ * (`@ryu/ui/lib/display-day.ts`): one bounded timer plus focus/visibility
+ * wakes for every mounted consumer, so "Today" becomes "Yesterday" at the
+ * display-zone midnight without a per-transcript interval.
  */
 export function dayLabel(dayKey: string, startOfToday: number): string {
 	const dayStart = Number(dayKey);
@@ -168,10 +202,10 @@ export function dayLabel(dayKey: string, startOfToday: number): string {
 		return "";
 	}
 	if (dayStart >= startOfToday) {
-		return "Today";
+		return tl("Today");
 	}
 	if (dayStart >= dayStartDaysBefore(startOfToday, 1)) {
-		return "Yesterday";
+		return tl("Yesterday");
 	}
 	if (dayStart >= dayStartDaysBefore(startOfToday, WEEKDAY_WINDOW_DAYS)) {
 		return formatDate(dayStart, { weekday: "long" });
@@ -198,6 +232,26 @@ export function separatorKeyByTurnIndex(
 		}
 	}
 	return byIndex;
+}
+
+/**
+ * Identity of the rendered day dividers: each one's day plus the key of the
+ * turn row that carries it. The floating date pill rebuilds its observer when
+ * this changes. Day keys alone are not enough: paging in older turns of the
+ * SAME day moves that day's divider onto a newly mounted row while the run of
+ * days stays identical, which would leave the observer on a detached node.
+ */
+export function dayDividersKey(
+	groups: readonly DayGroup[],
+	turnKeyAt: (turnIndex: number) => string
+): string {
+	const parts: string[] = [];
+	for (const group of groups) {
+		if (group.dayKey !== null) {
+			parts.push(`${group.dayKey}@${turnKeyAt(group.startIndex)}`);
+		}
+	}
+	return parts.join("|");
 }
 
 /**

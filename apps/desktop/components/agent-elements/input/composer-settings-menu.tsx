@@ -1,210 +1,45 @@
 "use client";
 
-import {
-	ArrowDown01Icon,
-	Loading03Icon,
-	Tick02Icon,
-} from "@hugeicons/core-free-icons";
-import type { IconSvgElement } from "@hugeicons/react";
+import { ArrowDown01Icon, Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { composeTriggerSummary } from "@ryu/blocks/composer/composer-trigger-summary";
+import { composeTriggerSummary } from "@ryu/blocks/composer/composer-trigger-summary.ts";
 import {
 	FullAccessSelectionProvider,
 	isFullAccessEquivalent,
 	useFullAccessSelectionGuard,
-} from "@ryu/blocks/composer/full-access-warning";
+} from "@ryu/blocks/composer/full-access-warning.tsx";
 import { useChatDisplayPrefs } from "@ryu/blocks/desktop/agent-elements/chat-display-prefs.tsx";
+import { formatList } from "@ryu/i18n";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
-	DropdownMenuItem,
 	DropdownMenuSub,
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "@ryu/ui/components/dropdown-menu.tsx";
+import { isNativeFunction } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import { Fragment, type ReactElement, type ReactNode, useState } from "react";
-import { COMPOSER_SELECT_TRIGGER } from "@/components/agent-elements/input/composer-select.ts";
+import { Fragment, type ReactNode, useState } from "react";
+import { effortLevelLabel } from "@/src/lib/effort-level-label.ts";
+import { EffortMeter } from "./composer-settings-effort-meter.tsx";
+import {
+	activeItem,
+	activeItemName,
+	type ComposerSettingsMenuProps,
+	type ComposerSettingsSection,
+	type ItemDecoration,
+} from "./composer-settings-menu-types.ts";
+import { renderComposerSettingsRow } from "./composer-settings-row.tsx";
 
-export interface ComposerSettingItem {
-	description?: string | null;
-	id: string;
-	name: string;
-}
-
-/** A colour + icon applied to a setting item (see `ComposerSettingsSection.decorate`). */
-export interface ItemDecoration {
-	className: string;
-	icon: IconSvgElement;
-}
-
-export interface ComposerSettingsSection {
-	/** Overrides the trigger summary name (else the active item's name is used). */
-	activeName?: string;
-	ariaLabel: string;
-	/**
-	 * Optional per-item colour + icon (e.g. the approval section's CLI-style mode
-	 * tones — accept-edits purple, plan green, bypass red, auto amber). Applied to
-	 * both the submenu rows and the sub-trigger's active-value summary. Returning
-	 * `undefined` for an item leaves it plain.
-	 */
-	decorate?: (item: ComposerSettingItem) => ItemDecoration | undefined;
-	items: ComposerSettingItem[];
-	key: string;
-	/** Section header + the muted prefix in the trigger summary. */
-	label: string;
-	/**
-	 * The section's options are still being probed (the per-agent ACP capability
-	 * fetch is in flight). Keeps the section visible with a "Detecting…" spinner
-	 * instead of silently hiding it while `items` is momentarily empty — so
-	 * switching to an agent whose model/thinking pickers are still loading reads
-	 * as loading, not missing.
-	 */
-	loading?: boolean;
-	onChange: (id: string) => void;
-	/**
-	 * Custom body for the section (e.g. the agent picker's grouped/icon rows).
-	 * When omitted, a plain checked-item list is rendered from `items`.
-	 */
-	renderContent?: (onSelect: (id: string) => void) => ReactNode;
-	value: string | undefined;
-	/**
-	 * How the section's options are picked. `"list"` (the default) is the checked
-	 * submenu; `"slider"` renders them inline as a stepped slider — one detent per
-	 * item, in the order the source advertised them. Reserved for ORDERED scales
-	 * (reasoning effort: off → low → … → max), never for unordered sets, and the
-	 * detent count is always the live list's length rather than a fixed ladder, so
-	 * a 3-level agent and a 5-level one each get their own.
-	 */
-	variant?: "list" | "slider";
-}
-
-export interface ComposerSettingsMenuProps {
-	/** Anchor edge of the dropdown content. Defaults to `"start"`. */
-	align?: "start" | "center" | "end";
-	className?: string;
-	/**
-	 * Compact trigger: keep the agent name plus any icon-only settings and the
-	 * effort meter, while model names and plain plugin values stay in the
-	 * dropdown. Used in the composer's single-row compact mode where every
-	 * visible token must earn its width.
-	 */
-	compact?: boolean;
-	/**
-	 * Extra content pinned to the bottom of the dropdown, below the setting
-	 * sections (e.g. the subscription usage meters in the composer's compact
-	 * mode, where they no longer fit as standalone toolbar chips). The wrapper
-	 * self-hides when the node renders nothing, so passing a component that may
-	 * return `null` (like `UsageBar`) never leaves an empty bordered strip.
-	 */
-	footer?: ReactNode | ((close: () => void) => ReactNode);
-	/**
-	 * A mark rendered at the START of the default trigger, before the summary —
-	 * the active agent's engine logo or custom avatar image in compact mode. It
-	 * must be a non-button node (a logo `<img>`/svg) so it nests safely inside
-	 * the trigger `<button>`.
-	 */
-	leading?: ReactNode;
-	/**
-	 * Replaces the default sibling-submenu body (one `DropdownMenuSub` per
-	 * section) with a caller-owned dropdown body — the universal picker's
-	 * grouped `Ryu (providers nested) · External Agents` layout. The trigger
-	 * summary still derives from `sections` (so `Ryu · Sonnet · Plan` stays
-	 * glanceable); only the popover body changes. `close` is for navigation
-	 * actions that leave the picker (configure credentials, create agent, …);
-	 * setting picks (model / thinking / approval) stay open so the user can
-	 * adjust several without re-opening. When omitted, the sections render as
-	 * before.
-	 */
-	renderBody?: (close: () => void) => ReactNode;
-	sections: ComposerSettingsSection[];
-	/** Side the dropdown content opens toward. Defaults to `"top"` (composer). */
-	side?: "top" | "bottom" | "left" | "right";
-	/**
-	 * A node rendered at the END of the default trigger, after the summary — the
-	 * subscription usage meters in compact mode, sat beside the agent name. Like
-	 * `leading`, it must render non-button content (the `UsageBar`'s tooltip
-	 * triggers are `<span>`s) so it nests safely inside the trigger `<button>`.
-	 */
-	trailing?: ReactNode;
-	/**
-	 * A custom trigger element rendered in place of the default summary Button —
-	 * e.g. the empty-state agent logo. It receives the dropdown's open/close
-	 * wiring via base-ui's `render`, so a caller gets the EXACT same Agent ·
-	 * Model · Thinking dropdown behind a different-looking trigger. When omitted,
-	 * the default `Ryu · Sonnet · Plan` summary button is shown.
-	 */
-	trigger?: ReactElement;
-}
-
-function activeItem(
-	section: ComposerSettingsSection
-): ComposerSettingItem | undefined {
-	return (
-		section.items.find((it) => it.id === section.value) ?? section.items[0]
-	);
-}
-
-function activeItemName(section: ComposerSettingsSection): string | undefined {
-	if (section.activeName) {
-		return section.activeName;
-	}
-	return activeItem(section)?.name;
-}
-
-/** A glanceable effort indicator whose scale follows the live option list. */
-function EffortMeter({
-	className,
-	section,
-}: {
-	className?: string;
-	section: ComposerSettingsSection;
-}) {
-	const activeIndex = Math.max(
-		0,
-		section.items.findIndex((item) => item.id === section.value)
-	);
-	const active = activeItem(section);
-	const barCount = Math.min(5, Math.max(3, section.items.length));
-	const filledBars =
-		section.items.length > 1
-			? Math.max(
-					1,
-					Math.round((activeIndex / (section.items.length - 1)) * barCount)
-				)
-			: 0;
-
-	if (!active || section.items.length < 2) {
-		return null;
-	}
-
-	return (
-		<span
-			aria-label={`Effort: ${active.name}`}
-			className={cn(
-				"composer-effort-meter inline-flex h-4 shrink-0 items-end gap-px text-primary",
-				className
-			)}
-			data-composer-effort-meter="true"
-			role="img"
-			title={`Effort: ${active.name}`}
-		>
-			{Array.from({ length: barCount }, (_, index) => (
-				<span
-					aria-hidden="true"
-					className={cn(
-						"w-1 rounded-[1px] transition-colors",
-						index < filledBars ? "bg-current" : "bg-muted-foreground/25"
-					)}
-					key={index}
-					style={{ height: `${5 + index * 2}px` }}
-				/>
-			))}
-		</span>
-	);
-}
+export type {
+	ComposerSettingItem,
+	ComposerSettingsMenuProps,
+	ComposerSettingsSection,
+	ItemDecoration,
+} from "./composer-settings-menu-types.ts";
 
 /**
  * One composer control that merges the agent, model, and approval-policy (plus
@@ -233,7 +68,6 @@ function ComposerSettingsMenuContent({
 	compact = false,
 	footer,
 	leading,
-	trailing,
 	trigger,
 	renderBody,
 	side = "top",
@@ -242,6 +76,7 @@ function ComposerSettingsMenuContent({
 	const [open, setOpen] = useState(false);
 	const selectionGuard = useFullAccessSelectionGuard();
 	const { animationsEnabled } = useChatDisplayPrefs();
+	const tl = useLiteralMessages();
 
 	// A section stays visible while its options are still being probed, even with
 	// no items yet — so an in-flight agent switch shows a loading row, not nothing.
@@ -265,9 +100,10 @@ function ComposerSettingsMenuContent({
 	// `composeTriggerSummary`, kept pure in @ryu/blocks so the rules are testable
 	// without a renderer. Everything here is the rendering of its verdict.
 	const summary = visibleSections
+		.filter((section) => section.inTrigger !== false)
 		.map((section) => {
 			const loading = isLoadingEmpty(section);
-			const name = loading ? "Detecting…" : activeItemName(section);
+			const name = loading ? tl("Detecting…") : activeItemName(section);
 			if (!name) {
 				return null;
 			}
@@ -304,12 +140,19 @@ function ComposerSettingsMenuContent({
 	);
 	// The mode's word is redundant beside its icon + colour, but it is also the
 	// only textual signal of the permission mode — keep it in the accessible name.
-	const triggerLabel = [
-		"Chat settings",
-		...segments.map((seg) =>
-			seg.effortName ? `${seg.name} ${seg.effortName}` : seg.name
-		),
-	].join(" · ");
+	const settingNames = segments.map((seg) =>
+		seg.effortName
+			? tl("{model} ({effort})", {
+					model: seg.name,
+					effort: effortLevelLabel(seg.effortName, tl),
+				})
+			: seg.name
+	);
+	const triggerLabel = settingNames.length
+		? tl("Chat settings: {settings}", {
+				settings: formatList(settingNames, "unit"),
+			})
+		: tl("Chat settings");
 	const sectionByKey = new Map(
 		visibleSections.map((section) => [section.key, section])
 	);
@@ -342,52 +185,9 @@ function ComposerSettingsMenuContent({
 		selectionGuard?.request(item ?? { id, name: id }, apply, section.label);
 	};
 	const closeMenu = () => setOpen(false);
-	const footerContent =
-		typeof footer === "function" ? footer(closeMenu) : footer;
+	const footerContent = isNativeFunction(footer) ? footer(closeMenu) : footer;
 
-	const renderRow =
-		(section: ComposerSettingsSection) => (item: ComposerSettingItem) => {
-			const isActive = item.id === (section.value ?? section.items[0]?.id);
-			const deco = section.decorate?.(item);
-			return (
-				<DropdownMenuItem
-					className={cn(
-						"flex-col items-start gap-0.5",
-						isActive && "bg-foreground/10"
-					)}
-					closeOnClick={false}
-					key={item.id}
-					onClick={() => selectItem(section)(item.id)}
-				>
-					<span className="flex w-full items-center gap-2.5">
-						{deco && (
-							<HugeiconsIcon
-								className={cn("shrink-0", deco.className)}
-								icon={deco.icon}
-								size={16}
-								strokeWidth={2}
-							/>
-						)}
-						<span className={cn("flex-1 truncate", deco?.className)}>
-							{item.name}
-						</span>
-						{isActive && (
-							<HugeiconsIcon
-								className="shrink-0 text-muted-foreground"
-								icon={Tick02Icon}
-								size={16}
-								strokeWidth={2}
-							/>
-						)}
-					</span>
-					{item.description && (
-						<span className="w-full truncate text-left font-normal text-muted-foreground text-xs">
-							{item.description}
-						</span>
-					)}
-				</DropdownMenuItem>
-			);
-		};
+	const renderRow = renderComposerSettingsRow(selectItem);
 
 	return (
 		<DropdownMenu onOpenChange={setOpen} open={open}>
@@ -397,19 +197,17 @@ function ComposerSettingsMenuContent({
 				<DropdownMenuTrigger
 					render={
 						<Button
+							appearance="composer-settings"
 							aria-label={triggerLabel}
-							className={cn(
-								COMPOSER_SELECT_TRIGGER,
-								"composer-settings-trigger min-w-0 max-w-full",
-								className
-							)}
+							className={cn("min-w-0 max-w-full", className)}
+							data-composer-settings-trigger="true"
 							size="sm"
 							type="button"
 							variant="ghost"
 						/>
 					}
 				>
-					<span className="composer-settings-trigger-content flex min-w-0 items-center gap-1 truncate font-medium">
+					<span className="composer-settings-trigger-content flex min-w-0 items-center gap-1.5 truncate">
 						{leading}
 						{compact ? (
 							// Compact mode keeps the agent identity plus the two settings that
@@ -430,26 +228,23 @@ function ComposerSettingsMenuContent({
 											title={segment.iconOnly ? segment.name : undefined}
 										>
 											{index > 0 && (
-												<span className="text-muted-foreground/50">·</span>
+												<span className="text-muted-foreground/70">·</span>
 											)}
 											{segment.loading ? (
 												<HugeiconsIcon
 													className={cn(
+														"size-4",
 														"shrink-0 text-muted-foreground",
 														animationsEnabled && "animate-spin"
 													)}
 													icon={Loading03Icon}
-													size={13}
-													strokeWidth={2}
 												/>
 											) : (
 												deco && (
 													<HugeiconsIcon
 														aria-hidden="true"
-														className={cn("shrink-0", deco.className)}
+														className={cn("size-4 shrink-0", deco.className)}
 														icon={deco.icon}
-														size={13}
-														strokeWidth={2}
 													/>
 												)
 											)}
@@ -466,7 +261,7 @@ function ComposerSettingsMenuContent({
 								})}
 								{effortSections.map((section) => (
 									<Fragment key={`effort-${section.key}`}>
-										<span className="text-muted-foreground/50">·</span>
+										<span className="text-muted-foreground/70">·</span>
 										<EffortMeter section={section} />
 									</Fragment>
 								))}
@@ -497,7 +292,7 @@ function ComposerSettingsMenuContent({
 									>
 										{i > 0 && (
 											<span
-												className="text-muted-foreground/50"
+												className="text-muted-foreground/70"
 												data-composer-separator={key}
 											>
 												·
@@ -506,22 +301,19 @@ function ComposerSettingsMenuContent({
 										{loading ? (
 											<HugeiconsIcon
 												className={cn(
+													"size-4",
 													"shrink-0 text-muted-foreground",
 													animationsEnabled && "animate-spin"
 												)}
 												icon={Loading03Icon}
-												size={13}
-												strokeWidth={2}
 											/>
 										) : (
 											deco && (
 												<HugeiconsIcon
 													aria-hidden="true"
-													className={cn("shrink-0", deco.className)}
+													className={cn("size-4 shrink-0", deco.className)}
 													data-composer-mode-icon="true"
 													icon={deco.icon}
-													size={13}
-													strokeWidth={2}
 												/>
 											)
 										)}
@@ -551,12 +343,10 @@ function ComposerSettingsMenuContent({
 								);
 							})
 						)}
-						{trailing}
 					</span>
 					<HugeiconsIcon
-						className="shrink-0 text-muted-foreground"
+						className="shrink-0 text-muted-foreground size-3.5"
 						icon={ArrowDown01Icon}
-						size={12}
 					/>
 				</DropdownMenuTrigger>
 			)}
@@ -583,15 +373,14 @@ function ComposerSettingsMenuContent({
 							let sectionBody: ReactNode;
 							if (loadingEmpty) {
 								sectionBody = (
-									<div className="flex items-center gap-2 px-2.5 py-2 text-[13px] text-muted-foreground">
+									<div className="text-(length:--text-detail) flex items-center gap-2 px-2.5 py-2 text-muted-foreground">
 										<HugeiconsIcon
 											className={cn(
+												"size-4",
 												"shrink-0",
 												animationsEnabled && "animate-spin"
 											)}
 											icon={Loading03Icon}
-											size={14}
-											strokeWidth={2}
 										/>
 										<span>Detecting available options…</span>
 									</div>
@@ -604,32 +393,29 @@ function ComposerSettingsMenuContent({
 							return (
 								<DropdownMenuSub key={section.key}>
 									<DropdownMenuSubTrigger>
-										<span className="flex-1 text-[13px] text-muted-foreground">
+										<span className="text-(length:--text-detail) flex-1 text-muted-foreground">
 											{section.label}
 										</span>
 										<span
 											className={cn(
-												"flex max-w-[160px] items-center gap-1.5 text-[13px] text-muted-foreground",
+												"text-(length:--text-detail) flex max-w-[160px] items-center gap-1.5 text-muted-foreground",
 												!loadingEmpty && activeDeco?.className
 											)}
 										>
 											{loadingEmpty ? (
 												<HugeiconsIcon
 													className={cn(
+														"size-4",
 														"shrink-0",
 														animationsEnabled && "animate-spin"
 													)}
 													icon={Loading03Icon}
-													size={14}
-													strokeWidth={2}
 												/>
 											) : (
 												activeDeco && (
 													<HugeiconsIcon
-														className="shrink-0"
+														className="shrink-0 size-4"
 														icon={activeDeco.icon}
-														size={14}
-														strokeWidth={2}
 													/>
 												)
 											)}
@@ -644,7 +430,7 @@ function ComposerSettingsMenuContent({
 									    so it must scroll here or be clipped unreachably. */}
 									<DropdownMenuSubContent
 										className={cn(
-											"max-h-80 min-w-[220px] max-w-[300px] p-0",
+											"max-h-80 min-w-[220px] max-w-[300px]",
 											section.renderContent
 												? "overflow-hidden"
 												: "overflow-y-auto"
@@ -659,7 +445,7 @@ function ComposerSettingsMenuContent({
 					// `py-1`, not `pt-2 pb-1`: the extra top padding pushed "Manage
 					// models" off the rule and left it floating in the footer band,
 					// vertically off-centre against every other row in the menu.
-					<div className="sticky bottom-0 z-10 shrink-0 border-border/50 border-t bg-muted/90 py-1 backdrop-blur-2xl empty:hidden">
+					<div className="sticky bottom-0 z-10 shrink-0 border-border border-t bg-muted/90 py-1 backdrop-blur-2xl empty:hidden">
 						{footerContent}
 					</div>
 				)}

@@ -3,13 +3,14 @@
 // The toast body for "an update is available". sileo's `description` takes a
 // ReactNode, so the update toasts render this instead of dumping the release
 // body's raw markdown source into a string slot (`### Install`, `| macOS |`,
-// fenced `curl | sh` blocks — see `lib/release-notes.ts` for what that looked
+// fenced `curl | sh` blocks, see `lib/release-notes.ts` for what that looked
 // like and why selection matters more than formatting).
 //
 // Deliberately NOT a markdown renderer. The summariser hands over typed segments,
-// so this file only decides typography — no HTML is constructed from network
+// so this file only decides typography, no HTML is constructed from network
 // text, and no markdown engine is pulled into a toast.
 
+import { safeHttpUrl } from "@ryu/marketplace/catalog/safe-url";
 import type { ReactNode } from "react";
 import {
 	type NoteSection,
@@ -22,13 +23,13 @@ function Segments({ segments }: { segments: NoteSegment[] }) {
 	return (
 		<>
 			{segments.map((segment, index) => {
-				// Segments are positional runs of one immutable string — there is no
+				// Segments are positional runs of one immutable string, there is no
 				// id to key on, and the array is never reordered or spliced.
 				const key = `${index}:${segment.text}`;
 				if (segment.code) {
 					return (
 						<code
-							className="rounded bg-black/10 px-1 py-px font-mono text-[0.9em] dark:bg-white/10"
+							className="rounded bg-black/10 px-1 py-px font-mono text-sm dark:bg-white/10"
 							key={key}
 						>
 							{segment.text}
@@ -52,9 +53,7 @@ function Section({ section }: { section: NoteSection }) {
 	return (
 		<div className="space-y-0.5">
 			{section.title ? (
-				<div className="font-medium text-[0.95em] opacity-70">
-					{section.title}
-				</div>
+				<div className="font-medium text-sm opacity-70">{section.title}</div>
 			) : null}
 			<ul className="space-y-0.5">
 				{section.items.map((item, index) => (
@@ -83,6 +82,7 @@ export interface ReleaseNotesProps {
 }
 
 export function ReleaseNotes({ htmlUrl, summary }: ReleaseNotesProps) {
+	const safeHtmlUrl = safeHttpUrl(htmlUrl);
 	return (
 		<div className="space-y-1.5">
 			{summary.sections.map((section, index) => (
@@ -90,10 +90,10 @@ export function ReleaseNotes({ htmlUrl, summary }: ReleaseNotesProps) {
 			))}
 			{/* sileo's `button` slot is singular and already spent on "Update now",
 			    so the escape to the unabridged notes has to be an inline link. */}
-			{summary.truncated && htmlUrl ? (
+			{summary.truncated && safeHtmlUrl ? (
 				<a
 					className="inline-block underline underline-offset-2 opacity-70 hover:opacity-100"
-					href={htmlUrl}
+					href={safeHtmlUrl}
 					rel="noopener"
 					target="_blank"
 				>
@@ -117,7 +117,7 @@ export interface UpdateToastBodyOptions {
  * The description every "update available" toast passes to sileo.
  *
  * One definition because all three call sites (launch updater, App Updates tab,
- * Gateway Updates tab) previously each rendered `verdict.notes` their own way —
+ * Gateway Updates tab) previously each rendered `verdict.notes` their own way,
  * two dumped raw markdown and the third threw the notes away entirely and
  * hardcoded a sentence.
  */
@@ -144,7 +144,7 @@ export function updateToastBody({
  *
  * REQUIRED whenever `description` is a ReactNode: the shared toast wrapper
  * derives an id from `` `${title} ${description}` `` when the caller supplies
- * none, and a ReactNode stringifies to `[object Object]` — so every
+ * none, and a ReactNode stringifies to `[object Object]`, so every
  * ReactNode-bodied toast would collide into one slot and stomp each other. See
  * `toastContentId` in packages/ui/src/components/sileo.tsx.
  *

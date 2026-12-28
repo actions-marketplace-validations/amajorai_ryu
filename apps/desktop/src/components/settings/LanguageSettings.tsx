@@ -1,31 +1,25 @@
-import { LANGUAGE_PACKS_CHANGED_EVENT, type LanguagePack } from "@ryu/i18n";
-import { useI18n } from "@ryu/i18n/react";
-import { Button } from "@ryu/ui/components/button";
+import { useI18n, useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+} from "@ryu/ui/components/select.tsx";
+import { useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
-import { useLanguageMode } from "@/src/hooks/useLanguageMode.ts";
-import { toTarget } from "@/src/lib/api/client.ts";
 import {
-	downloadLanguagePack,
-	importLanguagePack,
-	setLanguagePackEnabled,
-} from "@/src/lib/api/language-packs.ts";
+	AUTO_DETECT_VALUE,
+	DEFAULT_PACK_VALUE,
+	useLanguageChoice,
+} from "@/src/hooks/useLanguageChoice.ts";
+import { downloadLanguagePack } from "@/src/lib/api/language-packs.ts";
 import {
 	SettingsGroup,
 	SettingsItem,
 	SettingsSection,
 } from "./shared/settings-items.tsx";
-
-const DEFAULT_PACK_VALUE = "__english__";
-const AUTO_DETECT_VALUE = "__auto_detect__";
 
 /** App-level locale and flavor-pack picker shared by native desktop and webapp. */
 export function LanguageSettings({
@@ -34,96 +28,19 @@ export function LanguageSettings({
 	settingsId?: string;
 } = {}) {
 	const navigate = useNavigate();
-	const node = useActiveNode();
-	const { availablePacks, direction, selectedPack, selectPack, setLocale, t } =
-		useI18n();
-	const [languageMode, setLanguageMode] = useLanguageMode();
-	const [busyId, setBusyId] = useState<string | null>(null);
-	const [pendingPackId, setPendingPackId] = useState<string | null>(null);
-	const [importError, setImportError] = useState<string | null>(null);
+	const { direction, t } = useI18n();
+	const tl = useLiteralMessages();
+	const {
+		busyId,
+		importFile,
+		languageMode,
+		operationError,
+		packs,
+		select,
+		selectedPack,
+		value,
+	} = useLanguageChoice();
 	const importInputRef = useRef<HTMLInputElement>(null);
-	const packs = useMemo(
-		() =>
-			availablePacks.filter(
-				(pack) => pack.id !== "en-x-ryu-online" || pack.enabled !== false
-			),
-		[availablePacks]
-	);
-
-	const select = useCallback(
-		async (value: string | null) => {
-			if (value === AUTO_DETECT_VALUE) {
-				setLanguageMode("auto");
-				selectPack(null);
-				setLocale(navigator.language);
-				return;
-			}
-			const id = value === DEFAULT_PACK_VALUE ? null : value;
-			const pack = id ? packs.find((candidate) => candidate.id === id) : null;
-			if (pack && pack.enabled === false) {
-				setBusyId(pack.id);
-				try {
-					await setLanguagePackEnabled(toTarget(node), {
-						enabled: true,
-						id: pack.id,
-					});
-				} catch {
-					setBusyId(null);
-					return;
-				}
-				setBusyId(null);
-			}
-			setLanguageMode("fixed");
-			selectPack(id);
-		},
-		[node, packs, selectPack, setLanguageMode, setLocale]
-	);
-
-	useEffect(() => {
-		if (
-			!(
-				pendingPackId &&
-				availablePacks.some((pack) => pack.id === pendingPackId)
-			)
-		) {
-			return;
-		}
-		setLanguageMode("fixed");
-		selectPack(pendingPackId);
-		setPendingPackId(null);
-	}, [availablePacks, pendingPackId, selectPack, setLanguageMode]);
-
-	const importFile = useCallback(
-		async (file: File) => {
-			setBusyId("__import__");
-			setImportError(null);
-			try {
-				const pack = await importLanguagePack(
-					toTarget(node),
-					new Uint8Array(await file.arrayBuffer())
-				);
-				setPendingPackId(pack.id);
-				window.dispatchEvent(
-					new CustomEvent<LanguagePack>(LANGUAGE_PACKS_CHANGED_EVENT, {
-						detail: pack,
-					})
-				);
-			} catch (error) {
-				setImportError(
-					error instanceof Error
-						? error.message
-						: t(
-								"language.import_failed",
-								undefined,
-								"Could not import language pack"
-							)
-				);
-			} finally {
-				setBusyId(null);
-			}
-		},
-		[node, t]
-	);
 
 	return (
 		<div className="space-y-6">
@@ -131,8 +48,11 @@ export function LanguageSettings({
 				caption={t("language.restart_not_required")}
 				headerAction={
 					<>
+						{/* The visible Import button is the control; this chooser is
+							only opened from it, so it is neither a Tab stop nor announced. */}
 						<input
 							accept=".ryupack,application/zip"
+							aria-hidden="true"
 							className="sr-only"
 							onChange={(event) => {
 								const file = event.target.files?.[0];
@@ -142,6 +62,7 @@ export function LanguageSettings({
 								}
 							}}
 							ref={importInputRef}
+							tabIndex={-1}
 							type="file"
 						/>
 						<Button
@@ -163,11 +84,7 @@ export function LanguageSettings({
 								onValueChange={(value) => {
 									void select(value);
 								}}
-								value={
-									languageMode === "auto"
-										? AUTO_DETECT_VALUE
-										: (selectedPack?.id ?? DEFAULT_PACK_VALUE)
-								}
+								value={value}
 							>
 								<SelectTrigger className="h-8 w-64" disabled={busyId !== null}>
 									<SelectValue>
@@ -197,8 +114,10 @@ export function LanguageSettings({
 					/>
 				</SettingsGroup>
 			</SettingsSection>
-			{importError ? (
-				<p className="px-3.5 text-status-destructive text-xs">{importError}</p>
+			{operationError ? (
+				<p className="text-detail text-status-destructive" role="alert">
+					{operationError}
+				</p>
 			) : null}
 
 			<SettingsSection title={t("language.available_packs")}>
@@ -217,7 +136,7 @@ export function LanguageSettings({
 										</span>
 									) : null}
 									<Button
-										aria-label={`${t("common.export")} ${pack.name}`}
+										aria-label={tl("Export {name}", { name: pack.name })}
 										onClick={() => downloadLanguagePack(pack)}
 										size="sm"
 										variant="ghost"
@@ -255,7 +174,7 @@ export function LanguageSettings({
 			</SettingsSection>
 
 			{selectedPack ? (
-				<p className="px-3.5 text-muted-foreground text-xs">
+				<p className="text-detail text-muted-foreground">
 					{t("language.translation_count", {
 						count: Object.keys(selectedPack.messages).length,
 					})}{" "}

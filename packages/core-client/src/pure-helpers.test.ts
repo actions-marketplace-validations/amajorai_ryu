@@ -1,10 +1,11 @@
+import { createFetchFixture } from "./test-support/http-fixture.ts";
 // packages/core-client/src/pure-helpers.test.ts
 //
 // Pure-logic unit tests for the small deterministic helpers scattered across the
 // core-client domain modules: version bumping, engine classification, download
 // lifecycle predicates, mesh-status normalization, ACP option flattening,
 // dependency-error rendering, gateway-key generation, and the chat/voice URL +
-// header builders. No network — every function here is side-effect-free.
+// header builders. No network, every function here is side-effect-free.
 
 import { describe, expect, test } from "bun:test";
 import { type AcpConfigOption, flattenConfigOptions } from "./acp.ts";
@@ -22,7 +23,7 @@ import { isInFlight, isTerminal } from "./downloads.ts";
 import { generateGatewayKey } from "./gateway.ts";
 import { isLocalEngine } from "./inference.ts";
 import { normalizeMeshStatus } from "./mesh.ts";
-import { type DependencyError, describeDependencyError } from "./plugins.ts";
+import { describeDependencyError, isBareVersionFloor } from "./plugins.ts";
 import { updateCheckFailed } from "./updates.ts";
 import { voiceWsUrl } from "./voice-session.ts";
 
@@ -243,6 +244,45 @@ describe("describeDependencyError", () => {
 		);
 	});
 
+	test("version_mismatch with a range does not claim a floor or advise updating", () => {
+		expect(
+			describeDependencyError({
+				code: "version_mismatch",
+				plugin: "a",
+				dependency: "b",
+				required: ">=1.2, <2",
+				installed: "2.0.0",
+			})
+		).toBe("a needs b >=1.2, <2, but 2.0.0 is installed.");
+	});
+
+	test("missing_dependency with a range renders the requirement verbatim", () => {
+		expect(
+			describeDependencyError({
+				code: "missing_dependency",
+				plugin: "a",
+				dependency: "b",
+				required: "^1.2",
+			})
+		).toBe("a needs b (^1.2). Install it first.");
+	});
+
+	test("isBareVersionFloor mirrors Core's parse_min_version floor forms", () => {
+		for (const bare of ["1.2.0", "1.2", "1", " 2.0.0 ", "1.0.1-beta.2"]) {
+			expect(isBareVersionFloor(bare)).toBe(true);
+		}
+		for (const range of [
+			"^1.2",
+			"~1.2",
+			">=1.2, <2",
+			"1.*",
+			"1.2.x",
+			"v1.2.0",
+		]) {
+			expect(isBareVersionFloor(range)).toBe(false);
+		}
+	});
+
 	test("dependent_version_mismatch names the dependent an update would break", () => {
 		expect(
 			describeDependencyError({
@@ -253,7 +293,7 @@ describe("describeDependencyError", () => {
 				incoming: "2.0.0",
 			})
 		).toBe(
-			"Updating @ryu/spaces to 2.0.0 would break @ryu/meetings, which needs >=1.2, <2. Update @ryu/meetings first, or force the update."
+			"Updating @ryu/spaces to 2.0.0 would break @ryu/meetings, which needs >=1.2, <2. Update @ryu/meetings first."
 		);
 	});
 
@@ -277,7 +317,7 @@ describe("describeDependencyError", () => {
 		expect(
 			describeDependencyError({
 				code: "future_variant",
-			} as unknown as DependencyError)
+			})
 		).toBe("This change conflicts with the current plugin dependencies.");
 	});
 });
@@ -308,6 +348,15 @@ describe("chat URL + headers", () => {
 		expect(chatHeaders(target())).toEqual({});
 	});
 
+	test("chatHeaders keeps the user identity header for shared nodes", () => {
+		expect(
+			chatHeaders({ token: "t", url: "http://127.0.0.1:7980", userJwt: "jwt" })
+		).toEqual({
+			Authorization: "Bearer t",
+			"x-ryu-user-jwt": "jwt",
+		});
+	});
+
 	test("chatStreamResumeUrl encodes conversation ids", () => {
 		expect(chatStreamResumeUrl(target(), "thread/a b")).toBe(
 			"http://127.0.0.1:7980/api/chat/stream/resume/thread%2Fa%20b"
@@ -317,10 +366,12 @@ describe("chat URL + headers", () => {
 	test("cancelChat posts the conversation id and returns the server result", async () => {
 		const originalFetch = globalThis.fetch;
 		let body = "";
-		globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
-			body = String(init?.body ?? "");
-			return Promise.resolve(Response.json({ cancelled: true }));
-		}) as unknown as typeof fetch;
+		globalThis.fetch = createFetchFixture(
+			(_input: RequestInfo | URL, init?: RequestInit) => {
+				body = String(init?.body ?? "");
+				return Promise.resolve(Response.json({ cancelled: true }));
+			}
+		);
 		try {
 			expect(await cancelChat(target(), "c1")).toBe(true);
 			expect(body).toBe(JSON.stringify({ conversation_id: "c1" }));
@@ -332,10 +383,12 @@ describe("chat URL + headers", () => {
 	test("answerNowChat posts the native turn control request", async () => {
 		const originalFetch = globalThis.fetch;
 		let body = "";
-		globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
-			body = String(init?.body ?? "");
-			return Promise.resolve(Response.json({ accepted: true }));
-		}) as unknown as typeof fetch;
+		globalThis.fetch = createFetchFixture(
+			(_input: RequestInfo | URL, init?: RequestInit) => {
+				body = String(init?.body ?? "");
+				return Promise.resolve(Response.json({ accepted: true }));
+			}
+		);
 		try {
 			expect(await answerNowChat(target(), "c1", "turn_1")).toBe(true);
 			expect(body).toBe(
@@ -352,8 +405,9 @@ describe("chat URL + headers", () => {
 
 	test("suggestion failures degrade to an empty list", async () => {
 		const originalFetch = globalThis.fetch;
-		globalThis.fetch = (() =>
-			Promise.reject(new Error("offline"))) as unknown as typeof fetch;
+		globalThis.fetch = createFetchFixture(() =>
+			Promise.reject(new Error("offline"))
+		);
 		try {
 			expect(await fetchNextPromptSuggestions(target(), "c1")).toEqual([]);
 		} finally {

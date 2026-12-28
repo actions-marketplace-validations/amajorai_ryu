@@ -1,8 +1,8 @@
 // apps/desktop/src/components/settings/AgentModelsSettings.tsx
 //
 // Per-model visibility for AGENTS, the third column of the model-toggle surface
-// (Ryu providers · BYO-key providers · agents). An external agent — Claude Code,
-// Codex, Gemini CLI — is not a Pi provider: it has no credential, no base URL and
+// (Ryu providers · BYO-key providers · agents). An external agent, Claude Code,
+// Codex, Gemini CLI, is not a Pi provider: it has no credential, no base URL and
 // no routing, and it advertises its OWN model list over ACP. So it gets none of
 // `ProviderCard`'s controls; the one thing it shares is the on/off switch per
 // model, which is exactly what a user wants when an agent lists a dozen models
@@ -20,14 +20,17 @@
 
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
-} from "@ryu/ui/components/collapsible";
-import { Label } from "@ryu/ui/components/label";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
+} from "@ryu/ui/components/collapsible.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { Spinner } from "@ryu/ui/components/spinner.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { sileo } from "sileo";
@@ -37,7 +40,7 @@ import { fetchAcpConfig, flattenConfigOptions } from "@/src/lib/api/acp.ts";
 import type { AgentSummary } from "@/src/lib/api/agents.ts";
 import { fetchAgents } from "@/src/lib/api/agents.ts";
 import { agentModelScope } from "@/src/lib/api/pi-config.ts";
-import { SettingsCard, SettingsSection } from "./shared/settings-items.tsx";
+import { SettingsSection } from "./shared/settings-items.tsx";
 
 /** The flagship agent id (mirrors Core `DEFAULT_AGENT_ID`). */
 const RYU_AGENT_ID = "ryu";
@@ -47,7 +50,7 @@ interface AgentModel {
 	name: string;
 }
 
-function errMessage(e: unknown, fallback: string): string {
+function errMessage<TError>(e: TError, fallback: string): string {
 	return e instanceof Error && e.message ? e.message : fallback;
 }
 
@@ -65,9 +68,10 @@ function AgentCard({
 		provider: string,
 		model: string,
 		enabled: boolean
-	) => Promise<unknown>;
+	) => Promise<void>;
 	overrides: Record<string, boolean> | undefined;
 }) {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const [open, setOpen] = useState(false);
 	const [toggling, setToggling] = useState<string | null>(null);
@@ -107,7 +111,15 @@ function AgentCard({
 		return [];
 	}, [configQuery.data]);
 
-	const hiddenCount = models.filter((m) => overrides?.[m.id] === false).length;
+	// The card starts collapsed and only probes on expand, so until the agent
+	// answers, the persisted overrides are the only truth. Counting probed models
+	// alone told every reopened Settings page "All models visible" while the
+	// composer was already hiding the models switched off here.
+	const hiddenCount =
+		models.length > 0
+			? models.filter((m) => overrides?.[m.id] === false).length
+			: Object.values(overrides ?? {}).filter((enabled) => enabled === false)
+					.length;
 
 	const handleToggle = async (modelId: string, enabled: boolean) => {
 		setToggling(modelId);
@@ -124,20 +136,26 @@ function AgentCard({
 	};
 
 	return (
-		<SettingsCard className="p-0">
+		<div className="border-border border-b last:border-b-0">
 			<Collapsible onOpenChange={setOpen} open={open}>
-				<CollapsibleTrigger className="flex w-full items-center justify-between gap-3 rounded-lg p-3.5 text-left hover:bg-muted/40">
-					<div className="flex min-w-0 items-center gap-2.5">
+				<CollapsibleTrigger
+					appearance="provider-group"
+					className="flex min-h-12 w-full items-center justify-between px-0 py-3 text-start hover:bg-transparent"
+				>
+					<div className="flex min-w-0 items-center gap-2">
 						<AgentAvatar
 							className="size-4 shrink-0"
 							engine={engineForAgent(agent)}
 							glyph={agent.avatarGlyph}
 						/>
-						<div className="flex min-w-0 flex-col gap-1">
-							<span className="font-medium text-sm">{agent.name}</span>
-							<span className="text-muted-foreground text-xs">
+						<div className="flex min-w-0 flex-col gap-0.5">
+							<span className="text-sm">{agent.name}</span>
+							<span className="text-detail text-muted-foreground">
 								{hiddenCount > 0
-									? `${hiddenCount} model${hiddenCount === 1 ? "" : "s"} hidden`
+									? tl(
+											"{hiddenCount, plural, one {# model} other {# models}} hidden",
+											{ hiddenCount }
+										)
 									: "All models visible"}
 							</span>
 						</div>
@@ -148,37 +166,55 @@ function AgentCard({
 					/>
 				</CollapsibleTrigger>
 
-				<CollapsibleContent className="flex flex-col gap-2 px-3.5 pt-1 pb-3.5">
+				<CollapsibleContent
+					className="flex flex-col px-0 pb-3"
+					spacing="model-list"
+				>
 					{configQuery.isPending ? (
-						<span className="flex items-center gap-1.5 text-muted-foreground text-xs">
-							<Spinner className="size-3" /> Asking {agent.name} what it offers…
+						<span className="flex items-center gap-1.5 text-detail text-muted-foreground">
+							<Spinner className="size-3.5" />{" "}
+							{tl("Asking {agentName} what it offers…", {
+								agentName: agent.name,
+							})}
 						</span>
 					) : null}
 					{!configQuery.isPending && configQuery.isError ? (
-						<span className="text-status-destructive text-xs">
-							Could not read this agent's models:{" "}
-							{errMessage(configQuery.error, "the agent did not respond.")}
+						<span className="text-detail text-status-destructive">
+							{tl("Could not read this agent's models: {error}", {
+								error: errMessage(
+									configQuery.error,
+									"the agent did not respond."
+								),
+							})}
 						</span>
 					) : null}
 					{!(configQuery.isPending || configQuery.isError) &&
 					models.length === 0 ? (
-						<span className="text-muted-foreground text-xs">
-							This agent advertises no model list of its own. It picks models
-							itself, so there is nothing to hide here.
+						<span className="text-detail text-muted-foreground">
+							This agent picks its own models, so there is nothing to hide.
 						</span>
 					) : null}
 					{models.length > 0 ? (
 						<div className="flex flex-col gap-1.5">
 							<Label>Visible models</Label>
-							<div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto rounded-md border border-border/60 p-1.5">
+							<div className="flex max-h-64 flex-col overflow-y-auto">
 								{models.map((m) => (
 									<div
-										className="flex items-center justify-between gap-2 px-1.5 py-1"
+										className="flex min-h-9 items-center justify-between gap-2"
 										key={m.id}
 									>
-										<span className="min-w-0 truncate text-xs">{m.name}</span>
+										<span className="min-w-0 truncate text-sm" title={m.name}>
+											{m.name}
+										</span>
 										<Switch
 											// Absent from the overrides map ⇒ visible.
+											aria-label={tl(
+												"Show {modelName} in {agentName}'s model picker",
+												{
+													agentName: agent.name,
+													modelName: m.name,
+												}
+											)}
 											checked={overrides?.[m.id] !== false}
 											disabled={toggling === m.id}
 											onCheckedChange={(next) => handleToggle(m.id, next)}
@@ -190,21 +226,25 @@ function AgentCard({
 					) : null}
 				</CollapsibleContent>
 			</Collapsible>
-		</SettingsCard>
+		</div>
 	);
 }
 
 export function AgentModelsSettings({
 	agentModelOverrides,
+	heading = true,
 	onToggleModel,
 }: {
 	agentModelOverrides: Record<string, Record<string, boolean>> | undefined;
+	/** False on a page whose own title already names this block. */
+	heading?: boolean;
 	onToggleModel: (
 		provider: string,
 		model: string,
 		enabled: boolean
-	) => Promise<unknown>;
+	) => Promise<void>;
 }) {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const agentsQuery = useQuery({
 		queryKey: ["agents", node.url],
@@ -219,25 +259,48 @@ export function AgentModelsSettings({
 
 	// The flagship is deliberately absent. Ryu's models ARE the provider models the
 	// cards above own, so a Ryu row here would be a SECOND switch for the same
-	// model writing to a different scope (`agent:ryu` instead of the provider) —
+	// model writing to a different scope (`agent:ryu` instead of the provider),
 	// two controls that disagree, where turning a model off in one leaves it
 	// showing as on in the other.
 	const agents = (agentsQuery.data ?? []).filter((a) => a.id !== RYU_AGENT_ID);
 
 	return (
 		<SettingsSection
-			caption="Hide the models you never use from an agent's picker. External agents report their own model lists, so these switches are separate from the provider lists above, and the agent still keeps every model it was going to pick for itself. Ryu's own models are the provider models above."
-			title="Agent models"
+			caption="Hide models you never use from an agent's picker. Separate from the provider lists above."
+			title={heading ? "Agent models" : undefined}
 		>
 			{agentsQuery.isPending ? (
-				<div className="flex items-center gap-2 text-muted-foreground text-sm">
-					<Spinner className="size-4" /> Loading agents…
+				<SkeletonRows label="Loading agents…" rows={2} />
+			) : null}
+			{agentsQuery.isError ? (
+				<div
+					className="flex min-h-12 flex-wrap items-center justify-between gap-6 py-3 text-sm"
+					role="alert"
+				>
+					<span>
+						{tl("Could not load agents: {error}", {
+							error: errMessage(
+								agentsQuery.error,
+								"Core did not return the agent list."
+							),
+						})}
+					</span>
+					<Button
+						disabled={agentsQuery.isFetching}
+						onClick={() => void agentsQuery.refetch()}
+						size="sm"
+						variant="outline"
+					>
+						{agentsQuery.isFetching ? "Retrying…" : "Retry"}
+					</Button>
 				</div>
 			) : null}
-			{agents.length === 0 && !agentsQuery.isPending ? (
-				<p className="text-muted-foreground text-sm">No agents installed.</p>
+			{agents.length === 0 && !agentsQuery.isPending && !agentsQuery.isError ? (
+				<p className="py-3 text-muted-foreground text-sm">
+					No agents installed.
+				</p>
 			) : null}
-			<div className="space-y-2.5">
+			<div className="flex flex-col">
 				{agents.map((agent) => (
 					<AgentCard
 						agent={agent}

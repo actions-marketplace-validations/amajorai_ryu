@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
 	CLOUD_NODE_CHANGE_PLAN_IDS,
+	CLOUD_NODE_CHANGE_PLAN_NAMES,
 	CLOUD_NODE_CHANGE_PLANS_LABEL,
 	cloudNodeEntitlementFor,
 	planAllowsCloudNodeChanges,
@@ -29,8 +30,27 @@ describe("managed-server plan access", () => {
 
 	it("keeps the Enterprise contract in customer-facing copy", () => {
 		expect(CLOUD_NODE_CHANGE_PLANS_LABEL).toBe(
-			"Business, Teams, Teams Lite, or Enterprise"
+			"Business, Teams, or Enterprise"
 		);
+	});
+
+	it("lists the same public plans as names a client can join", () => {
+		expect(CLOUD_NODE_CHANGE_PLAN_NAMES).toEqual([
+			"Business",
+			"Teams",
+			"Enterprise",
+		]);
+		expect(
+			new Intl.ListFormat("en", { type: "disjunction" }).format(
+				CLOUD_NODE_CHANGE_PLAN_NAMES
+			)
+		).toBe(CLOUD_NODE_CHANGE_PLANS_LABEL);
+	});
+
+	it("never names a private plan in customer-facing copy", () => {
+		expect(CLOUD_NODE_CHANGE_PLANS_LABEL).not.toMatch(/\bPlus\b|Teams Lite/u);
+		// The private plan still buys nodes; only its name stays out of the copy.
+		expect(planAllowsCloudNodeChanges("teams-lite")).toBe(true);
 	});
 
 	it("allows an active Enterprise contract without inventing a catalog plan", () => {

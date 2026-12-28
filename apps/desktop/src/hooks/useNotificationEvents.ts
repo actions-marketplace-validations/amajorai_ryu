@@ -1,4 +1,4 @@
-import { toast } from "@ryu/ui/components/sileo";
+import { toast } from "@ryu/ui/components/sileo.tsx";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { getActiveUserId, useSession } from "@/lib/auth-client.ts";
@@ -7,52 +7,41 @@ import { APPROVALS_ALIAS } from "@/src/contributions/companion-alias.ts";
 import { useCompanionAlias } from "@/src/contributions/use-companion-alias.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
+	redactConnectSuggestionEvent,
 	streamUserNotifications,
 	type UserNotificationEvent,
 } from "@/src/lib/api/notifications.ts";
+import {
+	openNotificationLink,
+	parseNotificationLink,
+} from "@/src/lib/notifications/notification-link.ts";
+import { showOsNotification } from "@/src/lib/notifications/os-notify.ts";
+import { playSound } from "@/src/lib/sounds/play-sound.ts";
+import { getUserAvailabilitySnapshot } from "@/src/lib/user-availability.ts";
 import { useActiveNode } from "./useActiveNode.ts";
 
 const RECONNECT_DELAY_MS = 2000;
 
-/** Raise a native OS notification (best-effort; requests permission once). When
- *  the ping carries a notification id, tapping it deep-links to the Inbox — but only
- *  if `onOpen` decides, at CLICK time, that some enabled app still owns that path;
- *  otherwise the click only focuses the window rather than opening a tab that can
- *  only say "App not enabled". Deciding at click time rather than at notify time
- *  matters in both directions: a ping that arrives before the contributions feed has
- *  loaded is still clickable once it lands, and a notification left on screen across
- *  an uninstall stops leading anywhere. */
+/** Raise an OS notification (no-op when the user turned them off). Tapping it
+ *  runs `onOpen`, which decides at CLICK time where to go: an allowlisted `link`
+ *  the ping carries, else the Inbox, but only if some enabled app still owns
+ *  that path; otherwise the click only focuses the window rather than opening a
+ *  tab that can only say "App not enabled". Deciding at click time rather than at
+ *  notify time matters in both directions: a ping that arrives before the
+ *  contributions feed has loaded is still clickable once it lands, and a
+ *  notification left on screen across an uninstall stops leading anywhere. */
 function osNotify(event: UserNotificationEvent, onOpen: () => void): void {
-	if (typeof Notification === "undefined") {
-		return;
-	}
-	const show = () => {
-		try {
-			const n = new Notification(event.title, {
-				body: event.body ?? undefined,
-				tag: event.notification_id ?? undefined,
-			});
-			n.onclick = () => {
-				window.focus();
-				if (event.notification_id) {
-					onOpen();
-				}
-			};
-		} catch {
-			// Notification construction can throw on some platforms; ignore.
-		}
-	};
-	if (Notification.permission === "granted") {
-		show();
-	} else if (Notification.permission === "default") {
-		Notification.requestPermission()
-			.then((perm) => {
-				if (perm === "granted") {
-					show();
-				}
-			})
-			.catch(() => undefined);
-	}
+	showOsNotification({
+		title: event.title,
+		body: event.body,
+		tag: event.notification_id,
+		onClick: () => {
+			if (event.notification_id || event.link) {
+				onOpen();
+			}
+		},
+		// The in-app toast already showed this ping; the OS banner is extra.
+	}).catch(() => undefined);
 }
 
 /**
@@ -64,7 +53,7 @@ function osNotify(event: UserNotificationEvent, onOpen: () => void): void {
  * This is the surface for USER-TARGETED toasts: the broadcast
  * `useDesktopNotificationsStream` rides the multiplexed `/api/events/all`
  * `notifications` channel, which Core filters so per-user pings never arrive
- * there — so the two never double-toast. Auto-reconnects on drop and
+ * there, so the two never double-toast. Auto-reconnects on drop and
  * re-subscribes when the active node or signed-in user changes. Mount once high
  * in the tree (the app shell).
  */
@@ -98,16 +87,38 @@ export function useNotificationEvents(): void {
 		const target: ApiTarget = { url, token, userJwt };
 
 		const onEvent = (event: UserNotificationEvent) => {
-			const notify =
-				event.level === "error" || event.level === "warning"
-					? toast.error
-					: toast.info;
-			notify({ title: event.title, description: event.body ?? undefined });
-			osNotify(event, () => {
-				if (inboxOwnerRef.current) {
+			const visibleEvent = redactConnectSuggestionEvent(
+				event,
+				getUserAvailabilitySnapshot().streamingPrivacyActive
+			);
+			const isAlert =
+				visibleEvent.level === "error" || visibleEvent.level === "warning";
+			const notify = isAlert ? toast.error : toast.info;
+			const linked = parseNotificationLink(visibleEvent.link);
+			notify({
+				title: visibleEvent.title,
+				description: visibleEvent.body ?? undefined,
+				...(linked
+					? {
+							button: {
+								title: "Open",
+								onClick: () => {
+									openNotificationLink(visibleEvent.link, openTab);
+								},
+							},
+						}
+					: {}),
+			});
+			playSound(isAlert ? "alert" : "message", { source: "stream" });
+			osNotify(visibleEvent, () => {
+				if (openNotificationLink(visibleEvent.link, openTab)) {
+					return;
+				}
+				if (visibleEvent.notification_id && inboxOwnerRef.current) {
 					openTab("/inbox");
 				}
 			});
+			// A failed refetch lands in the notifications query's error state.
 			Promise.resolve(
 				qc.invalidateQueries({ queryKey: ["notifications"] })
 			).catch(() => undefined);
@@ -123,7 +134,7 @@ export function useNotificationEvents(): void {
 						controller.signal
 					);
 				} catch {
-					// Connect/transient failure — fall through to the reconnect delay.
+					// Connect/transient failure: fall through to the reconnect delay.
 				}
 				if (cancelled) {
 					break;
@@ -133,6 +144,7 @@ export function useNotificationEvents(): void {
 				});
 			}
 		};
+		// `run` catches each stream failure and retries; nothing reaches here.
 		run().catch(() => undefined);
 
 		return () => {

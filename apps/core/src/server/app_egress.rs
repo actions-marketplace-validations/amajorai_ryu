@@ -71,7 +71,7 @@ fn validate_request(body: &FetchBody) -> Result<(String, Vec<(String, String)>),
     Ok((method, headers))
 }
 
-/// `POST /api/host/capability/egress.fetch` — execute one DNS-pinned outbound
+/// `POST /api/host/capability/egress.fetch`: execute one DNS-pinned outbound
 /// request for a sidecar. The sidecar remains responsible for protocol-specific
 /// allowlists and redirect rules; it never receives a node token for Core's
 /// network client and never implements the private-address guard itself.
@@ -90,7 +90,7 @@ pub(crate) async fn host_egress_fetch(
                 axum::http::StatusCode::BAD_REQUEST,
                 Json(json!({ "error": message })),
             )
-                .into_response()
+                .into_response();
         }
     };
     let request_body = match body.body_base64 {
@@ -101,14 +101,14 @@ pub(crate) async fn host_egress_fetch(
                     axum::http::StatusCode::PAYLOAD_TOO_LARGE,
                     Json(json!({ "error": "request body is too large" })),
                 )
-                    .into_response()
+                    .into_response();
             }
             Err(_) => {
                 return (
                     axum::http::StatusCode::BAD_REQUEST,
                     Json(json!({ "error": "request body is not valid base64" })),
                 )
-                    .into_response()
+                    .into_response();
             }
         },
         None => None,

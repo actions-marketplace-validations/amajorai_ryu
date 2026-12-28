@@ -1,52 +1,29 @@
-import {
-	Download01Icon,
-	Key01Icon,
-	Package01Icon,
-	SlidersHorizontalIcon,
-} from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { StoreComingSoon } from "@ryu/blocks/desktop/store";
-import { type ViewMode, ViewToggle } from "@ryu/blocks/desktop/view-toggle";
-import MarketplaceHelpDialog from "@ryu/marketplace/catalog/chrome/marketplace-help-dialog";
-import {
-	MARKETPLACE_SECTION_TABS,
-	MARKETPLACE_SECTION_VALUES,
-	type MarketplaceSection,
-} from "@ryu/marketplace/catalog/chrome/marketplace-sections";
+import { Image01Icon } from "@hugeicons/core-free-icons";
+import { AGENT_ACCOUNT_ACCESS_SETTING_ID } from "@ryu/blocks/desktop/agent-settings-search.ts";
+import type { ViewMode } from "@ryu/blocks/desktop/view-toggle.tsx";
+import { MARKETPLACE_SECTION_TABS } from "@ryu/marketplace/catalog/chrome/marketplace-sections";
 import type { StoreSectionTab } from "@ryu/marketplace/catalog/chrome/marketplace-surface";
 import MarketplaceSurface from "@ryu/marketplace/catalog/chrome/marketplace-surface";
 import { StoreViewModeProvider } from "@ryu/marketplace/catalog/chrome/store-catalog-layout";
 import { InstalledOnlyProvider } from "@ryu/marketplace/catalog/installed-filter";
-import { Button } from "@ryu/ui/components/button";
-import {
-	Popover,
-	PopoverContent,
-	PopoverTrigger,
-} from "@ryu/ui/components/popover";
-import {
-	Tooltip,
-	TooltipContent,
-	TooltipTrigger,
-} from "@ryu/ui/components/tooltip";
+import type { MarketplaceCreatorListing } from "@ryu/marketplace/creators/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import ConnectionsTab from "@/src/components/marketplace/ConnectionsTab.tsx";
 import { DesktopMarketplaceHost } from "@/src/components/marketplace/host.tsx";
-import LicensesTab from "@/src/components/marketplace/LicensesTab.tsx";
 import PrivatePackageInstallDialog from "@/src/components/marketplace/PrivatePackageInstallDialog.tsx";
 import PrivatePackageShareDialog from "@/src/components/marketplace/PrivatePackageShareDialog.tsx";
-import SellTab from "@/src/components/marketplace/SellTab.tsx";
-import AgentsCatalogSection from "@/src/components/store/AgentsCatalogSection.tsx";
-import AppsCatalogSection from "@/src/components/store/AppsCatalogSection.tsx";
-import ContributedStoreSection from "@/src/components/store/ContributedStoreSection.tsx";
 import { DesktopCatalogHost } from "@/src/components/store/catalog-host.tsx";
-import EnginesCatalogSection from "@/src/components/store/EnginesCatalogSection.tsx";
-import IntegrationsCatalogSection from "@/src/components/store/IntegrationsCatalogSection.tsx";
-import MarketplaceBrowseSection from "@/src/components/store/MarketplaceBrowseSection.tsx";
-import MarketplacesCatalogSection from "@/src/components/store/MarketplacesCatalogSection.tsx";
-import McpCatalogSection from "@/src/components/store/McpCatalogSection.tsx";
-import ModelsCatalogSection from "@/src/components/store/ModelsCatalogSection.tsx";
-import SkillsCatalogSection from "@/src/components/store/SkillsCatalogSection.tsx";
-import StoreHome from "@/src/components/store/StoreHome.tsx";
+import { StoreContent } from "@/src/components/store/page/store-content.tsx";
+import { StorePageTrailingActions } from "@/src/components/store/page/store-page-trailing.tsx";
+import {
+	BUILTIN_SECTION_VALUES,
+	canonicalStoreSection,
+	isBuiltinSection,
+	STORE_PRIMARY_SECTIONS,
+	STORE_VIEW_SECTIONS,
+	type StoreSection,
+	storeShowcaseSupported,
+	WALLPAPERS_STORE_SECTION,
+} from "@/src/components/store/page/store-sections.ts";
 import StoreSearchResults from "@/src/components/store/StoreSearchResults.tsx";
 import {
 	type StoreToolbarConfig,
@@ -67,60 +44,20 @@ import {
 } from "@/src/hooks/useStoreSearch.ts";
 import { useStoreSectionCounts } from "@/src/hooks/useStoreSectionCounts.ts";
 import { useStoreViewMode } from "@/src/hooks/useStoreViewMode.ts";
-import type { PluginStoreTab } from "@/src/lib/api/plugins.ts";
-
-/** The built-in section values are shared with the web Marketplace. Everything
- * else in the bar is an app-registered `contributes.store_tabs[]` entry. */
-type BuiltinStoreSection = MarketplaceSection;
-
-/** An active section value: a {@link BuiltinStoreSection}, or a contributed tab's
- *  `plugin:<pluginId>:<tabId>` key. Deliberately open — the Store's section list is
- *  no longer a closed union the shell can enumerate at compile time. */
-type StoreSection = string;
-
-const BUILTIN_SECTION_VALUES = MARKETPLACE_SECTION_VALUES;
-
-/** Store sections whose content uses the shared catalog grid/list geometry. */
-const STORE_VIEW_SECTIONS: ReadonlySet<string> = new Set([
-	"bundles",
-	"apps",
-	"plugins",
-	"skills",
-	"mcp",
-	"agents",
-	"engines",
-	"integrations",
-	"workflows",
-	"themes",
-	"browse",
-]);
-
-function storeShowcaseSupported(section: string): boolean {
-	// The Agents tab owns the employee-badge renderer. Other Store tabs keep the
-	// compact catalog card in both Grid and List modes until they gain a real
-	// alternate presentation of their own.
-	return section === "agents";
-}
-
-/** Preserve old `/store/account` deep links while the visible nav uses the same
- * individual money tabs as the web surface. */
-function canonicalStoreSection(value: string): string {
-	return value === "account" ? "connections" : value;
-}
-
-function isBuiltinSection(value: string): value is BuiltinStoreSection {
-	return (BUILTIN_SECTION_VALUES as string[]).includes(value);
-}
+import {
+	getMarketplaceBackdrops,
+	usePluginBackgrounds,
+} from "@/src/lib/plugin-backgrounds.ts";
 
 /**
- * Unified Store shell, App Store-shaped: one inline page chrome — the section
- * title, the section tabs, and the store-wide search — over the active section's
+ * Unified Store shell, App Store-shaped: one inline page chrome, the section
+ * title, the section tabs, and the store-wide search, over the active section's
  * content.
  *
  * The chrome used to be a floating, translucent bar pinned to the bottom of the
  * pane with the tabs, the search and the filter panel all folded inside it. It is
  * ordinary page furniture now: the tabs scroll in the flow (the list is
- * open-ended — every app may register one), search is a button beside them, and a
+ * open-ended, every app may register one), search is a button beside them, and a
  * section's own filters live with that section's content
  * ({@link StoreToolbarProvider} → the toolbar row here).
  *
@@ -139,7 +76,7 @@ export default function StorePage({
 	initialSection?: string;
 	/** Open with the "Installed only" switch already on. Set by the legacy
 	 *  `/apps`, `/extensions` and `/fleet` routes, which used to open the retired
-	 *  "Added" section — the switch is where that view lives now. */
+	 *  "Added" section, the switch is where that view lives now. */
 	initialInstalledOnly?: boolean;
 	/** Seed the active section's search (deep-links carry it, e.g. the
 	 *  integrations.sh → MCP-catalog hand-off pre-filters by server name). */
@@ -150,15 +87,31 @@ export default function StorePage({
 	initialMarketplaceItem?: { id: string; kind: string };
 }) {
 	const openTab = useTabSelector((state) => state.openTab);
+	// An installed Agent Template opens on Account access: the one place to limit
+	// which of the user's accounts it may use (it starts with no limit).
+	const openAgentAccountAccess = useCallback(
+		(agent: { id: string; name: string }) => {
+			openTab(`/agents/${agent.id}/edit`, {
+				title: agent.name,
+				mountContext: { setting: AGENT_ACCOUNT_ACCESS_SETTING_ID },
+			});
+		},
+		[openTab]
+	);
 	// App-registered sections. These arrive asynchronously (Core's contributions
 	// endpoint), so `initialSection` is resolved against them in an effect below
-	// rather than once at mount — a deep link to `/store/workflows` must land on the
+	// rather than once at mount, a deep link to `/store/workflows` must land on the
 	// Workflows tab even though the contribution has not loaded on first render.
 	const contributedTabs = useContributedStoreTabs();
 	// Warm every tab's opening view in the background, so switching tabs reads
 	// from cache instead of spinning once per tab per session.
 	useStorePrefetch();
 	const sectionCounts = useStoreSectionCounts(contributedTabs);
+	const pluginBackgrounds = usePluginBackgrounds();
+	const wallpaperCount = useMemo(
+		() => getMarketplaceBackdrops(pluginBackgrounds).length,
+		[pluginBackgrounds]
+	);
 	const initialCanonicalSection = canonicalStoreSection(initialSection);
 	const [section, setSection] = useState<StoreSection>(() =>
 		isBuiltinSection(initialCanonicalSection) ? initialCanonicalSection : "home"
@@ -205,15 +158,21 @@ export default function StorePage({
 	// appended only when their id is not already represented by that contract, so
 	// a Workflows contribution can own the body without creating a second pill.
 	const navSections = useMemo(() => {
-		const builtIn = MARKETPLACE_SECTION_TABS.map((tab) => ({
-			...tab,
-			count: sectionCounts[tab.value],
-		}));
+		const builtIn: StoreSectionTab[] = [];
+		for (const tab of MARKETPLACE_SECTION_TABS) {
+			builtIn.push({ ...tab, count: sectionCounts[tab.value] });
+			if (tab.value === "home") {
+				builtIn.push({
+					count: wallpaperCount,
+					group: "discover",
+					icon: Image01Icon,
+					label: "Wallpapers",
+					value: WALLPAPERS_STORE_SECTION,
+				});
+			}
+		}
 		const contributed = contributedTabs
-			.filter(
-				(tab) =>
-					!(MARKETPLACE_SECTION_VALUES as readonly string[]).includes(tab.id)
-			)
+			.filter((tab) => !BUILTIN_SECTION_VALUES.includes(tab.id))
 			.map<StoreSectionTab>((tab) => ({
 				group: storeTabGroup(tab),
 				icon: tab.icon ?? "package-01",
@@ -222,7 +181,7 @@ export default function StorePage({
 				value: storeTabSectionValue(tab),
 			}));
 		return [...builtIn, ...contributed];
-	}, [contributedTabs, sectionCounts]);
+	}, [contributedTabs, sectionCounts, wallpaperCount]);
 
 	// Store-wide search, live from any section via the nav rail. A non-empty
 	// query takes over the content pane with aggregated results.
@@ -251,7 +210,7 @@ export default function StorePage({
 	// renders it as a popover button beside the search.
 	const [toolbar, setToolbar] = useState<StoreToolbarConfig | null>(null);
 
-	// "Installed only" — the retired "Added" tab as a switch over whichever
+	// "Installed only": the retired "Added" tab as a switch over whichever
 	// section is open. Shell state rather than per-section state, so it survives
 	// switching tabs: that is the whole point (browse Models installed, then
 	// Plugins installed, without re-arming it each time).
@@ -270,6 +229,20 @@ export default function StorePage({
 		setSearchQuery("");
 		setSection(realm);
 	};
+
+	// A creator profile's listing opens in the paid Browse view, which owns the
+	// cross-kind Marketplace detail. Stable identity: the Creators tab keys its
+	// reads on the service this callback is folded into.
+	const openMarketplaceItem = useCallback(
+		(listing: MarketplaceCreatorListing) => {
+			setSectionInitialQuery(undefined);
+			setSectionInitialSelectedId(undefined);
+			setMarketplaceItem({ id: listing.id, kind: listing.kind });
+			setSearchQuery("");
+			setSection("browse");
+		},
+		[]
+	);
 
 	const openConnections = () => {
 		setSectionInitialQuery(undefined);
@@ -312,7 +285,9 @@ export default function StorePage({
 		[contributedTabs]
 	);
 
-	const searching = search.hasQuery || searchQuery.trim().length > 0;
+	const searching =
+		section !== WALLPAPERS_STORE_SECTION &&
+		(search.hasQuery || searchQuery.trim().length > 0);
 	// Between the first keystroke and the debounced query firing, show the
 	// spinner instead of a premature "Nothing found".
 	const searchPending = searchQuery.trim().length > 0 && !search.hasQuery;
@@ -342,105 +317,24 @@ export default function StorePage({
 							fullBleed={fullBleed}
 							onSearch={setSearchQuery}
 							onSelect={selectSection}
+							primarySections={STORE_PRIMARY_SECTIONS}
 							query={searchQuery}
 							sections={navSections}
+							showGlobalSearch={section !== WALLPAPERS_STORE_SECTION}
 							trailing={
-								<>
-									{showStoreView ? (
-										<ViewToggle
-											onChange={setStoredStoreView}
-											showShowcase={storeShowcaseSupported(section)}
-											value={storeView}
-										/>
-									) : null}
-									{sectionFilters?.panel ? (
-										<Popover>
-											<PopoverTrigger
-												render={
-													<Button className="gap-1.5" variant="ghost">
-														<HugeiconsIcon
-															className="size-4"
-															icon={
-																sectionFilters.panelIcon ??
-																SlidersHorizontalIcon
-															}
-														/>
-														{sectionFilters.panelLabel ?? "Filters"}
-													</Button>
-												}
-											/>
-											<PopoverContent
-												align="end"
-												className="w-[min(30rem,90vw)] p-0"
-											>
-												{sectionFilters.panel}
-											</PopoverContent>
-										</Popover>
-									) : null}
-									{section === "marketplaces" ? null : (
-										<Tooltip>
-											<TooltipTrigger
-												render={
-													<Button
-														aria-pressed={installedOnly}
-														className="gap-1.5"
-														onClick={() => setInstalledOnly((on) => !on)}
-														variant={installedOnly ? "secondary" : "ghost"}
-													>
-														<HugeiconsIcon
-															className="size-4"
-															icon={Download01Icon}
-														/>
-														Installed
-													</Button>
-												}
-											/>
-											<TooltipContent>
-												{installedOnly
-													? "Showing only what you have installed"
-													: "Show only what you have installed"}
-											</TooltipContent>
-										</Tooltip>
-									)}
-									<Tooltip>
-										<TooltipTrigger
-											render={
-												<Button
-													className="gap-1.5"
-													onClick={() => setPrivateInstallOpen(true)}
-													variant="ghost"
-												>
-													<HugeiconsIcon
-														className="size-4"
-														icon={Package01Icon}
-													/>
-													Install from code
-												</Button>
-											}
-										/>
-										<TooltipContent>
-											Install a private package with a publisher code
-										</TooltipContent>
-									</Tooltip>
-									<Tooltip>
-										<TooltipTrigger
-											render={
-												<Button
-													className="gap-1.5"
-													onClick={() => setPrivateShareOpen(true)}
-													variant="ghost"
-												>
-													<HugeiconsIcon className="size-4" icon={Key01Icon} />
-													Share package
-												</Button>
-											}
-										/>
-										<TooltipContent>
-											Create a time-limited private package code
-										</TooltipContent>
-									</Tooltip>
-									<MarketplaceHelpDialog />
-								</>
+								section === WALLPAPERS_STORE_SECTION ? null : (
+									<StorePageTrailingActions
+										installedOnly={installedOnly}
+										onOpenPrivateInstall={() => setPrivateInstallOpen(true)}
+										onOpenPrivateShare={() => setPrivateShareOpen(true)}
+										section={section}
+										sectionFilters={sectionFilters}
+										setInstalledOnly={setInstalledOnly}
+										setStoredStoreView={setStoredStoreView}
+										showStoreView={showStoreView}
+										storeView={storeView}
+									/>
+								)
 							}
 						>
 							{searching ? (
@@ -449,7 +343,9 @@ export default function StorePage({
 									isEmpty={search.isEmpty}
 									loading={search.loading || searchPending}
 									onClearSearch={() => setSearchQuery("")}
-									onOpenRealm={(realm) => openRealm(realm, searchQuery)}
+									onOpenRealm={(realm, itemId) =>
+										openRealm(realm, searchQuery, itemId)
+									}
 								/>
 							) : (
 								<StoreViewModeProvider mode={storeView}>
@@ -459,8 +355,10 @@ export default function StorePage({
 										initialQuery={sectionInitialQuery}
 										initialSelectedId={sectionInitialSelectedId}
 										onBrowseHome={() => setSection("home")}
+										onOpenAgentAccountAccess={openAgentAccountAccess}
 										onOpenConnections={openConnections}
 										onOpenInstallChat={openInstallChat}
+										onOpenMarketplaceItem={openMarketplaceItem}
 										onOpenRealm={openRealm}
 										section={section}
 									/>
@@ -479,163 +377,5 @@ export default function StorePage({
 				/>
 			</DesktopCatalogHost>
 		</DesktopMarketplaceHost>
-	);
-}
-
-function StoreContent({
-	section,
-	initialQuery,
-	initialSelectedId,
-	initialMarketplaceItem,
-	onOpenRealm,
-	onOpenConnections,
-	onOpenInstallChat,
-	onBrowseHome,
-	contributedTab,
-}: {
-	/** The app-registered tab this section belongs to, if it is not a built-in. */
-	contributedTab: PluginStoreTab | null;
-	section: StoreSection;
-	/** Seed query carried over from the store-wide search (searchable realms only). */
-	initialQuery?: string;
-	/** Open this item's preview on arrival — a Home shelf card's id. Forwarded only
-	 *  to the six sections that own a per-item preview; Integrations, Engines,
-	 *  Account and app-registered tabs have no such concept. */
-	initialSelectedId?: string;
-	/** One-shot Marketplace result forwarded to the cross-kind paid Browse view. */
-	initialMarketplaceItem?: { id: string; kind: string };
-	onOpenRealm: (
-		realm: StoreSearchRealm,
-		query: string,
-		itemId?: string
-	) => void;
-	onOpenConnections: () => void;
-	onOpenInstallChat: (prompt: string) => void;
-	onBrowseHome: () => void;
-}) {
-	if (section === "home") {
-		return <StoreHome onOpenRealm={onOpenRealm} />;
-	}
-	if (section === "bundles") {
-		return <MarketplaceBrowseSection onlyKind="bundle" />;
-	}
-	if (section === "integrations") {
-		return (
-			<IntegrationsCatalogSection
-				initialQuery={initialQuery}
-				onOpenConnections={onOpenConnections}
-				onOpenInstallChat={onOpenInstallChat}
-				onOpenRealm={onOpenRealm}
-			/>
-		);
-	}
-	if (section === "apps") {
-		return (
-			<AppsCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-				variant="apps"
-			/>
-		);
-	}
-	if (section === "plugins") {
-		return (
-			<AppsCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-				variant="plugins"
-			/>
-		);
-	}
-	if (section === "models") {
-		return (
-			<ModelsCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-			/>
-		);
-	}
-	if (section === "skills") {
-		return (
-			<SkillsCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-			/>
-		);
-	}
-	if (section === "mcp") {
-		return (
-			<McpCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-			/>
-		);
-	}
-	if (section === "agents") {
-		return (
-			<AgentsCatalogSection
-				initialQuery={initialQuery}
-				initialSelectedId={initialSelectedId}
-			/>
-		);
-	}
-	if (section === "engines") {
-		return <EnginesCatalogSection />;
-	}
-	if (section === "workflows") {
-		if (contributedTab) {
-			return (
-				<ContributedStoreSection
-					initialQuery={initialQuery}
-					tab={contributedTab}
-				/>
-			);
-		}
-		return <MarketplaceBrowseSection onlyKind="workflow" />;
-	}
-	if (section === "themes") {
-		return <MarketplaceBrowseSection onlyKind="theme" />;
-	}
-	if (section === "marketplaces") {
-		return <MarketplacesCatalogSection />;
-	}
-	if (section === "browse") {
-		return (
-			<MarketplaceBrowseSection
-				initialItem={initialMarketplaceItem}
-				initialQuery={initialQuery}
-			/>
-		);
-	}
-	if (section === "connections") {
-		return <ConnectionsTab />;
-	}
-	if (section === "licenses") {
-		return <LicensesTab />;
-	}
-	if (section === "sell") {
-		return <SellTab />;
-	}
-	// App-registered tab. EVERY one renders from its declarative spec — there is no
-	// per-plugin component table any more. The Workflows tab was the last holder of
-	// one, purely so its preview could draw the template graph; that is now the
-	// `spec.detail.graph` primitive, which any app can declare (see
-	// `ContributedStoreSection`). A first-party escape hatch here is exactly what
-	// makes a "you can own a Store section" promise untrue for everyone else.
-	if (contributedTab) {
-		return (
-			<ContributedStoreSection
-				initialQuery={initialQuery}
-				tab={contributedTab}
-			/>
-		);
-	}
-	const meta = MARKETPLACE_SECTION_TABS.find((s) => s.value === section);
-	return (
-		<StoreComingSoon
-			icon={meta?.icon ?? Package01Icon}
-			label={meta?.label ?? "This"}
-			onBrowse={onBrowseHome}
-		/>
 	);
 }

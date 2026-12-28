@@ -11,7 +11,7 @@
 // WHAT WE MAY PROMISE, AND WHY IT IS NOT "AT 03:00". A node is a server: it is
 // awake at the quiet hour, so "installs at 03:00" is true there. A laptop is
 // asleep, or quit, or both, and nothing in this bundle registers a wake or a
-// calendar launch — `tauri-plugin-autostart` registers launch-at-LOGIN, not
+// calendar launch, `tauri-plugin-autostart` registers launch-at-LOGIN, not
 // launch-at-a-TIME. So the truthful sentence is "the next time you open Ryu
 // after 03:00", with an immediate install if the app happens to be running and
 // awake when the window arrives. `describePendingAppUpdate` is the one place
@@ -20,9 +20,10 @@
 // THE QUIET HOUR IS COMPUTED HERE, NOT IN RUST. The Tauri crate has no timezone
 // database (no `chrono-tz`), and it does not need one: unlike a node, this
 // machine's own local time IS the relevant zone, which the platform already
-// knows. So this file resolves an absolute instant and Rust stores it — a plain
+// knows. So this file resolves an absolute instant and Rust stores it, a plain
 // wall-clock number, immune to a DST change between booking and the window.
 
+import type { LiteralMessage } from "@ryu/i18n/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { UpdateCheck } from "@/src/lib/api/update.ts";
 import { formatDateTime } from "@/src/lib/timezone.ts";
@@ -43,7 +44,7 @@ const MINUTE_MS = 60 * 1000;
 export interface PendingAppUpdate {
 	/** Epoch milliseconds UTC. */
 	scheduled_for_ms: number;
-	/** Display only — the zone the quiet hour was computed in. */
+	/** Display only: the zone the quiet hour was computed in. */
 	time_zone: string;
 	/** The whole verdict the user was shown, pinned verbatim. */
 	verdict: UpdateCheck;
@@ -55,6 +56,7 @@ export function localTimeZone(): string {
 	try {
 		return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 	} catch {
+		// Documented fallback when the runtime cannot name its zone.
 		return "UTC";
 	}
 }
@@ -68,14 +70,14 @@ export function localTimeZone(): string {
  *
  *   - Spring forward, where the target hour does not exist. `new Date(y, m, d,
  *     3, …)` silently NORMALISES a missing local hour to a real one, which
- *     would invent an instant the user was never offered — so a day whose
+ *     would invent an instant the user was never offered, so a day whose
  *     resolved hour is not `QUIET_HOUR` is skipped to the next day instead,
  *     matching Core's `LocalResult::None` arm.
  *   - Fall back, where it exists twice. The constructor resolves to the EARLIER
  *     occurrence, which is Core's `Ambiguous(first, _)` choice, and is still
  *     genuinely quiet.
  */
-export function nextQuietWindow(now: Date): { at: Date; timeZone: string } {
+export function nextQuietWindow(now: Date) {
 	const earliest = now.getTime() + MIN_LEAD_MINUTES * MINUTE_MS;
 	for (let dayOffset = 0; dayOffset <= 2; dayOffset++) {
 		const candidate = new Date(
@@ -96,7 +98,7 @@ export function nextQuietWindow(now: Date): { at: Date; timeZone: string } {
 			return { at: candidate, timeZone: localTimeZone() };
 		}
 	}
-	// Every candidate was unusable — only reachable if the local calendar is far
+	// Every candidate was unusable, only reachable if the local calendar is far
 	// stranger than any real zone. Fall back to the lead margin rather than
 	// refusing to defer at all.
 	return { at: new Date(earliest), timeZone: localTimeZone() };
@@ -110,18 +112,28 @@ export function nextQuietWindow(now: Date): { at: Date; timeZone: string } {
  * there; saying it here would be a promise this app cannot keep on a laptop
  * that is asleep at the hour.
  */
-export function describePendingAppUpdate(pending: PendingAppUpdate): string {
-	const when = formatDateTime(pending.scheduled_for_ms);
-	return `v${pending.version} will install the next time you open Ryu after ${when} (${pending.time_zone}).`;
+export function describePendingAppUpdate(
+	pending: PendingAppUpdate,
+	tl: LiteralMessage
+): string {
+	return tl(
+		"v{version} will install the next time you open Ryu after {when} ({timeZone}).",
+		{
+			version: pending.version,
+			when: formatDateTime(pending.scheduled_for_ms),
+			timeZone: pending.time_zone,
+		}
+	);
 }
 
-/** The booked install, or `null`. Never throws — outside Tauri there is none. */
+/** The booked install, or `null`. Never throws, outside Tauri there is none. */
 export async function getPendingAppUpdate(): Promise<PendingAppUpdate | null> {
 	try {
 		return (
 			(await invoke<PendingAppUpdate | null>("get_pending_app_update")) ?? null
 		);
 	} catch {
+		// Outside Tauri the command does not exist, so a failed read is the documented "none booked".
 		return null;
 	}
 }
@@ -138,6 +150,7 @@ export async function dueAppUpdate(): Promise<PendingAppUpdate | null> {
 	try {
 		return (await invoke<PendingAppUpdate | null>("due_app_update")) ?? null;
 	} catch {
+		// Outside Tauri nothing is booked; inside it the booking stays and is read again next launch.
 		return null;
 	}
 }
@@ -147,7 +160,7 @@ export async function dueAppUpdate(): Promise<PendingAppUpdate | null> {
  *
  * The whole verdict is pinned, not just the version: at the window the install
  * uses this record rather than re-checking, so what lands is the build the user
- * actually saw. Re-resolving would hand over whatever is newest at 03:00 —
+ * actually saw. Re-resolving would hand over whatever is newest at 03:00,
  * different notes, a different version, on a machine they deliberately chose not
  * to touch during the day.
  *
@@ -175,7 +188,7 @@ export async function scheduleAppUpdate(
  * THE RETURN VALUE IS LOAD-BEARING, not a courtesy. The install path clears
  * BEFORE installing, because installing relaunches and no later line runs. If
  * clearing silently fails and the caller installs anyway, the record is still
- * due at the next launch — and at every launch after that, forever, each one
+ * due at the next launch, and at every launch after that, forever, each one
  * re-running an install that has nothing left to do and suppressing the real
  * update check behind it. A caller that cannot clear must not proceed.
  */
@@ -184,6 +197,7 @@ export async function clearPendingAppUpdate(): Promise<boolean> {
 		await invoke("clear_pending_app_update");
 		return true;
 	} catch {
+		// Not silent: false is the load-bearing failure signal described above.
 		return false;
 	}
 }

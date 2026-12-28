@@ -4,22 +4,18 @@ import {
 	MoreVerticalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/dropdown-menu";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 
-import {
-	formatDistanceToNow,
-	isThisWeek,
-	isToday,
-	isYesterday,
-} from "date-fns";
+import { isThisWeek, isToday, isYesterday } from "date-fns";
 import { NodeSelector } from "@/src/components/shell/NodeSelector.tsx";
 import { useNodeDisplayMode } from "@/src/hooks/useNodeDisplayMode.ts";
+import { relativeTimeAgo } from "@/src/lib/time.ts";
 import type { Conversation } from "@/types/chat.ts";
 
 interface ChatSidebarProps {
@@ -34,8 +30,15 @@ type DateGroup = "Today" | "Yesterday" | "This Week" | "Older";
 
 const GROUP_ORDER: DateGroup[] = ["Today", "Yesterday", "This Week", "Older"];
 
-function groupByDate(convs: Conversation[]): Record<DateGroup, Conversation[]> {
-	const groups: Record<DateGroup, Conversation[]> = {
+interface ConversationDateGroups {
+	Older: Conversation[];
+	"This Week": Conversation[];
+	Today: Conversation[];
+	Yesterday: Conversation[];
+}
+
+function groupByDate(convs: Conversation[]): ConversationDateGroups {
+	const groups: ConversationDateGroups = {
 		Today: [],
 		Yesterday: [],
 		"This Week": [],
@@ -78,7 +81,7 @@ export function ChatSidebar({
 					size="sm"
 					variant="ghost"
 				>
-					<HugeiconsIcon className="mr-2" icon={Add01Icon} size={14} />
+					<HugeiconsIcon className="me-2" icon={Add01Icon} size={14} />
 					New chat
 				</Button>
 			</div>
@@ -117,29 +120,27 @@ export function ChatSidebar({
 										<div className="min-w-0 flex-1">
 											<p className="truncate text-sm">{conv.title}</p>
 											<p className="text-muted-foreground text-xs">
-												{formatDistanceToNow(conv.updatedAt, {
-													addSuffix: true,
-												})}
+												{relativeTimeAgo(conv.updatedAt)}
 											</p>
 										</div>
 
 										<DropdownMenu>
 											<DropdownMenuTrigger
-												className="inline-flex h-6 w-6 items-center justify-center rounded opacity-0 hover:bg-accent group-hover:opacity-100"
 												onClick={(e) => e.stopPropagation()}
+												variant="sidebar-options"
 											>
 												<HugeiconsIcon icon={MoreVerticalIcon} size={12} />
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
 												<DropdownMenuItem
-													className="text-status-destructive"
 													onClick={(e) => {
 														e.stopPropagation();
 														onDeleteConversation(conv.id);
 													}}
+													tone="destructive"
 												>
 													<HugeiconsIcon
-														className="mr-2"
+														className="me-2"
 														icon={Delete01Icon}
 														size={12}
 													/>

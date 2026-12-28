@@ -4,11 +4,11 @@
 // `requires.apps` resolved into the tree Core actually walks.
 //
 // A manifest names ids and nothing else ("@ryu/spaces", ">=1.2.0"), which is what
-// this tab used to render — a flat list of raw ids. That hid the two facts a
+// this tab used to render, a flat list of raw ids. That hid the two facts a
 // reader needs before clicking Install: how deep the chain goes (Core installs the
 // whole closure, `install_plugin_from_catalog` phase 1), and which of those are
 // already here versus arriving alongside (Core auto-enables them topologically,
-// `lifecycle::enable_app`). Neither is a new resolver — this is the same graph,
+// `lifecycle::enable_app`). Neither is a new resolver, this is the same graph,
 // shown before the click instead of after it.
 //
 // Live install/enable state crosses the HOST seam: a desktop store knows what its
@@ -18,6 +18,7 @@
 
 import { Link01Icon, PackageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
@@ -35,7 +36,7 @@ export interface DependencyRecord {
 	enabled: boolean;
 	installed: boolean;
 	name: string;
-	/** This record's OWN direct dependencies — the edges that make the tree deep.
+	/** This record's OWN direct dependencies, the edges that make the tree deep.
 	 *  Without them the panel could only ever show one level. */
 	requires: { id: string; minVersion: string | null }[];
 }
@@ -46,8 +47,8 @@ export type DependencyLookup = (id: string) => DependencyRecord | null;
 
 const DependencyLookupContext = createContext<DependencyLookup | null>(null);
 
-/** Mount above the store surfaces so every detail view — catalog listing and
- *  installed app alike — resolves dependencies against the same node. */
+/** Mount above the store surfaces so every detail view, catalog listing and
+ *  installed app alike, resolves dependencies against the same node. */
 export function DependencyLookupProvider({
 	children,
 	lookup,
@@ -80,7 +81,7 @@ export interface DependencyNode {
 	/** `null` when the host has no record (or provided no lookup at all). */
 	record: DependencyRecord | null;
 	/** True when this id already appeared earlier in the tree. Expanded once, then
-	 *  referenced — a diamond is normal in this graph and re-expanding it would
+	 *  referenced, a diamond is normal in this graph and re-expanding it would
 	 *  render the same subtree several times and inflate every count. */
 	repeated: boolean;
 }
@@ -144,7 +145,7 @@ export function resolveDependencyTree(
 
 /** How the resolved tree splits by what enabling this listing would actually do. */
 export interface DependencyTally {
-	/** Already enabled — nothing happens to these. */
+	/** Already enabled: nothing happens to these. */
 	alreadyEnabled: number;
 	/** Installed but off; enabling this turns them on. */
 	toEnable: number;
@@ -174,7 +175,7 @@ export function tallyDependencies(
 			tally.toEnable += 1;
 		} else {
 			// No record = the host has never seen this id, so the catalog fetches it
-			// at install time — same outcome for the reader as a known-but-absent one.
+			// at install time, same outcome for the reader as a known-but-absent one.
 			tally.toInstall += 1;
 		}
 		const nested = tallyDependencies(node.children);
@@ -186,42 +187,72 @@ export function tallyDependencies(
 	return tally;
 }
 
-/** English plural without a formatting dependency ("1 app", "3 apps"). */
-function plural(count: number, one: string, many: string): string {
-	return `${formatNumber(count)} ${count === 1 ? one : many}`;
+/** How a declared `min_version` reads in the tree. Core treats only a bare
+ *  version (`1.2.0`, `1.2`, `1`) as a floor; comparator syntax (`^1.2`,
+ *  `>=1.2, <2`, `1.*`) is honoured as written, so it must not gain a "≥".
+ *  Mirrors `isBareVersionFloor` in `@ryuhq/core-client/plugins` (this package
+ *  does not depend on core-client). */
+export function formatMinVersion(minVersion: string): string {
+	const trimmed = minVersion.trim();
+	const bare =
+		/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(trimmed) ||
+		/^\d+(?:\.\d+){0,2}$/.test(trimmed);
+	return bare ? `≥ ${trimmed}` : trimmed;
 }
 
 /** The one-line consequence of pressing Enable, in plain terms. Says only what the
  *  host can actually know: with no lookup it states the auto-enable rule and stops
  *  short of counting anything. */
 function summarize(
+	tl: LiteralMessage,
 	subjectName: string,
 	tally: DependencyTally,
 	resolved: boolean
 ): string {
 	if (!resolved) {
-		return `Enabling ${subjectName} turns these on automatically, dependencies first.`;
+		return tl(
+			"Enabling {subjectName} turns these on automatically, dependencies first.",
+			{ subjectName }
+		);
 	}
 	if (tally.toInstall === 0 && tally.toEnable === 0) {
-		return `Everything ${subjectName} needs is already added and enabled on this node.`;
+		return tl(
+			"Everything {subjectName} needs is already added and enabled on this node.",
+			{ subjectName }
+		);
 	}
 	// Noun phrases rather than clauses: a tally reads the same at one as at ten,
 	// and nothing in it has to agree with a verb.
 	const clauses: string[] = [];
 	if (tally.toInstall > 0) {
-		clauses.push(`${tally.toInstall} added alongside it`);
+		clauses.push(
+			tl("{count} added alongside it", { count: formatNumber(tally.toInstall) })
+		);
 	}
 	if (tally.toEnable > 0) {
-		clauses.push(`${tally.toEnable} already added, switched on with it`);
+		clauses.push(
+			tl("{count} already added, switched on with it", {
+				count: formatNumber(tally.toEnable),
+			})
+		);
 	}
 	if (tally.alreadyEnabled > 0) {
-		clauses.push(`${tally.alreadyEnabled} already running`);
+		clauses.push(
+			tl("{count} already running", {
+				count: formatNumber(tally.alreadyEnabled),
+			})
+		);
 	}
-	const head = `Enabling ${subjectName} also enables ${plural(tally.total, "plugin", "plugins")}, automatically and in dependency order.`;
-	return clauses.length > 0 ? `${head} Of those, ${clauses.join("; ")}.` : head;
+	const head = tl(
+		"Enabling {subjectName} also enables {total, plural, one {# plugin} other {# plugins}}, automatically and in dependency order.",
+		{ subjectName, total: tally.total }
+	);
+	return clauses.length > 0
+		? tl("{head} Of those, {clauses}.", { clauses: clauses.join("; "), head })
+		: head;
 }
 
-/** Per-row state pill. Nothing is rendered when there is no lookup — a surface
+/** Per-row state pill. Nothing is rendered when there is no lookup, a surface
  *  that cannot see the node must not guess at install state. */
 function DependencyStatus({
 	node,
@@ -232,7 +263,7 @@ function DependencyStatus({
 }) {
 	if (node.repeated) {
 		return (
-			<Badge className="shrink-0 text-xs" variant="outline">
+			<Badge className="shrink-0" variant="outline">
 				Listed above
 			</Badge>
 		);
@@ -242,20 +273,20 @@ function DependencyStatus({
 	}
 	if (node.record?.enabled) {
 		return (
-			<Badge className="shrink-0 text-xs" variant="secondary">
+			<Badge className="shrink-0" variant="secondary">
 				Already enabled
 			</Badge>
 		);
 	}
 	if (node.record?.installed) {
 		return (
-			<Badge className="shrink-0 text-xs" variant="outline">
+			<Badge className="shrink-0" variant="outline">
 				Enabled with this
 			</Badge>
 		);
 	}
 	return (
-		<Badge className="shrink-0 text-xs" variant="outline">
+		<Badge className="shrink-0" variant="outline">
 			Added with this
 		</Badge>
 	);
@@ -272,15 +303,17 @@ function DependencyRows({
 		<ul className="flex flex-col gap-1.5">
 			{nodes.map((node) => (
 				<li key={node.id}>
-					<div className="flex items-center gap-2.5 rounded-md bg-muted px-3 py-2">
+					<div className="flex items-center gap-2.5 rounded-lg bg-muted px-3 py-2">
 						<HugeiconsIcon
 							className="size-4 shrink-0 text-muted-foreground"
 							icon={PackageIcon}
 						/>
-						<span className="min-w-0 flex-1 truncate text-sm">{node.name}</span>
+						<span className="min-w-0 flex-1 truncate text-sm" title={node.name}>
+							{node.name}
+						</span>
 						{node.minVersion ? (
 							<span className="shrink-0 text-muted-foreground text-xs">
-								≥ {node.minVersion}
+								{formatMinVersion(node.minVersion)}
 							</span>
 						) : null}
 						<code className="hidden shrink-0 truncate font-mono text-muted-foreground text-xs sm:block">
@@ -293,7 +326,7 @@ function DependencyRows({
 						// "Spaces needs Retrieval" is a different statement from "this app
 						// needs Retrieval", and the install closure treats them differently
 						// if Spaces is already present.
-						<div className="mt-1.5 ml-3 border-l pl-3">
+						<div className="ms-3 mt-1.5 border-s ps-3">
 							<DependencyRows nodes={node.children} resolved={resolved} />
 						</div>
 					) : null}
@@ -317,7 +350,7 @@ export function RequiredPluginsSection({
 }: {
 	apps: readonly DeclaredDependency[];
 	/** Render the resolved TREE. Without it the section keeps the one fact a
-	 *  non-technical reader needs — "installing X also installs 3 other apps" —
+	 *  non-technical reader needs, "installing X also installs 3 other apps",
 	 *  and drops the nested rows plus the sentence explaining what indentation
 	 *  means. The summary is the same computation either way, so the simple view
 	 *  is not a lossy approximation of the tree; it is the tree's own conclusion. */
@@ -325,6 +358,7 @@ export function RequiredPluginsSection({
 	subjectId?: string | null;
 	subjectName: string;
 }) {
+	const tl = useLiteralMessages();
 	const lookup = useDependencyLookup();
 	const tree = useMemo(
 		() => resolveDependencyTree(apps, lookup, subjectId),
@@ -352,7 +386,7 @@ export function RequiredPluginsSection({
 				<DependencyRows nodes={tree} resolved={resolved} />
 			) : null}
 			<p className="text-muted-foreground text-xs leading-relaxed">
-				{summarize(subjectName, tally, resolved)}
+				{summarize(tl, subjectName, tally, resolved)}
 			</p>
 			{hasNested && showTechnical ? (
 				<p className="text-muted-foreground text-xs leading-relaxed">

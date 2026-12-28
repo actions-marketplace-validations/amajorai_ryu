@@ -1,3 +1,10 @@
+import {
+	ArrowDown01Icon,
+	Copy01Icon,
+	Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button";
 import {
 	DropdownMenu,
@@ -5,8 +12,8 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@ryu/ui/components/dropdown-menu";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { cn } from "@ryu/ui/lib/utils";
-import { IconCheck, IconChevronDown, IconCopy } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 
 export type ClipboardValue = Blob | string;
@@ -16,11 +23,11 @@ export async function writeClipboardPayload(
 	values: Record<string, ClipboardValue>,
 	fallbackText?: string
 ): Promise<void> {
-	if (typeof navigator === "undefined" || !navigator.clipboard) {
+	if (globalThis.navigator === undefined || !navigator.clipboard) {
 		throw new Error("Clipboard API not available");
 	}
 
-	if (navigator.clipboard.write && typeof ClipboardItem !== "undefined") {
+	if (navigator.clipboard.write && globalThis.ClipboardItem !== undefined) {
 		const blobs: Record<string, Blob> = {};
 		for (const [mimeType, value] of Object.entries(values)) {
 			blobs[mimeType] =
@@ -31,7 +38,7 @@ export async function writeClipboardPayload(
 	}
 
 	const text = fallbackText ?? values["text/plain"];
-	if (typeof text !== "string" || !navigator.clipboard.writeText) {
+	if (!(isNativeText(text) && navigator.clipboard.writeText)) {
 		throw new Error("Clipboard API not available");
 	}
 	await navigator.clipboard.writeText(text);
@@ -55,6 +62,7 @@ export function CopyFormatMenu({
 	onCopy: (format: string) => Promise<void> | void;
 	options: readonly CopyFormatOption[];
 }) {
+	const tl = useLiteralMessages();
 	const [copied, setCopied] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const timerRef = useRef<number | null>(null);
@@ -90,24 +98,34 @@ export function CopyFormatMenu({
 			<DropdownMenuTrigger
 				render={
 					<Button
+						appearance="clipboard-format-copy"
 						aria-label={ariaLabel}
-						className={cn(
-							"h-7 gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:text-foreground",
-							className
-						)}
+						className={cn(className)}
 						data-copy-state={failed ? "error" : copied ? "copied" : "idle"}
 						data-testid={dataTestId}
-						title={failed ? "Copy failed" : ariaLabel}
+						title={failed ? tl("Copy failed") : ariaLabel}
 						type="button"
 						variant="ghost"
 					>
 						{copied ? (
-							<IconCheck aria-hidden="true" className="size-3.5" />
+							<HugeiconsIcon
+								aria-hidden="true"
+								className="size-3.5"
+								icon={Tick02Icon}
+							/>
 						) : (
-							<IconCopy aria-hidden="true" className="size-3.5" />
+							<HugeiconsIcon
+								aria-hidden="true"
+								className="size-3.5"
+								icon={Copy01Icon}
+							/>
 						)}
-						<span className="hidden sm:inline">Copy</span>
-						<IconChevronDown aria-hidden="true" className="size-3" />
+						<span className="hidden sm:inline">{tl("Copy")}</span>
+						<HugeiconsIcon
+							aria-hidden="true"
+							className="size-3"
+							icon={ArrowDown01Icon}
+						/>
 					</Button>
 				}
 			/>

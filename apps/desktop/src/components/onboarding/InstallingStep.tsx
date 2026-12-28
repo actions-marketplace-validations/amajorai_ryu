@@ -6,8 +6,9 @@ import {
 	Loading01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages, useRichLiteralMessages } from "@ryu/i18n/react";
 import { MorphIconSwap } from "@ryu/ui/components/morph-icon.tsx";
-import { NumberPopIn } from "@ryu/ui/components/number-pop-in";
+import { NumberPopIn } from "@ryu/ui/components/number-pop-in.tsx";
 import { SuccessCheck } from "@ryu/ui/components/success-check.tsx";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -34,12 +35,12 @@ interface InstallingStepProps {
 	token: string | null;
 }
 
-const DEP_DISPLAY_NAMES: Record<string, string> = {
-	git: "Git",
-	rust: "Rust",
-	npm: "Node.js (npm)",
-	python: "Python",
-};
+const DEP_DISPLAY_NAMES = new Map<string, string>([
+	["git", "Git"],
+	["rust", "Rust"],
+	["npm", "Node.js (npm)"],
+	["python", "Python"],
+]);
 
 export function InstallingStep({
 	sidecarNames,
@@ -48,6 +49,8 @@ export function InstallingStep({
 	token,
 	onComplete,
 }: InstallingStepProps) {
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	const [items, setItems] = useState<InstallItem[]>([]);
 	const [doneCount, setDoneCount] = useState(0);
 	const started = useRef(false);
@@ -59,11 +62,13 @@ export function InstallingStep({
 		started.current = true;
 
 		const load = async () => {
+			// The catalog only supplies display names; without it rows show the raw
+			// names and every install below still runs and reports its own result.
 			const catalog = await fetchCatalog(nodeUrl, token).catch(() => []);
 
 			const depItems: InstallItem[] = depNames.map((name) => ({
 				name,
-				displayName: DEP_DISPLAY_NAMES[name] ?? name,
+				displayName: DEP_DISPLAY_NAMES.get(name) ?? name,
 				status: "waiting",
 				isDep: true,
 			}));
@@ -96,7 +101,7 @@ export function InstallingStep({
 							if (!i.isDep) {
 								return i;
 							}
-							const result = results[i.name];
+							const result = results[i.name]?.status;
 							const status =
 								result === "installed" || result === "already_installed"
 									? "done"
@@ -104,7 +109,8 @@ export function InstallingStep({
 							return { ...i, status };
 						})
 					);
-					// Fall back to polling fetchDependencies for any whose result is missing from response
+					// Fall back to polling fetchDependencies for any whose result is missing from response.
+					// If that read fails too, those deps show as failed below, not done.
 					const depStatuses = await fetchDependencies(nodeUrl, token).catch(
 						() => []
 					);
@@ -166,18 +172,22 @@ export function InstallingStep({
 		<div className="flex flex-col gap-5">
 			<div className="flex items-center gap-3">
 				{doneCount >= total ? (
-					<SuccessCheck className="size-8 shrink-0 text-status-success" />
+					<span className="inline-flex shrink-0 text-status-success">
+						<SuccessCheck className="size-8" />
+					</span>
 				) : null}
 				<div>
-					<h2 className="mb-1 font-medium text-xl">Setting up Ryu</h2>
+					<h2 className="mb-1 font-medium text-lg tracking-tight">
+						Setting up Ryu
+					</h2>
 					<p className="text-muted-foreground text-sm">
-						{doneCount < total ? (
-							<>
-								<NumberPopIn value={doneCount} /> of {total} ready
-							</>
-						) : (
-							"Everything is ready"
-						)}
+						{doneCount < total
+							? tlRich(
+									"<count></count> of {total} ready",
+									{ total },
+									{ count: () => <NumberPopIn value={doneCount} /> }
+								)
+							: "Everything is ready"}
 					</p>
 				</div>
 			</div>
@@ -190,19 +200,24 @@ export function InstallingStep({
 					>
 						<div className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
 							{item.status === "waiting" && (
-								<div className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
+								<div className="h-1.5 w-1.5 rounded-full bg-muted-foreground" />
 							)}
 							{(item.status === "installing" || item.status === "done") && (
-								<MorphIconSwap
-									a={Loading01Icon}
-									b={CheckmarkCircle01Icon}
+								<span
 									className={
 										item.status === "done"
-											? "h-4 w-4 text-status-success"
-											: "h-4 w-4 animate-spin text-primary"
+											? "inline-flex text-status-success"
+											: "inline-flex animate-spin text-primary"
 									}
-									state={item.status === "done" ? "b" : "a"}
-								/>
+								>
+									{" "}
+									<MorphIconSwap
+										a={Loading01Icon}
+										b={CheckmarkCircle01Icon}
+										className="h-4 w-4"
+										state={item.status === "done" ? "b" : "a"}
+									/>
+								</span>
 							)}
 							{item.status === "failed" && (
 								<HugeiconsIcon
@@ -214,7 +229,7 @@ export function InstallingStep({
 						<span
 							className={
 								item.status === "waiting"
-									? "text-muted-foreground/50 text-sm"
+									? "text-muted-foreground/70 text-sm"
 									: item.status === "installing"
 										? "font-medium text-sm"
 										: item.status === "done"
@@ -223,11 +238,18 @@ export function InstallingStep({
 							}
 						>
 							{item.status === "installing"
-								? `Getting ${item.displayName} ready…`
+								? tl("Getting {displayName} ready…", {
+										displayName: item.displayName,
+									})
 								: item.status === "done"
-									? `${item.displayName} is ready`
+									? tl("{displayName} is ready", {
+											displayName: item.displayName,
+										})
 									: item.status === "failed"
-										? `Something went wrong with ${item.displayName}. Retry from Services.`
+										? tl(
+												"Something went wrong with {displayName}. Retry from Services.",
+												{ displayName: item.displayName }
+											)
 										: item.displayName}
 						</span>
 					</div>
@@ -259,6 +281,8 @@ async function waitForSidecarInstall(
 			if (err instanceof Error && err.message.includes("install failed")) {
 				throw err;
 			}
+			// A failed status read is retried on the next tick; the deadline below
+			// still ends the wait with a visible timeout.
 		}
 	}
 	throw new Error(`${name} install timed out`);

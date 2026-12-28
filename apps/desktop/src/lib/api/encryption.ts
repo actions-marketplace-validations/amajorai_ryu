@@ -1,3 +1,4 @@
+import { z } from "zod";
 // apps/desktop/src/lib/api/encryption.ts
 //
 // Typed client for Core's at-rest encryption posture (`/api/encryption/status`).
@@ -7,6 +8,39 @@
 
 import { type ApiTarget, request } from "./client.ts";
 
+const keyResponseSchema = z.looseObject({
+	available: z.boolean(),
+	envVar: z.string(),
+	error: z.union([z.null(), z.string()]),
+	keychainAccount: z.union([z.null(), z.string()]),
+	keychainService: z.union([z.null(), z.string()]),
+	keyFile: z.union([z.null(), z.string()]),
+	legacyMemoryKeyPresent: z.boolean(),
+	source: z.union([
+		z.null(),
+		z.literal("file"),
+		z.literal("env"),
+		z.literal("keychain"),
+	]),
+});
+const storesResponseSchema = z.looseObject({
+	detail: z.string(),
+	id: z.string(),
+	label: z.string(),
+	sealed: z.union([z.null(), z.number()]),
+	status: z.union([
+		z.literal("sealed"),
+		z.literal("partial"),
+		z.literal("plaintext"),
+	]),
+	total: z.union([z.null(), z.number()]),
+});
+const fetchEncryptionStatusResponseSchema = z.looseObject({
+	dataDir: z.string(),
+	key: keyResponseSchema,
+	stores: z.array(storesResponseSchema),
+});
+
 /** Which custody path the running Core resolved its master key from. */
 export type MasterKeySource = "env" | "keychain" | "file";
 
@@ -15,7 +49,7 @@ export type StoreEncryptionStatus = "sealed" | "partial" | "plaintext";
 
 /** Non-secret description of how this node holds its at-rest master key. */
 export interface KeyCustody {
-	/** False when the key could not be loaded at all — sealed stores refuse to open. */
+	/** False when the key could not be loaded at all, sealed stores refuse to open. */
 	available: boolean;
 	/** Env var consulted first. */
 	envVar: string;
@@ -25,7 +59,7 @@ export interface KeyCustody {
 	keychainAccount: string | null;
 	/** Keychain service name. */
 	keychainService: string | null;
-	/** Path of the file-fallback key — set only when the file IS the live source. */
+	/** Path of the file-fallback key, set only when the file IS the live source. */
 	keyFile: string | null;
 	/** A legacy `memory.key` still sitting in the data folder. */
 	legacyMemoryKeyPresent: boolean;
@@ -55,5 +89,10 @@ export interface EncryptionStatus {
 export function fetchEncryptionStatus(
 	target: ApiTarget
 ): Promise<EncryptionStatus> {
-	return request<EncryptionStatus>(target, "/api/encryption/status");
+	return request(
+		target,
+		"/api/encryption/status",
+		undefined,
+		fetchEncryptionStatusResponseSchema
+	);
 }

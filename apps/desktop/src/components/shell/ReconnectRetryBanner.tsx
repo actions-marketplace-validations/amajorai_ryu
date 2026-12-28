@@ -1,42 +1,75 @@
+import {
+	Alert02Icon,
+	RefreshIcon,
+	Tick02Icon,
+	WifiDisconnected01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import type { ReconnectRetryState } from "@/src/hooks/useReconnectRetry.ts";
+import { ShellBanner, type ShellBannerTone } from "./shell-banner.tsx";
+
+type VisiblePhase = Exclude<ReconnectRetryState["phase"], "idle">;
+
+const PHASE_ICON = {
+	complete: Tick02Icon,
+	error: Alert02Icon,
+	offline: WifiDisconnected01Icon,
+	retrying: RefreshIcon,
+} satisfies Record<VisiblePhase, unknown>;
+
+const PHASE_TONE: Record<VisiblePhase, ShellBannerTone> = {
+	complete: "success",
+	error: "warning",
+	offline: "neutral",
+	retrying: "neutral",
+};
 
 export function ReconnectRetryBanner({
 	state,
 }: {
 	state: ReconnectRetryState;
 }) {
+	const tl = useLiteralMessages();
 	if (state.phase === "idle") {
 		return null;
 	}
 
 	const copy = {
 		complete: {
-			detail: `${state.retriedCount} ${state.retriedCount === 1 ? "chat is" : "chats are"} running again.`,
-			title: "Connection restored",
+			detail: tl(
+				"{retriedCount, plural, one {# chat is} other {# chats are}} running again.",
+				{ retriedCount: state.retriedCount }
+			),
+			title: "Connection restored.",
 		},
 		error: {
-			detail:
-				"Ryu kept the failed candidates bounded; you can retry them from their chat tabs.",
-			title: "Reconnect retry needs attention",
+			detail: "Retry the failed chats from their tabs.",
+			title: "Reconnect retry needs attention.",
 		},
 		offline: {
-			detail: `${state.candidateCount} active ${state.candidateCount === 1 ? "chat is" : "chats are"} queued for one retry when the node returns.`,
-			title: "Connection lost",
+			detail: tl(
+				"{candidateCount, plural, one {# active chat is} other {# active chats are}} queued for one retry when the node returns.",
+				{ candidateCount: state.candidateCount }
+			),
+			title: "Connection lost.",
 		},
 		retrying: {
-			detail: `Starting one retry for ${state.candidateCount} ${state.candidateCount === 1 ? "chat" : "chats"}…`,
-			title: "Connection restored",
+			detail: tl(
+				"Starting one retry for {candidateCount, plural, one {# chat} other {# chats}}…",
+				{ candidateCount: state.candidateCount }
+			),
+			title: "Connection restored.",
 		},
 	}[state.phase];
 
 	return (
-		<output
-			aria-live="polite"
-			className="flex w-full items-center gap-3 border-border border-b bg-primary/5 px-4 py-2 text-sm"
+		<ShellBanner
 			data-testid="reconnect-retry-status"
-		>
-			<span className="font-medium">{copy.title}</span>
-			<span className="text-muted-foreground">{copy.detail}</span>
-		</output>
+			detail={copy.detail}
+			icon={<HugeiconsIcon icon={PHASE_ICON[state.phase]} />}
+			title={copy.title}
+			tone={PHASE_TONE[state.phase]}
+		/>
 	);
 }

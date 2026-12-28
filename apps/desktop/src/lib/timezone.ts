@@ -4,7 +4,7 @@
 //
 // The STORE, the formatters, `startOfTodayMs` and `useTimezoneRevision` now
 // live in `@ryu/ui/lib/timezone.ts` and are re-exported wholesale below. They
-// moved because `@ryu/blocks` — which owns the chat transcript — can import
+// moved because `@ryu/blocks` (which owns the chat transcript) can import
 // `@ryu/ui` but not `apps/desktop`, so a store that lived only here was
 // unreachable from the surface that renders the most timestamps in the product.
 // It is one store, one formatter cache and one listener set either way; this
@@ -20,6 +20,7 @@
 // React binding: `useTimezoneRevision` (re-exported below, also available from
 // @/src/hooks/useTimezone.ts alongside the `useTimezone` setter pair).
 
+import { translate as tl } from "@ryu/i18n/core";
 import { SYSTEM_TIMEZONE, systemTimeZone } from "@ryu/ui/lib/timezone.ts";
 
 export * from "@ryu/ui/lib/timezone.ts";
@@ -31,7 +32,7 @@ export interface TimezoneOption {
 	label: string;
 	/** Minutes east of UTC, used only to sort the list. */
 	offsetMinutes: number;
-	/** `"system"` or an IANA zone id — this is what gets persisted. */
+	/** `"system"` or an IANA zone id, this is what gets persisted. */
 	value: string;
 }
 
@@ -121,32 +122,33 @@ function buildTimezoneOptions(at: number): TimezoneOption[] {
 	return [
 		{
 			value: SYSTEM_TIMEZONE,
-			label: `System (${systemTimeZone().replace(/_/g, " ")})`,
+			label: tl("System ({zone})", {
+				zone: systemTimeZone().replace(/_/g, " "),
+			}),
 			offsetMinutes: Number.NEGATIVE_INFINITY,
 		},
 		...zones,
 	];
 }
 
-const MS_PER_DAY = 86_400_000;
+const MS_PER_MINUTE = 60_000;
 
 let optionsCache: TimezoneOption[] | null = null;
-let optionsBuiltOnDay = -1;
+let optionsBuiltOnMinute = -1;
 
 /**
- * The picker's items — ~450 entries built once and reused, never per render.
+ * The picker's items: ~450 entries built once and reused, never per render.
  *
- * The cache is keyed by the UTC day because the offsets in the labels are not
- * constant: a desktop window left open across a DST transition would otherwise
- * show an hour-old offset for every zone that just shifted. Transitions always
- * land on a day boundary, so a day key catches every zone's, not just the
- * machine's, and still rebuilds at most once a day.
+ * Offset transitions can happen within a UTC day. Refresh once per minute so
+ * the next call after a minute boundary recomputes current offsets. Rerenders
+ * within the minute reuse the list; historical transitions
+ * with second precision can retain the earlier offset for the rest of that minute.
  */
 export function timezoneOptions(now: number = Date.now()): TimezoneOption[] {
-	const day = Math.floor(now / MS_PER_DAY);
-	if (!optionsCache || day !== optionsBuiltOnDay) {
+	const minute = Math.floor(now / MS_PER_MINUTE);
+	if (!optionsCache || minute !== optionsBuiltOnMinute) {
 		optionsCache = buildTimezoneOptions(now);
-		optionsBuiltOnDay = day;
+		optionsBuiltOnMinute = minute;
 	}
 	return optionsCache;
 }

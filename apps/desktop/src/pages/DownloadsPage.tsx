@@ -1,11 +1,11 @@
 // apps/desktop/src/pages/DownloadsPage.tsx
 //
-// The full-page download center — the pop-out from the sidebar download popup
+// The full-page download center, the pop-out from the sidebar download popup
 // (mirrors how the Inbox popover opens the full Inbox page). Three sections:
-//   1. Available updates — promoted, suggested downloads for anything installed
+//   1. Available updates: promoted, suggested downloads for anything installed
 //      that has a newer version (see AvailableUpdates).
-//   2. Active downloads — everything currently queued/downloading/paused.
-//   3. History — previously finished downloads. The durable Core history log
+//   2. Active downloads: everything currently queued/downloading/paused.
+//   3. History: previously finished downloads. The durable Core history log
 //      (survives restart) merged with any terminal tasks from the live session.
 //
 // Durable history comes from GET /api/downloads/history (Core persists finished
@@ -14,7 +14,7 @@
 
 import { Download01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyContent,
@@ -22,13 +22,15 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { PullToRefresh } from "@ryu/ui/components/pull-to-refresh";
+} from "@ryu/ui/components/empty.tsx";
+import { PullToRefresh } from "@ryu/ui/components/pull-to-refresh.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { AvailableUpdates } from "@/src/components/downloads/AvailableUpdates.tsx";
+import { DownloadConcurrencyControl } from "@/src/components/downloads/DownloadConcurrencyControl.tsx";
 import { DownloadRow } from "@/src/components/downloads/DownloadRow.tsx";
+import { PageMoreMenu, PageTop } from "@/src/components/views/page-layout.tsx";
 import { useTabSelector } from "@/src/contexts/TabsContext.tsx";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { useAvailableUpdates } from "@/src/hooks/useAvailableUpdates.ts";
@@ -37,11 +39,9 @@ import {
 	useDownloadBulkActions,
 } from "@/src/hooks/useDownloadBulkActions.ts";
 import { useFriendlyMode } from "@/src/hooks/useFriendlyMode.ts";
-import {
-	type DownloadTask,
-	isInFlight,
-	listDownloadHistory,
-} from "@/src/lib/api/downloads.ts";
+import { toTarget } from "@/src/lib/api/client.ts";
+import { type DownloadTask, isInFlight } from "@/src/lib/api/downloads.ts";
+import { downloadsHistoryQuery } from "@/src/lib/route-queries.ts";
 import {
 	selectOrderedTasks,
 	useDownloadsStore,
@@ -74,15 +74,7 @@ export default function DownloadsPage() {
 	const { updates, loading, refresh } = useAvailableUpdates();
 	const node = useActiveNode();
 
-	const historyQuery = useQuery({
-		queryKey: ["downloads", "history", node.url],
-		queryFn: () =>
-			listDownloadHistory({
-				url: node.url,
-				token: node.token,
-				userJwt: node.userJwt ?? null,
-			}),
-	});
+	const historyQuery = useQuery(downloadsHistoryQuery(toTarget(node)));
 
 	const active = tasks.filter(
 		(t) => isInFlight(t.state) || t.state === "paused"
@@ -102,13 +94,14 @@ export default function DownloadsPage() {
 
 	// A refresh that resolves in 80ms and redraws the same rows is indistinguishable
 	// from a dead button, so the pressed state is held for a beat. `MIN_REFRESH_MS`
-	// is a floor on the *feedback*, never a delay on the data — the queries are
+	// is a floor on the *feedback*, never a delay on the data, the queries are
 	// already refetching while it runs.
 	const [refreshHeld, setRefreshHeld] = useState(false);
 	const refreshing = refreshHeld || loading || historyQuery.isFetching;
 	const onRefresh = useCallback(() => {
 		setRefreshHeld(true);
 		refresh();
+		// A failed refetch lands in the query's own error state.
 		historyQuery.refetch().catch(() => undefined);
 		setTimeout(() => setRefreshHeld(false), MIN_REFRESH_MS);
 	}, [historyQuery, refresh]);
@@ -120,66 +113,69 @@ export default function DownloadsPage() {
 		!(loading || historyQuery.isLoading);
 
 	return (
-		<PullToRefresh className="scroll-fade h-full" onRefresh={onRefresh}>
-			<div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
-				<header className="flex items-center justify-between gap-3">
-					<div>
-						<h1 className="font-medium text-xl">Downloads</h1>
-						<p className="text-muted-foreground text-sm">
-							Updates, active downloads, and everything you've downloaded
-							before.
-						</p>
-					</div>
-					<div className="flex shrink-0 items-center gap-2">
-						{unfinished.length > 0 && (
+		<PullToRefresh className="h-full" edgeFade onRefresh={onRefresh}>
+			<div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 pt-6 pb-12">
+				<PageTop
+					actions={
+						<>
+							{/* Refresh reports itself. Both feeds it kicks off resolve in
+							    well under a second on a local node, so without a held state
+							    the button looked inert on every press. The state is driven
+							    by the queries' own in-flight flags plus a floor. */}
 							<Button
-								disabled={clearing}
+								aria-label={refreshing ? "Refreshing…" : "Refresh"}
+								loading={refreshing}
 								onClick={() => {
-									clearUnfinished().catch(() => undefined);
+									onRefresh();
 								}}
-								size="sm"
-								variant="ghost"
+								size="icon-sm"
+								variant="ghost-muted"
 							>
-								Clear unfinished
+								<HugeiconsIcon icon={Refresh01Icon} size={16} />
 							</Button>
-						)}
-						{history.length > 0 && (
-							<Button
-								disabled={clearing}
-								onClick={() => {
-									// Refetch after: History is served by this query, and clearing
-									// the durable log server-side does not invalidate its cache.
-									clearFinished()
-										.then(() => historyQuery.refetch())
-										.catch(() => undefined);
-								}}
-								size="sm"
-								variant="ghost"
-							>
-								Clear finished
-							</Button>
-						)}
-						{/* Refresh reports itself. Both feeds it kicks off resolve in well
-					    under a second on a local node, so without a held state the button
-					    looked inert on every press — the list simply redrew identical
-					    content. The state is driven by the queries' own in-flight flags
-					    plus a floor, so it is never a lie about work that already ended. */}
-						<Button
-							loading={refreshing}
-							onClick={() => {
-								onRefresh();
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							<HugeiconsIcon icon={Refresh01Icon} />
-							{refreshing ? "Refreshing…" : "Refresh"}
-						</Button>
-					</div>
-				</header>
+							<PageMoreMenu
+								items={[
+									...(unfinished.length > 0
+										? [
+												{
+													disabled: clearing,
+													id: "clear-unfinished",
+													label: "Clear unfinished",
+													onSelect: () => {
+														// clearUnfinished toasts its own failure.
+														clearUnfinished().catch(() => undefined);
+													},
+												},
+											]
+										: []),
+									...(history.length > 0
+										? [
+												{
+													disabled: clearing,
+													id: "clear-finished",
+													label: "Clear finished",
+													// Refetch after: History is served by this query, and
+													// clearing the durable log server-side does not
+													// invalidate its cache.
+													onSelect: () => {
+														// clearFinished toasts its own failure.
+														clearFinished()
+															.then(() => historyQuery.refetch())
+															.catch(() => undefined);
+													},
+												},
+											]
+										: []),
+								]}
+							/>
+						</>
+					}
+					subtitle="Updates, active downloads, and everything you've downloaded before."
+					title="Downloads"
+				/>
 
 				{nothing ? (
-					<Empty className="py-10">
+					<Empty spacing="comfortable">
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<HugeiconsIcon icon={Download01Icon} />
@@ -194,6 +190,7 @@ export default function DownloadsPage() {
 							<Button
 								onClick={() => openTab("/store", { title: "Store" })}
 								size="sm"
+								variant="outline"
 							>
 								Browse the Store
 							</Button>
@@ -201,15 +198,13 @@ export default function DownloadsPage() {
 					</Empty>
 				) : (
 					<>
-						{updates.length > 0 && (
-							<div className="rounded-2xl bg-card">
-								<AvailableUpdates />
-							</div>
-						)}
+						{updates.length > 0 && <AvailableUpdates />}
 
-						<Section title="Active">
+						{/* "How many at once" sits beside the queue it governs: "why is
+					    this slow" and "can it go faster" are the same moment. */}
+						<Section action={<DownloadConcurrencyControl />} title="Active">
 							{active.length > 0 ? (
-								<div className="flex flex-col rounded-2xl bg-card p-1">
+								<div className="flex flex-col">
 									{active.map((task) => (
 										<DownloadRow
 											friendly={friendly}
@@ -227,7 +222,7 @@ export default function DownloadsPage() {
 
 						{history.length > 0 && (
 							<Section title="History">
-								<div className="flex flex-col rounded-2xl bg-card p-1">
+								<div className="flex flex-col">
 									{history.map((task) => (
 										<DownloadRow
 											friendly={friendly}
@@ -245,10 +240,21 @@ export default function DownloadsPage() {
 	);
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+	action,
+	children,
+	title,
+}: {
+	action?: ReactNode;
+	children: ReactNode;
+	title: string;
+}) {
 	return (
 		<section className="flex flex-col gap-2">
-			<h2 className="font-medium text-muted-foreground text-sm">{title}</h2>
+			<div className="mb-1 flex items-center justify-between gap-3">
+				<h2 className="font-semibold text-sm">{title}</h2>
+				{action}
+			</div>
 			{children}
 		</section>
 	);

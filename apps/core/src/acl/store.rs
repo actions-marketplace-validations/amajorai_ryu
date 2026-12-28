@@ -1,7 +1,7 @@
 //! Persistence for per-resource overwrites.
 //!
 //! [`super::ResourceAcl`] is a pure in-memory value; this is where one lives
-//! between requests. Keyed by `(kind, id)` — `("workflow", "wf_123")` — because a
+//! between requests. Keyed by `(kind, id)`, `("workflow", "wf_123")`, because a
 //! resource id is only unique within its kind, and a store that ignored kind
 //! would let a workflow's grants leak onto a Space that happened to share an id.
 //!
@@ -11,7 +11,7 @@
 //! almost every request, and a resource only appears here once someone has
 //! deliberately carved out an exception on it. So the expected size is small
 //! (tens to hundreds of entries), and the whole set is read on nearly every
-//! permission check — which makes one cached file strictly better than a table
+//! permission check, which makes one cached file strictly better than a table
 //! requiring a query per check. If that assumption ever breaks, the seam to
 //! change is this module alone; nothing above it knows how the bytes are stored.
 //!
@@ -115,10 +115,13 @@ pub struct AclStore {
 }
 
 pub fn store_path() -> std::path::PathBuf {
-    crate::paths::ryu_dir().join("resource-acl.json")
+    crate::paths::state_path("resource-acl.json")
 }
 
 static CACHE: Mutex<Option<AclStore>> = Mutex::new(None);
+/// Serializes read-modify-write mutations so two concurrent edits to different
+/// resources cannot each save a snapshot that drops the other's change.
+static MUTATION: Mutex<()> = Mutex::new(());
 
 fn load_from_disk() -> AclStore {
     let Ok(bytes) = std::fs::read(store_path()) else {
@@ -154,24 +157,9 @@ fn save(store: &AclStore) -> std::io::Result<()> {
     let body = serde_json::to_string_pretty(store)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(&path, body)?;
-    }
+    // Atomic (temp + fsync + rename) and owner-only: a torn write would read
+    // back as an empty store and silently drop every overwrite.
+    crate::atomic_file::write_atomic(&path, body.as_bytes())?;
     invalidate_cache();
     Ok(())
 }
@@ -214,6 +202,7 @@ pub fn set_overwrites(key: &ResourceKey, rows: Vec<StoredOverwrite>) -> std::io:
             "resource kind must be non-empty and contain no ':'; id must be non-empty",
         ));
     }
+    let _mutation = MUTATION.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = cached();
     if rows.is_empty() {
         store.resources.remove(&key.to_flat());
@@ -289,7 +278,7 @@ mod tests {
 
     #[test]
     fn an_unknown_target_type_is_dropped_not_defaulted() {
-        // A rule we cannot read must not be applied to a guessed tier — that
+        // A rule we cannot read must not be applied to a guessed tier, that
         // would grant something nobody asked for.
         let stored = StoredOverwrite {
             target_type: "galaxy".to_owned(),

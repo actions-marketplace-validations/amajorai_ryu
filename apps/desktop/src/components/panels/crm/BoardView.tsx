@@ -1,21 +1,31 @@
+import type { CSSProperties } from "react";
+import crmStyles from "./crm-values.module.css";
+
+interface CrmDataStyle extends CSSProperties {
+	"--crm-color"?: string;
+	"--crm-share"?: string;
+}
+
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 // The kanban board: records grouped into columns by a select/status field.
 //
 // The column set comes from the FIELD's declared options, not from the values that
-// happen to be present — an empty stage is a real and important thing to see, and a
+// happen to be present, an empty stage is a real and important thing to see, and a
 // board built from `DISTINCT(value)` silently hides the stage nobody has reached.
 // Records with no value land in a leading "Unassigned" column rather than being
 // dropped, for the same reason.
 //
 // Dragging a card writes the group-by field back optimistically and rolls back on
 // failure. That write is the same `updateRecord` merge a grid cell edit uses, so it
-// raises the same `deal.stage_changed` hook event — a board drag and a PATCH are
+// raises the same `deal.stage_changed` hook event, a board drag and a PATCH are
 // indistinguishable to an automation, which is what makes automations trustworthy.
 
 import { Alert01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Skeleton } from "@ryu/ui/components/skeleton";
-import { cn } from "@ryu/ui/lib/utils";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Skeleton } from "@ryu/ui/components/skeleton.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
 	formatCents,
@@ -30,13 +40,14 @@ import type {
 	SelectOption,
 	View,
 } from "@/src/lib/api/crm.ts";
+import { CrmUserText } from "./crm-label.tsx";
 
 /** A board loads more rows than a grid page because every column is on screen at
  *  once; the server still clamps it. */
 const BOARD_LIMIT = 300;
 
 /** The synthetic column for records whose group-by field is empty. Not a real
- *  option id, and never written back — dropping a card here CLEARS the field. */
+ *  option id, and never written back, dropping a card here CLEARS the field. */
 const UNASSIGNED = "__unassigned__";
 
 export function BoardView({
@@ -52,6 +63,7 @@ export function BoardView({
 	subject: ObjectWithFields;
 	view: View;
 }) {
+	const tl = useLiteralMessages();
 	const [records, setRecords] = useState<CrmRecord[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -110,7 +122,7 @@ export function BoardView({
 					signal
 				)
 				.then((page) => setRecords(page.items))
-				.catch((cause: unknown) => {
+				.catch((cause) => {
 					if (signal?.aborted) {
 						return;
 					}
@@ -146,7 +158,7 @@ export function BoardView({
 			const total = valueField
 				? items.reduce((sum, record) => {
 						const cents = record.values?.[valueField.slug];
-						return sum + (typeof cents === "number" ? cents : 0);
+						return sum + (isNativeNumber(cents) ? cents : 0);
 					}, 0)
 				: 0;
 			return { items, option, total };
@@ -200,8 +212,10 @@ export function BoardView({
 	if (!groupField) {
 		return (
 			<div className="flex h-full items-center justify-center p-6 text-center text-muted-foreground text-sm">
-				A board needs a select or status field to group by, and{" "}
-				{subject.object.plural} has none yet. Add one in the schema editor.
+				{tl(
+					"A board needs a select or status field to group by, and {objectPlural} has none yet. Add one in the schema editor.",
+					{ objectPlural: subject.object.plural }
+				)}
 			</div>
 		);
 	}
@@ -219,8 +233,11 @@ export function BoardView({
 			<div className="scroll-fade-x flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
 				{columns.map(({ items, option, total }) => {
 					const colour = "color" in option ? option.color : undefined;
+					const colorStyle: CrmDataStyle = {
+						"--crm-color": colour ?? undefined,
+					};
 					return (
-						// biome-ignore lint/a11y/noStaticElementInteractions: a drop zone is a region, and every card it holds is independently reachable by keyboard
+						// a drop zone is a region, and every card it holds is independently reachable by keyboard
 						<section
 							aria-label={`${option.label} — ${items.length} ${
 								items.length === 1
@@ -251,13 +268,18 @@ export function BoardView({
 									{colour && (
 										<span
 											aria-hidden="true"
-											className="size-2 shrink-0 rounded-full"
-											style={{ backgroundColor: colour }}
+											className={cn(
+												crmStyles.color,
+												"size-2 shrink-0 rounded-full"
+											)}
+											style={colorStyle}
 										/>
 									)}
-									<span className="truncate font-medium text-sm">
-										{option.label}
-									</span>
+									<CrmUserText
+										className="truncate font-medium text-sm"
+										text={option.label}
+										withTitle
+									/>
 								</div>
 								<div className="flex shrink-0 items-center gap-1.5">
 									{valueField && total > 0 && (
@@ -268,7 +290,7 @@ export function BoardView({
 											)}
 										</span>
 									)}
-									<Badge className="font-normal" variant="secondary">
+									<Badge typography="normal" variant="secondary">
 										{items.length}
 									</Badge>
 								</div>
@@ -279,10 +301,10 @@ export function BoardView({
 									<Skeleton className="h-16 w-full" />
 								) : (
 									items.map((record) => (
-										// biome-ignore lint/a11y/noStaticElementInteractions: the draggable wrapper carries the drag handlers; the button inside is the keyboard-reachable control
+										// the draggable wrapper carries the drag handlers; the button inside is the keyboard-reachable control
 										<div
 											className={cn(
-												"rounded-md border bg-card p-2 shadow-sm",
+												"rounded-lg border border-border bg-card p-2",
 												dragging === record.id && "opacity-50"
 											)}
 											draggable
@@ -294,11 +316,18 @@ export function BoardView({
 											onDragStart={() => setDragging(record.id)}
 										>
 											<button
-												className="w-full text-left"
+												className="w-full text-start"
 												onClick={() => onOpenRecord(record.id)}
 												type="button"
 											>
-												<div className="truncate font-medium text-sm hover:underline">
+												<div
+													className="truncate font-medium text-sm hover:underline"
+													title={recordTitle(
+														record.title,
+														record.values,
+														titleField
+													)}
+												>
 													{recordTitle(record.title, record.values, titleField)}
 												</div>
 											</button>

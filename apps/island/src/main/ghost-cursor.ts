@@ -7,8 +7,8 @@
 // (cloned from the snap-zone overlay's `ensureOverlay`) that covers the active
 // display and draws a small monochrome cursor with a tinted intent dot which eases
 // to each target,
-// ripples on a click, fades after a short idle, and — with a distinct hue per agent
-// pid — visually separates concurrent agents.
+// ripples on a click, fades after a short idle, and, with a distinct hue per agent
+// pid, visually separates concurrent agents.
 //
 // Lifecycle: lazily created on the first event and destroyed after 30s of silence,
 // so it costs nothing (no window, no compositor overlay) whenever no agent is active.
@@ -16,147 +16,40 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { app, BrowserWindow, type Display, screen } from "electron";
-import type { GhostCursorEvent } from "./control-protocol.ts";
+import type {
+	GhostCursorEvent,
+	GhostCursorIdentity,
+} from "./control-protocol.ts";
+import { ghostCursorHueFor } from "./control-protocol.ts";
+import {
+	ENGLISH_GHOST_CURSOR_TRANSLATOR,
+	type GhostCursorLabelInput,
+	type GhostCursorTranslator,
+} from "./ghost-cursor-label.ts";
+import { resolveGhostCursorTranslator } from "./ghost-cursor-locale.ts";
+import OVERLAY_HTML from "./ghost-cursor-overlay.html?raw";
 
-const GHOST_CURSOR_OPACITY = 0.68;
-
-// Self-contained overlay document. Exposes one global the main process calls:
-//   window.__ghost(phase, x, y, hue, intent) -- x/y are overlay-window-local px;
-//   hue is 0-360 and intent is a short, human-readable action label.
+// Self-contained overlay document. Exposes the globals the main process calls:
+//   window.__ghost(phase, x, y, hue, label, identity) -- x/y are overlay-window-local px;
+//   hue is 0-360, label is the short action label already in the user's language
+//   (see ghost-cursor-label.ts), and identity is host-supplied agent/session
+//   display metadata;
+//   window.__ghostLocale(lang, dir) -- the label's language and text direction.
 // The sprite CSS-transitions its transform, so setting the target position eases the
 // cursor there for free. A `down` phase spawns a click ripple; every event resets a
-// short idle fade. The intent chip makes the agent's next action legible without
-// touching the user's real pointer or blocking the target.
-const OVERLAY_HTML = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
-  html, body {
-    margin: 0; padding: 0; width: 100%; height: 100%;
-    overflow: hidden; background: transparent;
-    font-family: system-ui, -apple-system, sans-serif;
-    user-select: none; cursor: default; pointer-events: none;
-  }
-  #cursor {
-    position: absolute; top: 0; left: 0;
-    transform: translate(-100px, -100px);
-    transition: transform .2s cubic-bezier(.22,.61,.36,1), opacity .42s ease;
-    opacity: 0; will-change: transform, opacity;
-  }
-  #pointer {
-    position: absolute; left: 0; top: 0;
-    transform-origin: 3px 3px;
-    transition: transform .16s ease;
-  }
-  #pointer svg {
-    display: block; width: 22px; height: 26px;
-    overflow: visible;
-    filter: drop-shadow(0 2px 3px rgba(0,0,0,.28));
-  }
-  #pointer path {
-    fill: rgba(248,250,252,.98);
-    stroke: rgba(15,23,42,.9);
-    stroke-width: 1.2;
-    stroke-linejoin: round;
-  }
-  #cursor.pressing #pointer { transform: scale(.86); }
-  /* The short intent chip floating beside the cursor. */
-  #label {
-    position: absolute; left: 40px; top: -18px;
-    display: inline-flex; align-items: center; gap: 6px;
-    max-width: 260px; box-sizing: border-box;
-    padding: 5px 9px 5px 7px; border: 1px solid rgba(255,255,255,.16);
-    border-radius: 999px;
-    color: #fff; white-space: nowrap; overflow: hidden;
-    font-size: 11px; font-weight: 500; line-height: 1.25;
-    text-overflow: ellipsis;
-    background: rgba(15, 23, 42, .88);
-    box-shadow: 0 3px 12px rgba(0,0,0,.28);
-    backdrop-filter: blur(10px);
-  }
-  #label::before {
-    content: ''; flex: 0 0 auto; width: 6px; height: 6px;
-    border-radius: 50%; background: hsl(var(--hue, 210), 90%, 62%);
-    box-shadow: 0 0 0 2px hsl(var(--hue, 210), 90%, 62%, .16);
-  }
-  #label.flip-x { left: auto; right: 40px; }
-  #label.flip-y { top: auto; bottom: -18px; }
-  .ripple {
-    position: absolute; border-radius: 50%;
-    border: 2px solid hsl(var(--hue, 210), 90%, 62%);
-    transform: translate(-50%, -50%) scale(.2); opacity: .9;
-    animation: rip .5s ease-out forwards; pointer-events: none;
-  }
-  @keyframes rip {
-    to { transform: translate(-50%, -50%) scale(1); opacity: 0; }
-  }
-</style>
-</head>
-<body>
-  <div id="cursor">
-    <div id="pointer" aria-hidden="true">
-      <svg viewBox="0 0 27 31" aria-hidden="true">
-        <path d="M2 1L21 13.5L13.3 14.8L17.2 24L13.7 25.4L9.7 16.2L3.7 20.2Z" />
-      </svg>
-    </div>
-    <div id="label">Working</div>
-  </div>
-  <script>
-    var cursor = document.getElementById('cursor');
-    var label = document.getElementById('label');
-    var fadeTimer = null;
-    var hasPosition = false;
-    function ripple(x, y, hue) {
-      var r = document.createElement('div');
-      r.className = 'ripple';
-      r.style.left = x + 'px';
-      r.style.top = y + 'px';
-      r.style.width = '34px';
-      r.style.height = '34px';
-      r.style.setProperty('--hue', hue);
-      document.body.appendChild(r);
-      setTimeout(function () { r.remove(); }, 520);
-    }
-    function positionLabel(x, y) {
-      label.classList.toggle('flip-x', x > window.innerWidth - 300);
-      label.classList.toggle('flip-y', y < 32);
-    }
-    function ghost(phase, x, y, hue, intent) {
-      cursor.style.setProperty('--hue', hue);
-      label.textContent = intent || 'Working';
-      // Reposition for pointer-bearing phases. A typed event may carry a real
-      // target, while legacy sidecars use (0, 0) and should keep the last point.
-      var hasTarget = phase === 'move' || phase === 'down' || phase === 'up' ||
-        phase === 'scroll' || (phase === 'type' && (x !== 0 || y !== 0));
-      if (hasTarget) {
-        hasPosition = true;
-        cursor.style.transform = 'translate(' + x + 'px, ' + y + 'px)';
-        positionLabel(x, y);
-      }
-      if (!hasPosition) { return; }
-      // Keep the marker visibly distinct from the user's physical pointer.
-      cursor.style.opacity = String(${GHOST_CURSOR_OPACITY});
-      cursor.classList.toggle('pressing', phase === 'down');
-      if (phase === 'down') { ripple(x, y, hue); }
-      if (fadeTimer) { clearTimeout(fadeTimer); }
-      // Keep the action legible long enough to read, then let the compositor fade
-      // it rather than leaving a permanent second cursor on the desktop.
-      fadeTimer = setTimeout(function () {
-        cursor.style.opacity = '0';
-        cursor.classList.remove('pressing');
-      }, 2400);
-    }
-    window.__ghost = ghost;
-  </script>
-</body>
-</html>`;
+// short idle fade. The identity chip moves with the pointer and the agent keeps a
+// stable color across tool-process restarts when Ryu supplies its identity.
 
 let overlay: BrowserWindow | null = null;
-let ready = false;
-/** Events that arrived before the page finished loading; flushed on ready. */
+/** The page finished loading. */
+let loaded = false;
+/** The label language is resolved (or fell back to English). */
+let localeReady = false;
+let translator: GhostCursorTranslator = ENGLISH_GHOST_CURSOR_TRANSLATOR;
+/** Events that arrived before the page and its language were ready. */
 const pending: Array<{
-	intent: string;
+	identity?: GhostCursorIdentity;
+	label: GhostCursorLabelInput;
 	phase: string;
 	x: number;
 	y: number;
@@ -175,15 +68,6 @@ function overlayHtmlPath(): string {
 	mkdirSync(dirname(file), { recursive: true });
 	writeFileSync(file, OVERLAY_HTML, "utf8");
 	return file;
-}
-
-/** Stable 0-359 hue from an agent id so each agent gets a recognisable colour. */
-function hueForAgent(agent: string): number {
-	let hash = 0;
-	for (let i = 0; i < agent.length; i++) {
-		hash = (hash * 31 + agent.charCodeAt(i)) | 0;
-	}
-	return Math.abs(hash) % 360;
 }
 
 /** Create (or reuse) the overlay window sized to `display`, loading its HTML once. */
@@ -208,6 +92,7 @@ function ensureOverlay(display: Display): BrowserWindow {
 		webPreferences: {
 			contextIsolation: true,
 			nodeIntegration: false,
+			sandbox: true,
 		},
 	});
 	win.setBounds(display.bounds);
@@ -222,46 +107,76 @@ function ensureOverlay(display: Display): BrowserWindow {
 	}
 	win.setContentProtection(true);
 	win.webContents.once("did-finish-load", () => {
-		ready = true;
-		for (const ev of pending.splice(0)) {
-			forward(win, ev.phase, ev.x, ev.y, ev.hue, ev.intent);
-		}
-		if (!win.isDestroyed()) {
-			win.showInactive();
-		}
+		loaded = true;
+		flushPending(win);
 	});
+	// Resolve the label language once per overlay lifetime, alongside the load.
+	resolveGhostCursorTranslator()
+		.catch(() => ENGLISH_GHOST_CURSOR_TRANSLATOR)
+		.then((resolved) => {
+			if (overlay !== win) {
+				return;
+			}
+			translator = resolved;
+			localeReady = true;
+			flushPending(win);
+		});
 	win.loadFile(overlayHtmlPath()).catch(() => {
 		// Best-effort: a failed overlay must never break agent actions.
 	});
 	win.on("closed", () => {
-		overlay = null;
-		ready = false;
-		currentDisplayId = null;
-		pending.length = 0;
+		// A replacement overlay may already exist; only clear our own state.
+		if (overlay === win || overlay === null) {
+			resetOverlayState();
+		}
 	});
 	overlay = win;
 	return win;
 }
 
-/** Push one `window.__ghost(...)` call into the doc (or queue it until ready). */
+function isReady(): boolean {
+	return loaded && localeReady;
+}
+
+/** Once the page and its language are ready: set lang/dir, replay, show. */
+function flushPending(win: BrowserWindow): void {
+	if (!isReady() || win.isDestroyed()) {
+		return;
+	}
+	run(
+		win,
+		`window.__ghostLocale(${JSON.stringify(translator.locale)},${JSON.stringify(translator.direction)})`
+	);
+	for (const ev of pending.splice(0)) {
+		forward(win, ev.phase, ev.x, ev.y, ev.hue, ev.label, ev.identity);
+	}
+	win.showInactive();
+}
+
+function run(win: BrowserWindow, script: string): void {
+	if (win.isDestroyed()) {
+		return;
+	}
+	win.webContents.executeJavaScript(script).catch(() => {
+		// Ignore: the window may be tearing down between events.
+	});
+}
+
+/** Push one `window.__ghost(...)` call into the doc, labelled in the UI language. */
 function forward(
 	win: BrowserWindow,
 	phase: string,
 	x: number,
 	y: number,
 	hue: number,
-	intent: string
+	label: GhostCursorLabelInput,
+	identity?: GhostCursorIdentity
 ): void {
-	if (win.isDestroyed()) {
-		return;
-	}
-	win.webContents
-		.executeJavaScript(
-			`window.__ghost(${JSON.stringify(phase)},${x},${y},${hue},${JSON.stringify(intent)})`
-		)
-		.catch(() => {
-			// Ignore: the window may be tearing down between events.
-		});
+	const text = translator.label(label);
+	run(
+		win,
+		`window.__ghost(${JSON.stringify(phase)},${x},${y},${hue},${JSON.stringify(text)},${JSON.stringify(identity ?? null)})`
+	);
 }
 
 /** Reset the destroy-on-idle timer; after 30s of silence the overlay is torn down. */
@@ -276,7 +191,7 @@ function resetIdleDestroy(): void {
 
 /**
  * Handle one Ghost action event: lazily build the overlay on the display the event
- * targets, then ease the tinted cursor there (ripple on `down`). Best-effort — any
+ * targets, then ease the tinted cursor there (ripple on `down`). Best-effort, any
  * failure is swallowed so a narrated action never disturbs the agent.
  */
 export function pushGhostCursorEvent(event: GhostCursorEvent): void {
@@ -292,12 +207,18 @@ export function pushGhostCursorEvent(event: GhostCursorEvent): void {
 		}
 		const localX = point.x - display.bounds.x;
 		const localY = point.y - display.bounds.y;
-		const hue = hueForAgent(event.agent || "0");
-		if (ready) {
-			forward(win, event.phase, localX, localY, hue, event.intent);
+		const hue = ghostCursorHueFor(event.identity, event.agent);
+		const label: GhostCursorLabelInput = {
+			intent: event.intent,
+			kind: event.kind,
+			target: event.target,
+		};
+		if (isReady()) {
+			forward(win, event.phase, localX, localY, hue, label, event.identity);
 		} else {
 			pending.push({
-				intent: event.intent,
+				identity: event.identity,
+				label,
 				phase: event.phase,
 				x: localX,
 				y: localY,
@@ -319,8 +240,14 @@ export function destroyGhostCursor(): void {
 	if (overlay && !overlay.isDestroyed()) {
 		overlay.destroy();
 	}
+	resetOverlayState();
+}
+
+function resetOverlayState(): void {
 	overlay = null;
-	ready = false;
+	loaded = false;
+	localeReady = false;
+	translator = ENGLISH_GHOST_CURSOR_TRANSLATOR;
 	currentDisplayId = null;
 	pending.length = 0;
 }

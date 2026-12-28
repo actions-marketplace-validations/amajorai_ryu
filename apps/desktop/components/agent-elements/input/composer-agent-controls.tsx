@@ -1,13 +1,32 @@
 "use client";
 
+import { acpHarnessSuffix } from "@ryu/blocks/composer/composer-trigger-summary.ts";
+import { useMemo } from "react";
+import { CapabilityBadges } from "@/components/agent-elements/input/capability-badges.tsx";
+import { ComposerFullAccessLabel } from "@/components/agent-elements/input/composer-full-access-label.tsx";
+import { ComposerModelTrigger } from "@/components/agent-elements/input/composer-model-trigger.tsx";
+import {
+	ComposerSettingsMenu,
+	type ComposerSettingsSection,
+} from "@/components/agent-elements/input/composer-settings-menu.tsx";
+import { PickerSettingsMenu } from "@/components/agent-elements/input/manage-models-button.tsx";
+import {
+	ModeMenuContent,
+	type ModeOption,
+} from "@/components/agent-elements/input/mode-selector.tsx";
+import { ProviderCommandDialog } from "@/components/agent-elements/input/provider-command-dialog.tsx";
+import { AUTO_AGENT_ID } from "@/components/agent-elements/input/universal-picker-body.tsx";
+import { useUniversalPicker } from "@/components/agent-elements/input/use-universal-picker.ts";
+import type { InputBarInfoBar } from "@/components/agent-elements/input-bar.tsx";
+import { isComposerPluginSectionKey } from "@/src/components/composer/plugin-composer-controls.ts";
 // The one place the chat composer's LEFT control cluster is defined.
 //
 // ChatPage, the launchpad (empty-tabs home), and the Ask Ryu dock all render the
 // exact same bar — a single `ComposerSettingsMenu` (Agent · Model · … one trigger,
-// sections inside), then read-only `CapabilityBadges`, then the subscription
-// `UsageBar` — because every one of them gets it from this hook. Before this, each
+// sections inside), then read-only `CapabilityBadges`, because every one of them
+// gets it from this hook. Before this, each
 // surface re-derived the mode list and re-wired the ACP hide / team-prefix / create
-// sentinel by hand, and only ChatPage bolted on the badges + usage meters, so the
+// sentinel by hand, and only ChatPage bolted on the badges, so the
 // launchpad and dock silently drifted into a lighter, different-looking bar. This
 // module is that derivation once, so the three surfaces read identically and can
 // never drift apart again.
@@ -21,265 +40,50 @@
 // controlled — the caller owns the agent/team/model
 // selection state (localStorage on the launchpad, a `BuilderRuntime` in the dock,
 // ChatPage's own state) — and surfaces with a richer picker (ChatPage's ACP model
-// chain + approval/config sections) feed those in via `modelSection`/`extraSections`.
-// The capability badges + usage meters are derived from `agentId` inside the hook, so
-// every surface that names an agent gets them for free.
-
-import { Add01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import type { ComposerModelSection } from "@ryu/blocks/composer/composer-acp-sections";
-import { acpHarnessSuffix } from "@ryu/blocks/composer/composer-trigger-summary";
-import { IconCpu, IconGitBranch } from "@tabler/icons-react";
-import { type ReactNode, useMemo } from "react";
-import { CapabilityBadges } from "@/components/agent-elements/input/capability-badges.tsx";
-import {
-	ComposerSettingsMenu,
-	type ComposerSettingsSection,
-} from "@/components/agent-elements/input/composer-settings-menu.tsx";
-import {
-	ConfigureAutoButton,
-	ManageModelsButton,
-} from "@/components/agent-elements/input/manage-models-button.tsx";
-import {
-	ModeMenuContent,
-	type ModeOption,
-} from "@/components/agent-elements/input/mode-selector.tsx";
-import { ProviderCommandDialog } from "@/components/agent-elements/input/provider-command-dialog.tsx";
-import { AUTO_AGENT_ID } from "@/components/agent-elements/input/universal-picker-body.tsx";
-import { UsageBar } from "@/components/agent-elements/input/usage-bar.tsx";
-import { useUniversalPicker } from "@/components/agent-elements/input/use-universal-picker.ts";
-import type { InputBarInfoBar } from "@/components/agent-elements/input-bar.tsx";
-import type { ModelOption } from "@/components/agent-elements/types.ts";
-import { isComposerPluginSectionKey } from "@/src/components/composer/plugin-composer-controls.ts";
+// chain + config sections) feed those in via `modelSection`/`extraSections`.
+// The capability badges are derived from `agentId` inside the hook, so every
+// surface that names an agent gets them for free. The composer shows no usage
+// meter: a bot draws from an account pool, so usage lives in the rings at the
+// side of the window.
 import { useAgentCapabilities } from "@/src/hooks/useAgentCapabilities.ts";
-import type { ChatPickerPlacement } from "@/src/hooks/useChatPickerPlacement.ts";
 import { useInterfaceLevel } from "@/src/hooks/useInterfaceLevel.ts";
 import { usePiConfig } from "@/src/hooks/usePiConfig.ts";
 import { useRoutingAdvice } from "@/src/hooks/useRoutingAdvice.ts";
-import {
-	AgentAvatar,
-	engineForAgent,
-	getAgentIcon,
-	getTeamStackIcon,
-} from "@/src/lib/agent-logos.tsx";
-import type { AgentSummary } from "@/src/lib/api/agents.ts";
+import { AgentAvatar, engineForAgent } from "@/src/lib/agent-logos.tsx";
 import { filterEnabledModels } from "@/src/lib/api/pi-config.ts";
-import type { Team } from "@/src/lib/api/teams.ts";
-import type { BrowserSurface } from "@/src/lib/extension-host.ts";
 import {
 	showsComposerTuning,
 	showsModelPicker,
 } from "@/src/lib/interface-level.ts";
+import type {
+	ComposerAgentControls,
+	ComposerAgentControlsConfig,
+} from "./composer-agent-controls-types.ts";
+import {
+	AutoModeIcon,
+	CREATE_AGENT_MODE,
+	TEAM_MODE_PREFIX,
+	useComposerAgentModes,
+} from "./composer-agent-modes.tsx";
 
-/** Sentinel `ModeSelector` value that routes to the "create a new agent" flow. */
-export const CREATE_AGENT_MODE = "__create_agent__";
-/** Team ids are namespaced in the picker so they can't collide with agent ids. */
-export const TEAM_MODE_PREFIX = "team:";
+export type {
+	ComposerAgentControls,
+	ComposerAgentControlsConfig,
+} from "./composer-agent-controls-types.ts";
+export {
+	type ComposerAgentModesOptions,
+	CREATE_AGENT_MODE,
+	NewAgentModeIcon,
+	TEAM_MODE_PREFIX,
+	useComposerAgentModes,
+} from "./composer-agent-modes.tsx";
 
-/** The "New agent…" leading icon for the agent picker's create sentinel. */
-export function NewAgentModeIcon({ className }: { className?: string }) {
-	return <HugeiconsIcon className={className} icon={Add01Icon} />;
-}
+/** The sampling-preset section's key (see `ModelParametersComposer`). */
+const MODEL_PARAMETERS_SECTION_KEY = "model-parameters";
 
-/** The "Auto" leading icon for the composer trigger when the `auto` sentinel is active. */
-function AutoModeIcon({ className }: { className?: string }) {
-	return <IconGitBranch className={className} />;
-}
-
-export interface ComposerAgentModesOptions {
-	/** Append the "New agent…" create sentinel row. Default: true. */
-	includeCreate?: boolean;
-	/** Append a "Groups" section addressable as one target. Default: true. */
-	includeTeams?: boolean;
-}
-
-/**
- * The composer's agent picker options, derived from the live agent/team registry
- * with each entry's engine (or team-stack) logo — never hardcoded. Agents render
- * under an "Agents" group, groups under "Groups", and an optional "New agent…"
- * sentinel closes the list.
- */
-export function useComposerAgentModes(
-	agents: AgentSummary[],
-	teams: Team[] = [],
-	{ includeTeams = true, includeCreate = true }: ComposerAgentModesOptions = {}
-): ModeOption[] {
-	return useMemo(() => {
-		const agentOptions = agents.map<ModeOption>((a) => ({
-			id: a.id,
-			label: a.name,
-			icon: getAgentIcon(
-				a.avatarUrl,
-				engineForAgent(a),
-				undefined,
-				undefined,
-				a.avatarGlyph
-			),
-			description: a.description ?? undefined,
-			group: "Agents",
-		}));
-		const teamOptions =
-			includeTeams && teams.length > 0
-				? teams.map<ModeOption>((t) => ({
-						id: `${TEAM_MODE_PREFIX}${t.id}`,
-						label: t.name,
-						icon: getTeamStackIcon(
-							t.members.map((id) => {
-								const member = agents.find((a) => a.id === id);
-								return member ? engineForAgent(member) : null;
-							})
-						),
-						description: t.description ?? undefined,
-						group: "Groups",
-					}))
-				: [];
-		return [
-			...agentOptions,
-			...teamOptions,
-			...(includeCreate
-				? [
-						{
-							id: CREATE_AGENT_MODE,
-							label: "New agent…",
-							icon: NewAgentModeIcon,
-						} satisfies ModeOption,
-					]
-				: []),
-		];
-	}, [agents, teams, includeTeams, includeCreate]);
-}
-
-// `ComposerModelSection` — the caller-supplied override for the Model section
-// (the ACP-models / config-option / engine-catalog chain) — is owned by
-// `@ryu/blocks/composer/composer-acp-sections`, alongside the derivation that
-// produces it, so desktop and the island cannot drift apart on its shape.
-
-export interface ComposerAgentControlsConfig {
-	/** Currently selected agent id, or null when a team is the active target. */
-	agentId: string | null;
-	/** Live agent registry (drives both the picker options and ACP detection). */
-	agents: AgentSummary[];
-	/**
-	 * True when sending would OPEN a conversation rather than continue one (an
-	 * empty thread, the launchpad). Only affects the threshold-fallback notice:
-	 * a rule that swaps the whole agent applies at a conversation start only,
-	 * because an ACP agent owns its own session state. Defaults to false, the
-	 * conservative read — the notice then says "new conversations will start on
-	 * X" instead of promising a switch to this thread.
-	 */
-	atConversationStart?: boolean;
-	/**
-	 * Responsive compact composer (used once a chat has history). The control
-	 * cluster stays on the leading side of the textarea while it fits on one line,
-	 * then becomes the left side of the normal controls row below when the textarea
-	 * wraps. The settings-menu trigger shortens to `[logo] agent [usage] ⌄` (it
-	 * implies {@link compactTrigger}) and the subscription usage meters fold INTO
-	 * that trigger rather than sitting beside it as a standalone chip.
-	 */
-	compact?: boolean;
-	/**
-	 * Compact the settings-menu trigger to `[logo] agent [usage] ⌄` without
-	 * moving the cluster to the right. Used by narrow surfaces (Ask Ryu floating
-	 * / docked) that keep the roomy stacked textarea but still need the short
-	 * trigger. Ignored when {@link compact} is true (that already includes it).
-	 */
-	compactTrigger?: boolean;
-	/**
-	 * Extra `ComposerSettingsMenu` sections appended after Agent + Model — e.g.
-	 * ChatPage's Approval (permission mode) and any agent-advertised config
-	 * options. Empty sections are auto-hidden by the menu.
-	 */
-	extraSections?: ComposerSettingsSection[];
-	/** Keep the model control visible on setup surfaces at every interface level. */
-	forceModelPicker?: boolean;
-	/** Hide all target/model/provider controls for the managed Bot product. */
-	managedProduct?: boolean;
-	/** Currently selected model id (used when `modelSection` is omitted). */
-	model: string | null;
-	/** Map a model's display name (e.g. friendly mode). Ignored with `modelSection`. */
-	modelLabel?: (raw: string) => string;
-	/** Model options for the active agent (built via `modelsForAgent`). */
-	modelOptions: ModelOption[];
-	/** Fully override the Model section (ChatPage's ACP/config/engine chain). */
-	modelSection?: ComposerModelSection;
-	/** Open the create-agent flow. Omit to hide the "New agent…" sentinel. */
-	onCreateAgent?: () => void;
-	/** Persist a model pick for the active agent (used when `modelSection` omitted). */
-	onModelChange: (modelId: string) => void;
-	/** Pick an agent as the driving target (real agent id only; sentinels handled here). */
-	onSelectAgent: (agentId: string) => void;
-	/** Optional setup-surface override for a concrete provider/model pick. */
-	onSelectProviderModel?: (providerId: string, modelId: string) => void;
-	/** Optional setup-surface override for provider thinking-level picks. */
-	onSelectProviderThinking?: (providerId: string, level: string) => void;
-	/** Pick a group as the driving target. Omit to hide the Groups section. */
-	onSelectTeam?: (teamId: string) => void;
-	/** Optional setup-surface override for a provider pick. */
-	onUseProvider?: (providerId: string, modelId: string | null) => void;
-	/** Put the shared model/agent picker in the chat tab bar instead of the composer. */
-	placement?: ChatPickerPlacement;
-	/** Browser surface key; desktop defaults to the dashboard-compatible no-op host. */
-	surface?: BrowserSurface;
-	/** Currently selected team id, or null when an agent is the active target. */
-	teamId?: string | null;
-	/** Live groups; pass `[]` (or omit `onSelectTeam`) to disable the Groups section. */
-	teams?: Team[];
-}
-
-/**
- * The shared composer controls: `{ leftActions, rightActions }` ready to spread
- * into `InputBar`. This is the ONE definition of the chat bar's left cluster, so
- * ChatPage, the launchpad, and the Ask Ryu dock render an identical bar:
- *
- *   [ Agent · Model · … settings ]  [ capability badges ]  [ usage meters ]
- *
- * `leftActions` merges the agent/model/approval pickers into a single
- * `ComposerSettingsMenu` (Codex-style: one trigger, sections inside), followed by
- * the read-only `CapabilityBadges` and the subscription `UsageBar` — both derived
- * from `agentId`, so every surface that names an agent gets them for free.
- * `rightActions` is `null`: model selection lives in the settings menu.
- */
-export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
-	/**
-	 * The threshold-fallback notice for the turn about to be sent, ready to spread
-	 * into `InputBar`'s `infoBar` prop — "Ryu credit is at $3.10 (under your $5.00
-	 * rule) — running this turn on gpt-5-mini."
-	 *
-	 * It lives HERE, next to the agent/model pickers, for the same reason the
-	 * `UsageBar` does: every composer surface derives it from this one hook, so
-	 * the dock and the launchpad cannot silently ship a composer that swaps a
-	 * model without saying so. `undefined` when there is nothing to report, which
-	 * is the case on any node with no rules configured.
-	 */
-	infoBar: InputBarInfoBar | undefined;
-	leftActions: ReactNode;
-	/** The same model/agent picker node, exposed for a host action tray. */
-	picker: ReactNode;
-	/**
-	 * Re-ask Core for the fallback verdict. A host calls this right after sending
-	 * a turn, so the bar reflects the headroom that turn just consumed.
-	 */
-	refreshRoutingAdvice: () => void;
-	rightActions: ReactNode;
-	/**
-	 * The universal picker body (Ryu (providers nested) · External Agents),
-	 * exposed alongside `sections` so a surface with its own trigger (the
-	 * empty-state agent logo) opens the IDENTICAL dropdown via
-	 * `ComposerSettingsMenu`'s `trigger` + `renderBody` props.
-	 */
-	renderBody: (close: () => void) => ReactNode;
-	/**
-	 * The composed Agent · Model · Approval/Thinking sections, exposed so the
-	 * trigger summary (`Ryu · Sonnet · Plan`) stays glanceable on a surface with
-	 * its own trigger. The body itself now comes from `renderBody`.
-	 *
-	 * Personality profiles are assigned on the agent editor, so the composer only
-	 * summarizes the target and its runtime controls.
-	 */
-	sections: ComposerSettingsSection[];
-	/** The sections shown in the trigger summary, excluding plugin-only rows. */
-	triggerSections: ComposerSettingsSection[];
-} {
+export function useComposerAgentControls(
+	config: ComposerAgentControlsConfig
+): ComposerAgentControls {
 	const {
 		agents,
 		atConversationStart = false,
@@ -290,13 +94,16 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		onSelectTeam,
 		onCreateAgent,
 		onUseProvider,
+		onProviderModelSelection,
 		onSelectProviderModel,
 		onSelectProviderThinking,
 		modelOptions,
 		model,
 		onModelChange,
+		onOpenAgentPermissions,
 		modelSection,
 		forceModelPicker = false,
+		fullAccessPick = null,
 		managedProduct = false,
 		modelLabel,
 		extraSections = [],
@@ -310,7 +117,7 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		includeTeams: Boolean(onSelectTeam),
 		includeCreate: Boolean(onCreateAgent),
 	});
-	// Read-only capability badges + usage meters follow the active agent — the
+	// Read-only capability badges follow the active agent, through the
 	// same `agentId`-keyed hooks ChatPage uses, so all three surfaces match.
 	// Pass the selected model so GGUF detection (vision/mmproj, template tools)
 	// tracks the composer's model pick, not just the agent's bound slot.
@@ -362,10 +169,13 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		label: "Auto",
 		icon: AutoModeIcon,
 	};
+	// The "New agent…" row is an action, never the active agent. Falling back to
+	// `modes[0]` while the registry loads put "New agent…" in the trigger.
+	const agentModes = modes.filter((m) => m.id !== CREATE_AGENT_MODE);
 	const activeMode =
 		agentId === AUTO_AGENT_ID
 			? autoMode
-			: (modes.find((m) => m.id === activeAgentValue) ?? modes[0]);
+			: (agentModes.find((m) => m.id === activeAgentValue) ?? agentModes[0]);
 
 	const activeAgent = agents.find((a) => a.id === agentId);
 	// Which ACP harness is actually driving, when the agent's own name does not
@@ -388,11 +198,16 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 			activeMode?.label && harness
 				? `${activeMode.label} (${harness})`
 				: activeMode?.label,
-		items: modes.map((m) => ({
-			id: m.id,
-			name: m.label,
-			description: m.description,
-		})),
+		// No agent yet means the registry is still loading: the trigger shows
+		// its loading spinner until one arrives.
+		loading: !activeMode,
+		items: activeMode
+			? modes.map((m) => ({
+					id: m.id,
+					name: m.label,
+					description: m.description,
+				}))
+			: [],
 		value: activeAgentValue,
 		onChange: handleModeChange,
 		renderContent: (onSelect) => (
@@ -454,7 +269,7 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 	// Interface mode decides how much of this bar exists at all (see
 	// `@/src/lib/interface-level.ts`). At Ryu Work the composer is the agent picker
 	// and nothing else; Code adds the model and tuning
-	// sections (approval mode, thinking budget, and agent config). Gating happens HERE,
+	// sections (thinking budget and agent config). Gating happens HERE,
 	// in the one hook all three composer surfaces
 	// share, so the chat page, the launchpad and the Ask Ryu dock cannot disagree
 	// about what a mode means.
@@ -476,10 +291,28 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		() => (showTuningSections ? extraSections : []),
 		[extraSections, showTuningSections]
 	);
+	// The access choice has no picker here (it is set in the agent's Permissions
+	// tab). The one thing the bar still says about it is that the next message
+	// runs without asking first, and only where a turn sends the stored choice:
+	// at Code. Ryu Work sends the agent's safe default instead, and a managed bot
+	// shows no target controls at all.
+	const fullAccessLabel =
+		showTuningSections && fullAccessPick && agentId ? (
+			<ComposerFullAccessLabel
+				modeName={fullAccessPick.item.name}
+				onOpen={
+					onOpenAgentPermissions
+						? () => onOpenAgentPermissions(agentId)
+						: undefined
+				}
+			/>
+		) : null;
 
-	// The trigger summary reads `Ryu · Sonnet · Plan` — the agent, what it runs on,
-	// and how it is allowed to act. Those are the facts that change what the NEXT
-	// message does, and they are worth permanent space.
+	// The trigger summary reads `Ryu · Sonnet · High`: the agent, what it runs on,
+	// and how hard it thinks. Those are the facts that change what the NEXT
+	// message does, and they are worth permanent space. (How it is allowed to act
+	// is set in the agent's Permissions tab; the bar says so only through the
+	// "Full access" label above.)
 	//
 	// Contributed pickers are not. An app's own mode `select` is a setting you set once
 	// and leave, so spelling its current value out on the trigger buys a word of chrome
@@ -493,8 +326,18 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 	// so dropping the contributed ones there would not hide a value — it would
 	// silently repoint the shortcut at a different setting, or leave it with
 	// nothing to cycle.
+	//
+	// The sampling-preset section (`model-parameters`, from
+	// `ModelParametersComposer`) is the same kind of set-once setting, and its
+	// trigger name is the literal word "Model": it made the trigger read
+	// `Ryu · Model` right beside the real model button.
 	const summaryExtraSections = useMemo(
-		() => extraSections.filter((s) => !isComposerPluginSectionKey(s.key)),
+		() =>
+			extraSections.filter(
+				(s) =>
+					!isComposerPluginSectionKey(s.key) &&
+					s.key !== MODEL_PARAMETERS_SECTION_KEY
+			),
 		[extraSections]
 	);
 	// The summary has to describe the popover it opens, so it is filtered by the
@@ -518,8 +361,8 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 
 	// The universal picker body (Ryu (providers nested) · External Agents) that
 	// replaces the sibling-submenu list. The trigger summary still derives from
-	// `sections`, so `Ryu · Sonnet · Plan` is unchanged; only the popover changes.
-	// The active agent's live model/approval/thinking sections are threaded in so
+	// `sections`, so `Ryu · Sonnet · High` is unchanged; only the popover changes.
+	// The active agent's live model/thinking sections are threaded in so
 	// tuning the current target still wires to the host's live handlers.
 	const { renderBody } = useUniversalPicker({
 		agents,
@@ -530,6 +373,7 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		onSelectTeam,
 		onCreateAgent,
 		onUseProvider,
+		onProviderModelSelection,
 		onSelectProviderModel,
 		onSelectProviderThinking,
 		activeModelSection: showModelSection ? modelSectionResolved : null,
@@ -551,7 +395,7 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 	if (activeAgent?.avatarGlyph) {
 		leading = (
 			<AgentAvatar
-				className="size-4 shrink-0 rounded-full object-contain"
+				className="size-4 shrink-0 object-contain"
 				engine={engineForAgent(activeAgent)}
 				glyph={activeAgent.avatarGlyph}
 				size="16px"
@@ -561,47 +405,22 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		leading = <ActiveIcon className="size-4 shrink-0" />;
 	}
 
-	// Compact trigger: `[logo] agent [usage] ⌄` — model/approval stay inside the
+	// Compact trigger: `[logo] agent ⌄`. Model and tuning stay inside the
 	// dropdown. Shared by the dense chat-with-history composer and the narrow-panel
 	// (Ask Ryu) one; both keep the cluster left-aligned in the stacked controls row.
 	const settingsMenu = managedProduct ? null : (
 		<>
 			<ComposerSettingsMenu
 				compact={compact || compactTrigger}
-				footer={(close) => (
-					<>
-						<ManageModelsButton close={close} />
-						<ConfigureAutoButton close={close} />
-					</>
-				)}
+				footer={(close) => <PickerSettingsMenu close={close} />}
 				leading={leading}
 				renderBody={(close) => renderBody(close, "agents")}
 				sections={triggerSections.filter((section) => section.key !== "model")}
-				trailing={
-					compact || compactTrigger ? (
-						<UsageBar agentId={agentId} className="ml-0.5" compact />
-					) : undefined
-				}
 			/>
 			{showModelSection && (
 				<ProviderCommandDialog
 					renderBody={(close) => renderBody(close, "models")}
-					trigger={
-						<button
-							aria-label="Choose provider and model"
-							className="composer-model-trigger max-w-44 truncate rounded-md px-2 py-1 text-muted-foreground text-xs hover:bg-muted/50 hover:text-foreground"
-							title={activeModelName}
-							type="button"
-						>
-							<IconCpu
-								aria-hidden="true"
-								className="composer-model-icon size-3.5 shrink-0"
-							/>
-							<span className="composer-model-name truncate">
-								{activeModelName}
-							</span>
-						</button>
-					}
+					trigger={<ComposerModelTrigger modelName={activeModelName} />}
 				/>
 			)}
 		</>
@@ -610,8 +429,8 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		<div
 			className={
 				placement === "tab-bar"
-					? "flex min-w-0 max-w-[18rem] items-center gap-0.5"
-					: undefined
+					? "flex min-w-0 max-w-[18rem] items-center gap-1"
+					: "flex min-w-0 items-center gap-1"
 			}
 			data-testid="chat-model-agent-picker"
 		>
@@ -619,13 +438,13 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 		</div>
 	);
 
-	// ONE leading cluster: the settings menu, badges and (full trigger only) usage
-	// chip. InputBar places it before a one-line compact textarea or at the left of
+	// ONE leading cluster: the settings menu and the badges. InputBar places it before a one-line compact textarea or at the left of
 	// the full controls row after that textarea wraps; this hook does not fork a
 	// second right-aligned arrangement.
 	const leftActions = managedProduct ? null : (
-		<div className="flex min-w-0 items-center gap-0.5">
+		<div className="flex min-w-0 items-center gap-1">
 			{placement === "composer" ? picker : null}
+			{fullAccessLabel}
 			{/* Read-only capability badges (tools / thinking / vision) — local
 			    models / flagship Ryu only; hidden for external ACP harnesses. */}
 			{showCapabilityBadges && (
@@ -633,12 +452,6 @@ export function useComposerAgentControls(config: ComposerAgentControlsConfig): {
 					capabilities={capabilities}
 					className="composer-capability-badges"
 				/>
-			)}
-			{/* Only the FULL trigger shows usage as a standalone chip: both compact
-			    modes already fold the same meters into the trigger's `trailing`, so
-			    rendering the chip too would show every meter twice. */}
-			{compact || compactTrigger ? null : (
-				<UsageBar adaptive agentId={agentId} />
 			)}
 		</div>
 	);

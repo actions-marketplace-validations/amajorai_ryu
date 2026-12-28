@@ -1,18 +1,76 @@
 "use client";
 
-import { SPRING_MORPH } from "@ryu/ui/lib/ease";
+import {
+	Drawer,
+	DrawerContent,
+	DrawerTitle,
+} from "@ryu/ui/components/drawer.tsx";
+import { useIsMobile } from "@ryu/ui/hooks/use-mobile.ts";
 import { cn } from "@ryu/ui/lib/utils";
 import { motion, type Transition, useReducedMotion } from "motion/react";
 import type { CSSProperties, ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import { cssDimension } from "./css-dimension.ts";
+import styles from "./morph.module.css";
 
-const MORPH_SPRING: Transition = SPRING_MORPH;
-const CONTENT_FADE = 0.14;
-const OPEN_CONTENT_DELAY = 0.06;
-const REDUCED_TRANSITION: Transition = { duration: 0.15, ease: "easeOut" };
+interface MorphGeometryStyle extends CSSProperties {
+	"--assistant-morph-max-height": string | undefined;
+	"--assistant-morph-max-width": string | undefined;
+}
+interface MorphTriggerStyle extends CSSProperties {
+	"--assistant-morph-trigger-size": string | undefined;
+}
+
+/** Enter: `--duration-slow` on `--ease-enter`. Exit: 150ms on `--ease-exit`. */
+const ENTER_TRANSITION: Transition = {
+	duration: 0.28,
+	ease: [0.19, 1, 0.22, 1],
+};
+const EXIT_TRANSITION: Transition = { duration: 0.15, ease: [0.4, 0, 1, 1] };
+const REDUCED_TRANSITION: Transition = { duration: 0.09, ease: "linear" };
 const DEFAULT_TRIGGER_SIZE = 40;
 const DEFAULT_CONTENT_WIDTH = 400;
-const PANEL_BORDER_RADIUS = 22;
+/** `rounded-2xl`: the one radius for the open widget and the Island panel. */
+const PANEL_BORDER_RADIUS = 16;
+const OPEN_SCALE = 0.97;
+const FOCUSABLE =
+	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** The clip that shows only the launcher's circle in the panel's corner. */
+function collapsedClip(width: number, height: number, trigger: number) {
+	const radius = trigger / 2;
+	return `inset(${Math.max(0, height - trigger)}px 0px 0px ${Math.max(0, width - trigger)}px round ${radius}px)`;
+}
+const OPEN_CLIP = `inset(0px 0px 0px 0px round ${PANEL_BORDER_RADIUS}px)`;
+
+/** Keep Tab inside the open panel, cycling at both ends. */
+function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
+	if (event.key !== "Tab" || !root) {
+		return;
+	}
+	const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)];
+	const first = focusable[0];
+	const last = focusable.at(-1);
+	if (!(first && last)) {
+		event.preventDefault();
+		root.focus();
+		return;
+	}
+	const active = document.activeElement;
+	if (event.shiftKey && (active === first || active === root)) {
+		event.preventDefault();
+		last.focus();
+	} else if (!event.shiftKey && active === last) {
+		event.preventDefault();
+		first.focus();
+	}
+}
 
 export interface RyuAssistantMorphProps {
 	/** Glass fill and text colour for the morphing surface. */
@@ -26,20 +84,44 @@ export interface RyuAssistantMorphProps {
 	contentMaxHeight?: number | string;
 	contentMaxWidth?: number | string;
 	contentWidth?: number;
+	dialogLabel?: string;
 	dismissable?: boolean;
 	isOpen?: boolean;
+	/**
+	 * Keep the content mounted (hidden and inert) after its first open, so state
+	 * held inside it, such as a lazily loaded chat session, survives closing.
+	 */
+	keepContentMounted?: boolean;
 	onOpenChange?: (open: boolean) => void;
+	/** Called when the visitor shows intent to open (pointer enters or focus lands on the trigger), e.g. to warm a lazy panel. */
+	onTriggerIntent?: () => void;
 	style?: CSSProperties;
 	trigger?: ReactNode;
 	triggerClassName?: string;
 	triggerLabel?: string;
 	triggerSize?: number;
+	/**
+	 * Fill and chrome for the closed launcher only, replacing `bgClassName` and
+	 * `chromeClassName` on it, e.g. the Island-style launcher skin.
+	 */
+	triggerSkinClassName?: string;
 }
 
 /**
- * A reusable single-surface morph from a compact launcher into an assistant
- * panel. The content remains mounted through the closing animation and is then
- * removed, which makes it safe for chat hooks that must tear down on close.
+ * A compact launcher that opens an assistant panel. The panel renders at its
+ * final size and reveals itself from the launcher's corner with a clip-path,
+ * scale and opacity (280ms in, 150ms out; opacity only under reduced motion),
+ * so its layout never reflows mid-animation. Focus moves into the open panel,
+ * Tab stays inside it, and closing returns focus to the launcher, which is out
+ * of the tab order while the panel is open. The content remains mounted
+ * through the closing animation and is then removed, which makes it safe for
+ * chat hooks that must tear down on close. With `keepContentMounted` it is
+ * instead hidden once the close settles, so a session living inside it keeps
+ * its state. Closing content is always inert.
+ *
+ * On phones (below 768px) the same launcher opens the shared bottom drawer
+ * instead: half the screen, with a handle, a backdrop and swipe to close, like
+ * every other overlay in Ryu on a phone.
  */
 export function RyuAssistantMorph({
 	bgClassName = "bg-primary text-primary-foreground",
@@ -51,27 +133,55 @@ export function RyuAssistantMorph({
 	contentMaxWidth,
 	contentWidth = DEFAULT_CONTENT_WIDTH,
 	dismissable = true,
+	dialogLabel,
 	isOpen: controlledIsOpen,
+	keepContentMounted = false,
 	onOpenChange,
+	onTriggerIntent,
 	trigger,
 	triggerClassName,
 	triggerLabel,
 	triggerSize = DEFAULT_TRIGGER_SIZE,
+	triggerSkinClassName,
 	style,
 }: RyuAssistantMorphProps) {
 	const prefersReducedMotion = useReducedMotion();
-	const transition = prefersReducedMotion ? REDUCED_TRANSITION : MORPH_SPRING;
+	const isPhone = useIsMobile();
 	const isControlled = controlledIsOpen !== undefined;
 	const [internalIsOpen, setInternalIsOpen] = useState(false);
 	const isOpen = isControlled ? controlledIsOpen : internalIsOpen;
+	// `rendered`: showing or animating. `kept`: opened at least once.
 	const [rendered, setRendered] = useState(isOpen);
+	const [kept, setKept] = useState(isOpen);
+	const mountContent = rendered || (keepContentMounted && kept);
 	const containerRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const drawerRef = useRef<HTMLDivElement>(null);
+	const [panelSize, setPanelSize] = useState({
+		height: contentHeight,
+		width: contentWidth,
+	});
 
 	useEffect(() => {
 		if (isOpen) {
 			setRendered(true);
+			setKept(true);
 		}
 	}, [isOpen]);
+
+	// Measure the rendered panel (max-width/height may clamp it) so the closed
+	// clip lands exactly on the launcher's circle.
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (!(rendered && panel)) {
+			return;
+		}
+		const { height, width } = panel.getBoundingClientRect();
+		if (width > 0 && height > 0) {
+			setPanelSize({ height, width });
+		}
+	}, [rendered]);
 
 	const setIsOpen = useCallback(
 		(open: boolean) => {
@@ -83,18 +193,53 @@ export function RyuAssistantMorph({
 		[isControlled, onOpenChange]
 	);
 
+	// Focus moves into the panel when it opens (not when it mounts open), and
+	// back to the launcher when it closes while focus was inside it.
+	const wasOpen = useRef(isOpen);
+	const focusOnOpen = useRef(false);
 	useEffect(() => {
-		if (!(isOpen && dismissable)) {
+		if (isOpen && !wasOpen.current) {
+			focusOnOpen.current = true;
+		}
+		if (
+			!isOpen &&
+			wasOpen.current &&
+			panelRef.current?.contains(document.activeElement)
+		) {
+			triggerRef.current?.focus({ preventScroll: true });
+		}
+		wasOpen.current = isOpen;
+	}, [isOpen]);
+	useEffect(() => {
+		const panel = panelRef.current;
+		if (!(isOpen && rendered && panel && focusOnOpen.current)) {
 			return;
 		}
-		const onPointerDown = (event: MouseEvent) => {
-			const target = event.target as Node | null;
-			if (target && !containerRef.current?.contains(target)) {
-				setIsOpen(false);
-			}
-		};
+		focusOnOpen.current = false;
+		const target = panel.querySelector<HTMLElement>(FOCUSABLE) ?? panel;
+		target.focus({ preventScroll: true });
+	}, [isOpen, rendered]);
+
+	// The phone drawer handles Escape, outside taps and focus on its own, and it
+	// lives outside this container, so this outside-click close stands down.
+	useEffect(() => {
+		if (!isOpen || isPhone) {
+			return;
+		}
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
+			if (event.key === "Escape" && dismissable) {
+				setIsOpen(false);
+				return;
+			}
+			trapTab(event, panelRef.current);
+		};
+		const onPointerDown = (event: MouseEvent) => {
+			const target = event.target;
+			if (
+				dismissable &&
+				target instanceof window.Node &&
+				!containerRef.current?.contains(target)
+			) {
 				setIsOpen(false);
 			}
 		};
@@ -104,74 +249,126 @@ export function RyuAssistantMorph({
 			window.removeEventListener("mousedown", onPointerDown);
 			window.removeEventListener("keydown", onKeyDown);
 		};
-	}, [dismissable, isOpen, setIsOpen]);
+	}, [dismissable, isOpen, isPhone, setIsOpen]);
 
-	const triggerRadius = triggerSize / 2;
+	const geometry: MorphGeometryStyle = {
+		"--assistant-morph-max-height": cssDimension(contentMaxHeight),
+		"--assistant-morph-max-width": cssDimension(contentMaxWidth),
+		height: contentHeight,
+		width: contentWidth,
+	};
+	const triggerGeometry: MorphTriggerStyle = {
+		"--assistant-morph-trigger-size": cssDimension(triggerSize),
+	};
+	const closedClip = collapsedClip(
+		panelSize.width,
+		panelSize.height,
+		triggerSize
+	);
+	const panelTransition = prefersReducedMotion
+		? REDUCED_TRANSITION
+		: isOpen
+			? ENTER_TRANSITION
+			: EXIT_TRANSITION;
+	const closedState = prefersReducedMotion
+		? { clipPath: OPEN_CLIP, opacity: 0, scale: 1 }
+		: { clipPath: closedClip, opacity: 0, scale: OPEN_SCALE };
+	const label = dialogLabel ?? triggerLabel ?? "Assistant";
+	const launcher = (
+		<motion.button
+			animate={{ opacity: isOpen ? 0 : 1 }}
+			aria-expanded={isOpen}
+			aria-haspopup="dialog"
+			aria-label={triggerLabel}
+			className={cn(
+				"absolute right-0 bottom-0 flex items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
+				styles.trigger,
+				triggerSkinClassName ?? cn(bgClassName, chromeClassName),
+				triggerClassName
+			)}
+			initial={false}
+			onClick={() => setIsOpen(!isOpen)}
+			onFocus={onTriggerIntent}
+			onPointerEnter={onTriggerIntent}
+			ref={triggerRef}
+			style={triggerGeometry}
+			tabIndex={isOpen ? -1 : 0}
+			title={triggerLabel}
+			transition={panelTransition}
+			type="button"
+		>
+			{trigger}
+		</motion.button>
+	);
+
+	if (isPhone) {
+		return (
+			<div className={className} ref={containerRef} style={style}>
+				{launcher}
+				<Drawer
+					disablePointerDismissal={!dismissable}
+					onOpenChange={(open) => {
+						if (open || dismissable) {
+							setIsOpen(open);
+						}
+					}}
+					open={isOpen}
+				>
+					<DrawerContent
+						bodyClassName="overflow-hidden"
+						className="h-[50dvh]"
+						// Focus the card, not the composer, so the phone keyboard
+						// does not jump up over half the drawer on open.
+						initialFocus={drawerRef}
+						keepMounted={keepContentMounted && kept}
+						overlayClassName="z-[1000000002]"
+						ref={drawerRef}
+						viewportClassName="z-[1000000002]"
+					>
+						<DrawerTitle className="sr-only">{label}</DrawerTitle>
+						{isOpen || (keepContentMounted && kept) ? children : null}
+					</DrawerContent>
+				</Drawer>
+			</div>
+		);
+	}
+
 	return (
 		<div className={className} ref={containerRef} style={style}>
-			<motion.div
-				animate={{
-					borderRadius: isOpen ? PANEL_BORDER_RADIUS : triggerRadius,
-					height: isOpen ? contentHeight : triggerSize,
-					width: isOpen ? contentWidth : triggerSize,
-				}}
-				className={cn(
-					"absolute right-0 bottom-0 overflow-hidden",
-					bgClassName,
-					chromeClassName
-				)}
-				initial={false}
-				onAnimationComplete={() => {
-					if (!isOpen) {
-						setRendered(false);
-					}
-				}}
-				style={{ maxHeight: contentMaxHeight, maxWidth: contentMaxWidth }}
-				transition={transition}
-			>
-				<motion.button
-					animate={{ opacity: isOpen ? 0 : 1 }}
-					aria-expanded={isOpen}
-					aria-haspopup="dialog"
-					aria-label={triggerLabel}
-					className={cn(
-						"absolute right-0 bottom-0 flex items-center justify-center rounded-full outline-none",
-						triggerClassName
-					)}
-					onClick={() => setIsOpen(!isOpen)}
-					style={{
-						height: triggerSize,
-						pointerEvents: isOpen ? "none" : "auto",
-						width: triggerSize,
-					}}
-					title={triggerLabel}
-					transition={{ duration: CONTENT_FADE }}
-					type="button"
-				>
-					{trigger}
-				</motion.button>
+			{launcher}
 
-				{rendered ? (
-					<motion.div
-						animate={{ opacity: isOpen ? 1 : 0 }}
-						aria-hidden={!isOpen}
-						className="absolute right-0 bottom-0"
-						initial={{ opacity: 0 }}
-						role="dialog"
-						style={{
-							height: "100%",
-							pointerEvents: isOpen ? "auto" : "none",
-							width: "100%",
-						}}
-						transition={{
-							delay: isOpen ? OPEN_CONTENT_DELAY : 0,
-							duration: CONTENT_FADE,
-						}}
-					>
-						{children}
-					</motion.div>
-				) : null}
-			</motion.div>
+			{mountContent ? (
+				<motion.div
+					animate={
+						isOpen ? { clipPath: OPEN_CLIP, opacity: 1, scale: 1 } : closedState
+					}
+					aria-hidden={!isOpen}
+					aria-label={label}
+					aria-modal="false"
+					className={cn(
+						"absolute right-0 bottom-0 origin-bottom-right overflow-hidden rounded-2xl outline-none",
+						styles.panel,
+						styles.content,
+						bgClassName,
+						chromeClassName
+					)}
+					hidden={!(isOpen || rendered)}
+					inert={!isOpen}
+					initial={closedState}
+					onAnimationComplete={() => {
+						if (!isOpen) {
+							setRendered(false);
+						}
+					}}
+					ref={panelRef}
+					role="dialog"
+					style={geometry}
+					tabIndex={-1}
+					transition={panelTransition}
+				>
+					{children}
+				</motion.div>
+			) : null}
 		</div>
 	);
 }

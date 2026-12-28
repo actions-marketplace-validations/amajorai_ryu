@@ -1,38 +1,35 @@
-import { toast } from "@ryu/ui/components/sileo";
-import { useEffect } from "react";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { useEffect, useMemo, useRef } from "react";
+import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
 	type DesktopNotification,
 	streamDesktopNotifications,
 } from "@/src/lib/api/events.ts";
+import {
+	openNotificationLink,
+	parseNotificationLink,
+} from "@/src/lib/notifications/notification-link.ts";
+import { showOsNotification } from "@/src/lib/notifications/os-notify.ts";
+import { playSound } from "@/src/lib/sounds/play-sound.ts";
 import { useActiveNode } from "./useActiveNode.ts";
 
-/** Raise a native OS notification (best-effort; requests permission once). */
-function osNotify(n: DesktopNotification): void {
-	if (typeof Notification === "undefined") {
+/** Raise an OS notification (no-op when the user turned them off). Tapping it
+ *  opens the notification's `link` when that is an allowlisted route. */
+function osNotify(
+	n: DesktopNotification,
+	isCurrent: () => boolean,
+	onOpen: () => void
+): void {
+	if (!isCurrent()) {
 		return;
 	}
-	const show = () => {
-		try {
-			const notification = new Notification(n.title, {
-				body: n.body ?? undefined,
-			});
-			notification.onclick = () => window.focus();
-		} catch {
-			// Notification construction can throw on some platforms; ignore.
-		}
-	};
-	if (Notification.permission === "granted") {
-		show();
-	} else if (Notification.permission === "default") {
-		Notification.requestPermission()
-			.then((perm) => {
-				if (perm === "granted") {
-					show();
-				}
-			})
-			.catch(() => undefined);
-	}
+	showOsNotification({
+		title: n.title,
+		body: n.body,
+		onClick: parseNotificationLink(n.link) ? onOpen : undefined,
+		// The in-app toast already showed this notification; the OS banner is extra.
+	}).catch(() => undefined);
 }
 
 /**
@@ -46,21 +43,39 @@ export function useDesktopNotificationsStream(): void {
 	const url = node.url;
 	const token = node.token ?? null;
 	const userJwt = node.userJwt ?? null;
+	const authority = useMemo(() => ({}), [url, token, userJwt]);
+	const { openTab } = useTabsContext();
+	const currentAuthority = useRef(authority);
+	currentAuthority.current = authority;
 
 	useEffect(() => {
 		const controller = new AbortController();
 		const target: ApiTarget = { url, token, userJwt };
 
 		const onNotification = (n: DesktopNotification) => {
-			const notify =
-				n.level === "error" || n.level === "warning"
-					? toast.error
-					: toast.success;
-			notify({ title: n.title, description: n.body ?? undefined });
-			osNotify(n);
+			const isAlert = n.level === "error" || n.level === "warning";
+			const notify = isAlert ? toast.error : toast.success;
+			const open = () => {
+				openNotificationLink(n.link, openTab);
+			};
+			notify({
+				title: n.title,
+				description: n.body ?? undefined,
+				...(parseNotificationLink(n.link)
+					? { button: { title: "Open", onClick: open } }
+					: {}),
+			});
+			playSound(isAlert ? "alert" : "message", { source: "stream" });
+			osNotify(
+				n,
+				() =>
+					currentAuthority.current === authority && !controller.signal.aborted,
+				open
+			);
 		};
 
-		// The shared event multiplexer owns reconnect/backoff for this channel.
+		// The shared event multiplexer owns reconnect/backoff for this channel, so
+		// a rejection here has nothing left to retry or show.
 		streamDesktopNotifications(target, onNotification, controller.signal).catch(
 			() => undefined
 		);
@@ -68,5 +83,5 @@ export function useDesktopNotificationsStream(): void {
 		return () => {
 			controller.abort();
 		};
-	}, [url, token, userJwt]);
+	}, [url, token, userJwt, authority, openTab]);
 }

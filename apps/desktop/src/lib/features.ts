@@ -3,7 +3,7 @@
 // Fine-tune). "Disabling a feature" hides that section or button from the sidebar,
 // so this module is a thin, friendly layer over the sidebar's hidden-sections
 // (`ryu:sidebar-hidden-sections`) and hidden-chrome (`ryu:sidebar-hidden-chrome`)
-// stores. Those keys are the single source of truth — the Onboarding "features"
+// stores. Those keys are the single source of truth, the Onboarding "features"
 // step, the Settings → Features tab, and the sidebar's own Customize dialog all
 // read and write the same sets.
 //
@@ -13,6 +13,7 @@
 // `SectionKey` type, so there is no import cycle.
 
 import { useEffect, useState } from "react";
+import { z } from "zod";
 import { track } from "@/src/lib/analytics.ts";
 
 /** localStorage key holding the JSON array of hidden sidebar section keys. */
@@ -46,12 +47,12 @@ export const DEFAULT_HIDDEN_SECTIONS = [
 	// a shortcut, not the capability. Hiding it by default keeps the sidebar about
 	// the user's own work; it stays discoverable as a line-through row in the
 	// Customize sidebar dialog (and the onboarding features step), and un-hiding
-	// it sticks — the seeded ledger below never re-hides a section twice.
+	// it sticks, the seeded ledger below never re-hides a section twice.
 	"plugins",
 ] as const;
 
 // Header chrome buttons that start hidden until the user opts in. (Empty: Memory is
-// no longer a hardcoded chrome button — it's app-registered by @ryu/memory via a
+// no longer a hardcoded chrome button, it's app-registered by @ryu/memory via a
 // `sidebar_buttons` contribution, so its visibility follows that app's enabled state.)
 export const DEFAULT_HIDDEN_CHROME = [] as const;
 
@@ -64,7 +65,7 @@ export type FeatureSurface = "section" | "chrome";
 
 /** A toggleable feature, shown as one row in onboarding and Settings → Features. */
 export interface FeatureDef {
-	/** One line on what the feature is for — shown beside the toggle. */
+	/** One line on what the feature is for, shown beside the toggle. */
 	description: string;
 	/** Sidebar section or header chrome key; disabling adds it to the hidden set. */
 	key: string;
@@ -73,8 +74,8 @@ export interface FeatureDef {
 	surface?: FeatureSurface;
 }
 
-// The clearly-optional features. Agents/Chats/Tabs stay out of this list — they're
-// core to an agent app — and remain reachable via the full Customize dialog.
+// The clearly-optional features. Agents/Chats/Tabs stay out of this list, they're
+// core to an agent app, and remain reachable via the full Customize dialog.
 export const TOGGLEABLE_FEATURES: FeatureDef[] = [
 	{
 		key: "meetings",
@@ -150,6 +151,9 @@ export const TOGGLEABLE_FEATURES: FeatureDef[] = [
 	},
 ];
 
+// Local writers serialize string sets; synced storage still needs admission.
+const hiddenKeysSchema = z.array(z.string());
+
 function featureSurface(key: string): FeatureSurface {
 	return (
 		TOGGLEABLE_FEATURES.find((feature) => feature.key === key)?.surface ??
@@ -161,8 +165,11 @@ function featureSurface(key: string): FeatureSurface {
 export function loadHiddenSections(): Set<string> {
 	try {
 		const stored = localStorage.getItem(SECTION_HIDDEN_KEY);
-		return stored ? new Set(JSON.parse(stored) as string[]) : new Set();
+		return stored
+			? new Set(hiddenKeysSchema.parse(JSON.parse(stored)))
+			: new Set();
 	} catch {
+		// Unreadable or corrupt local layout prefs: show every section.
 		return new Set();
 	}
 }
@@ -182,7 +189,7 @@ export function persistHiddenSections(hidden: Set<string>) {
  * section is added only the first time it's ever seen (recorded in
  * `HIDDEN_SEEDED_KEY`), so both new and existing installs get it hidden once
  * while a user's later un-hide is never re-applied. Idempotent and best-effort;
- * writes storage directly (no change event — callers read the fresh set on
+ * writes storage directly (no change event, callers read the fresh set on
  * mount). Run at module load so every surface (sidebar, onboarding, Settings →
  * Features) observes the seeded set before it first reads the hidden sections.
  */
@@ -190,7 +197,7 @@ export function seedDefaultHiddenSections(): void {
 	try {
 		const seededRaw = localStorage.getItem(HIDDEN_SEEDED_KEY);
 		const seeded = new Set<string>(
-			seededRaw ? (JSON.parse(seededRaw) as string[]) : []
+			seededRaw ? hiddenKeysSchema.parse(JSON.parse(seededRaw)) : []
 		);
 		const toSeed = DEFAULT_HIDDEN_SECTIONS.filter((k) => !seeded.has(k));
 		if (toSeed.length === 0) {
@@ -214,8 +221,11 @@ seedDefaultHiddenSections();
 export function loadHiddenChrome(): Set<string> {
 	try {
 		const stored = localStorage.getItem(CHROME_HIDDEN_KEY);
-		return stored ? new Set(JSON.parse(stored) as string[]) : new Set();
+		return stored
+			? new Set(hiddenKeysSchema.parse(JSON.parse(stored)))
+			: new Set();
 	} catch {
+		// Unreadable or corrupt local layout prefs: show all chrome.
 		return new Set();
 	}
 }
@@ -238,7 +248,7 @@ export function seedDefaultHiddenChrome(): void {
 	try {
 		const seededRaw = localStorage.getItem(CHROME_HIDDEN_SEEDED_KEY);
 		const seeded = new Set<string>(
-			seededRaw ? (JSON.parse(seededRaw) as string[]) : []
+			seededRaw ? hiddenKeysSchema.parse(JSON.parse(seededRaw)) : []
 		);
 		const toSeed = DEFAULT_HIDDEN_CHROME.filter((k) => !seeded.has(k));
 		if (toSeed.length === 0) {
@@ -252,7 +262,7 @@ export function seedDefaultHiddenChrome(): void {
 		localStorage.setItem(CHROME_HIDDEN_KEY, JSON.stringify([...hidden]));
 		localStorage.setItem(CHROME_HIDDEN_SEEDED_KEY, JSON.stringify([...seeded]));
 	} catch {
-		// best-effort
+		// Storage blocked: the chrome simply shows until the next run seeds it.
 	}
 }
 
@@ -300,10 +310,7 @@ export function setFeatureEnabled(key: string, enabled: boolean) {
  * Subscribe to feature visibility. Stays in sync across surfaces via the change
  * event (same tab) and the `storage` event (other windows).
  */
-export function useFeatureToggles(): {
-	isEnabled: (key: string) => boolean;
-	setEnabled: (key: string, enabled: boolean) => void;
-} {
+export function useFeatureToggles() {
 	const [revision, setRevision] = useState(0);
 
 	useEffect(() => {
@@ -325,5 +332,8 @@ export function useFeatureToggles(): {
 			setFeatureEnabled(key, enabled);
 			setRevision((value) => value + 1);
 		},
+	} satisfies {
+		isEnabled: typeof isFeatureEnabled;
+		setEnabled: typeof setFeatureEnabled;
 	};
 }

@@ -1,9 +1,11 @@
+import proofStyles from "./overflow-story.module.css";
 // Standalone browser story for the REAL SectionOverflowPopover (the "search
 // overflow in a popover" sidebar mode). Mounts the actual exported component
 // with mock items so its search + infinite-scroll windowing can be driven in a
 // real browser without Core, Tauri, or seed data. Not part of the plugin-runtime
 // cert; served by the same harness Vite config via its own html entry.
 
+import { I18nProvider } from "@ryu/i18n/react";
 import { createRoot } from "react-dom/client";
 import { SectionOverflowPopover } from "../../src/components/layout/AppSidebar.tsx";
 import "../../src/index.css";
@@ -23,8 +25,8 @@ const items: MockItem[] = Array.from({ length: TOTAL }, (_, i) => ({
 
 function Story() {
 	return (
-		<div style={{ padding: 40 }}>
-			<div style={{ width: 240 }}>
+		<div className={proofStyles.fixture1}>
+			<div className={proofStyles.fixture2}>
 				<SectionOverflowPopover<MockItem>
 					overflow={{
 						getSearchText: (it) => it.name,
@@ -50,5 +52,10 @@ function Story() {
 
 const root = document.getElementById("root");
 if (root) {
-	createRoot(root).render(<Story />);
+	// The popover reads `useI18n`, which throws outside an I18nProvider.
+	createRoot(root).render(
+		<I18nProvider>
+			<Story />
+		</I18nProvider>
+	);
 }

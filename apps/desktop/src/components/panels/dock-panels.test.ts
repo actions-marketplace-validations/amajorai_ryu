@@ -9,7 +9,7 @@
 //     saved workspace full of terminal/files/codereview tabs is untouched by the
 //     contributions feed, empty or not);
 //   - a tab whose panel left the feed (app disabled, node briefly unreachable)
-//     resolves to "no panel" so the renderer shows a placeholder — it must never
+//     resolves to "no panel" so the renderer shows a placeholder, it must never
 //     throw, and it must never be mistaken for a built-in;
 //   - an unknown `panel` discriminant is reported as unknown rather than assumed
 //     renderable, which is what keeps a newer manifest from breaking an older shell.
@@ -30,9 +30,11 @@ import {
 	isPluginTabKind,
 	isRouteTabKind,
 	nativeDockPanelKey,
-	panelDocksIn,
+	panelPreferredRegion,
+	restoreDockTabKind,
 	routeTabKind,
 	routeTabPath,
+	serializeRestoredDockTab,
 } from "./dock-panels.ts";
 
 function panel(over: Partial<PluginDockPanel> = {}): PluginDockPanel {
@@ -46,7 +48,7 @@ function panel(over: Partial<PluginDockPanel> = {}): PluginDockPanel {
 	};
 }
 
-/** The shell's own tab kinds — these must survive any contributions state. */
+/** The shell's own tab kinds, these must survive any contributions state. */
 const BUILTIN_KINDS: BuiltinTabKind[] = [
 	"terminal",
 	"codereview",
@@ -83,27 +85,52 @@ describe("tab kinds", () => {
 });
 
 describe("placement", () => {
+	test("maps every known placement to its preferred workbench region", () => {
+		expect(panelPreferredRegion(panel({ placement: "bottom" }))).toBe("bottom");
+		expect(panelPreferredRegion(panel({ placement: "right" }))).toBe("right");
+		expect(panelPreferredRegion(panel({ placement: "left" }))).toBe("left");
+		expect(panelPreferredRegion(panel({ placement: "center" }))).toBe("center");
+		expect(panelPreferredRegion(panel({ placement: "both" }))).toBe("bottom");
+	});
+
+	test("an unknown placement prefers the bottom region", () => {
+		// SAFETY: Deliberately emulate an unknown future wire placement to verify compatibility fallback.
+		const rogue = panel({
+			placement: "top" as PluginDockPanel["placement"],
+		});
+		expect(panelPreferredRegion(rogue)).toBe("bottom");
+	});
+
 	test('"both" offers the panel in each dock', () => {
 		const p = panel({ placement: "both" });
-		expect(panelDocksIn(p, "bottom")).toBe(true);
-		expect(panelDocksIn(p, "right")).toBe(true);
+		expect(dockPanelsFor([p], "bottom")).toContain(p);
+		expect(dockPanelsFor([p], "right")).toContain(p);
 	});
 
 	test("a single-dock placement is honoured", () => {
-		expect(panelDocksIn(panel({ placement: "right" }), "right")).toBe(true);
-		expect(panelDocksIn(panel({ placement: "right" }), "bottom")).toBe(false);
-		expect(panelDocksIn(panel({ placement: "bottom" }), "bottom")).toBe(true);
-		expect(panelDocksIn(panel({ placement: "bottom" }), "right")).toBe(false);
+		expect(
+			dockPanelsFor([panel({ placement: "right" })], "right")
+		).toHaveLength(1);
+		expect(
+			dockPanelsFor([panel({ placement: "right" })], "bottom")
+		).toHaveLength(0);
+		expect(
+			dockPanelsFor([panel({ placement: "bottom" })], "bottom")
+		).toHaveLength(1);
+		expect(
+			dockPanelsFor([panel({ placement: "bottom" })], "right")
+		).toHaveLength(0);
 	});
 
 	test("an unknown placement falls back to the bottom dock, never nowhere", () => {
 		// Mirrors the Rust lenient deserializer: a placement from a newer manifest
 		// must leave the panel reachable rather than silently unopenable.
+		// SAFETY: Deliberately emulate an unknown future wire placement to verify compatibility fallback.
 		const rogue = panel({
 			placement: "floating" as PluginDockPanel["placement"],
 		});
-		expect(panelDocksIn(rogue, "bottom")).toBe(true);
-		expect(panelDocksIn(rogue, "right")).toBe(false);
+		expect(dockPanelsFor([rogue], "bottom")).toContain(rogue);
+		expect(dockPanelsFor([rogue], "right")).toHaveLength(0);
 	});
 });
 
@@ -171,7 +198,7 @@ describe("findDockPanel", () => {
 	test("a disabled app's tab degrades to undefined instead of throwing", () => {
 		// The user's workspace still holds the tab; the feed no longer offers it
 		// (Core serves only ENABLED plugins' contributions). The renderer shows a
-		// placeholder — it does not crash, and the tab is not silently repurposed.
+		// placeholder, it does not crash, and the tab is not silently repurposed.
 		const kind: DockTabKind = "plugin:@ryu/browser:browser";
 		expect(findDockPanel([], kind)).toBeUndefined();
 		expect(() => findDockPanel([], kind)).not.toThrow();
@@ -213,7 +240,7 @@ describe("page tabs (route: kinds)", () => {
 	test("the path rides inside the kind and round-trips", () => {
 		expect(routeTabKind("/library/space")).toBe("route:/library/space");
 		expect(routeTabPath(routeTabKind("/library/space"))).toBe("/library/space");
-		// Paths with their own colons/segments survive — only the FIRST prefix is
+		// Paths with their own colons/segments survive, only the FIRST prefix is
 		// stripped, so a route is never truncated at an inner separator.
 		expect(routeTabPath(routeTabKind("/store/mcp/q/a:b"))).toBe(
 			"/store/mcp/q/a:b"
@@ -238,7 +265,7 @@ describe("page tabs (route: kinds)", () => {
 
 	test("only real tab routes are dockable", () => {
 		expect(isDockableRoutePath("/store")).toBe(true);
-		// `/chat` IS allowed — WorkspacePanels renders bare inside a dock-hosted
+		// `/chat` IS allowed: WorkspacePanels renders bare inside a dock-hosted
 		// page, so a chat in the panel cannot mount a dock inside the dock.
 		expect(isDockableRoutePath("/chat")).toBe(true);
 		// The empty-pane chooser exists to replace itself with a window tab.
@@ -252,7 +279,7 @@ describe("page tabs (route: kinds)", () => {
 
 	test("a prototype key is not a page", () => {
 		// `PAGE_ROUTES` is an object literal, so a bare index lookup resolves these
-		// up the prototype chain to a truthy FUNCTION — which TypeScript types as
+		// up the prototype chain to a truthy FUNCTION, which TypeScript types as
 		// `string`, so nothing catches it at build time. This is the allowlist an
 		// agent-chosen key is checked against, so the own-property check is the job.
 		expect(pageRoute("toString")).toBeUndefined();
@@ -268,5 +295,62 @@ describe("page tabs (route: kinds)", () => {
 		for (const path of Object.values(PAGE_ROUTES)) {
 			expect(isDockableRoutePath(path)).toBe(true);
 		}
+	});
+});
+
+describe("restoring persisted dock tab kinds", () => {
+	test("keeps every current renderer kind", () => {
+		for (const kind of [
+			"terminal",
+			"files",
+			"plugin:@ryu/browser:browser",
+			"route:/library/space",
+		] as const) {
+			expect(restoreDockTabKind(kind)).toEqual({ kind });
+		}
+	});
+	test("preserves distinct historical and future identifiers on unavailable tabs", () => {
+		expect(restoreDockTabKind("browser")).toEqual({
+			kind: "unavailable",
+			persistedKind: "browser",
+		});
+		expect(restoreDockTabKind("future-panel")).toEqual({
+			kind: "unavailable",
+			persistedKind: "future-panel",
+		});
+	});
+});
+
+test("unavailable project tabs retain their kind, identity and pinned metadata on save", () => {
+	const original = {
+		kind: "future-panel",
+		label: "Future",
+		uid: "tab-19",
+		project: true,
+		pinned: true,
+	};
+	const restored = {
+		...restoreDockTabKind(original.kind),
+		label: original.label,
+		uid: original.uid,
+		persistedTab: original,
+	};
+	expect(serializeRestoredDockTab(restored)).toEqual(original);
+});
+test("known project tabs keep the existing persistence contract", () => {
+	expect(
+		serializeRestoredDockTab({
+			kind: "terminal",
+			label: "Terminal",
+			uid: "tab-7",
+			projectHosted: true,
+			pinned: true,
+		})
+	).toEqual({
+		kind: "terminal",
+		label: "Terminal",
+		uid: "tab-7",
+		project: true,
+		pinned: true,
 	});
 });

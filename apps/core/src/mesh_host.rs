@@ -1,9 +1,9 @@
 //! Core's implementation of the extracted [`ryu_mesh::MeshHost`] seam.
 //!
-//! The `ryu-mesh` crate owns the network read/shape side — the
+//! The `ryu-mesh` crate owns the network read/shape side, the
 //! `RYU_MESH_ENABLED` gate, the `GET /api/mesh/status` (Contract 6) shaping, the
 //! fail-closed shared-mesh-token bearer resolution, and the Funnel helpers. What
-//! it cannot own — because it is process machinery, the "what runs" half — are
+//! it cannot own (because it is process machinery, the "what runs" half) are
 //! the `tailscale`/`tailscaled` and Tailcat process adapters (the `Sidecar`s
 //! managed by `SidecarManager`). This shim implements the provider dispatch, and
 //! Core installs it once at boot via [`install`], mirroring the
@@ -21,13 +21,14 @@ use ryu_mesh::MeshHost;
 
 /// The Core preference holding the desktop-driven mesh enable (written by
 /// `POST /api/mesh/config`, seeded into [`ryu_mesh::set_pref_enabled`] at boot).
-/// The `RYU_MESH_ENABLED` env var still wins when set — see
+/// The `RYU_MESH_ENABLED` env var still wins when set, see
 /// [`ryu_mesh::is_enabled`].
 pub const MESH_ENABLED_PREF_KEY: &str = "mesh-enabled";
 
-/// The Core preference holding which network backend the tunnel uses —
-/// `"headscale"` (self-hosted), `"tailscale"` (SaaS), or `"tailcat"` (the
-/// short-lived no-setup default). Written by the node selector's **Tunnel** layer;
+/// The Core preference holding which network backend the tunnel uses,
+/// `"headscale"` (self-hosted), `"tailscale"` (SaaS), `"tailcat"` (the
+/// short-lived no-setup default), `"cloudflared"`, `"opentunnel"`, or `"plugin"`
+/// (the bound `network.tunnel` adapter). Written by the node selector's **Tunnel** layer;
 /// read by
 /// [`crate::sidecar::tailscale::mesh_backend`].
 ///
@@ -51,7 +52,7 @@ pub const MESH_BACKEND_PREF_KEY: &str = "mesh-backend";
 /// official Tailscale client pair, while Tailcat uses its own managed CLI.
 pub const MESH_PREINSTALL_PREF_KEY: &str = "mesh-preinstall-client";
 
-/// Default for [`MESH_PREINSTALL_PREF_KEY`] when the pref was never written —
+/// Default for [`MESH_PREINSTALL_PREF_KEY`] when the pref was never written,
 /// i.e. on the fresh install this exists to serve. ON, matching how llama.cpp and
 /// the default Gemma GGUF are fetched unconditionally on first run: a user who
 /// later flips the Tunnel toggle then connects immediately instead of waiting out
@@ -94,9 +95,8 @@ pub fn install() {
     ryu_mesh::set_global_host(std::sync::Arc::new(CoreMeshHost));
 }
 
-/// Core's `MeshHost` — the process side of the network seam. Status dispatches to
-/// the selected Tailscale/Headscale or Tailcat adapter; Funnel remains a
-/// Tailscale-only capability.
+/// Core's mesh and tunnel host. Status dispatches to the selected network
+/// adapter; Funnel remains a Tailscale-only capability.
 pub struct CoreMeshHost;
 
 #[async_trait]
@@ -105,6 +105,22 @@ impl MeshHost for CoreMeshHost {
         match crate::sidecar::tailscale::mesh_backend().await.0 {
             crate::sidecar::tailscale::MeshBackend::Tailcat => {
                 crate::sidecar::tailcat::status_json()
+            }
+            crate::sidecar::tailscale::MeshBackend::Cloudflared => {
+                let url = ryu_webhook_ingress::CloudflaredSource::owned_base_url(
+                    ryu_webhook_ingress::CloudflaredOwner::TunnelToolkit,
+                );
+                Ok(serde_json::json!({
+                    "Backend": "cloudflared",
+                    "BackendState": if url.is_some() { "Running" } else { "Stopped" },
+                    "Self": { "CloudflaredUrl": url },
+                }))
+            }
+            crate::sidecar::tailscale::MeshBackend::OpenTunnel => {
+                Ok(crate::sidecar::opentunnel::status_json())
+            }
+            crate::sidecar::tailscale::MeshBackend::Plugin => {
+                Ok(crate::sidecar::plugin_tunnel::status_json().await)
             }
             crate::sidecar::tailscale::MeshBackend::Headscale
             | crate::sidecar::tailscale::MeshBackend::Tailscale => {
@@ -120,6 +136,15 @@ impl MeshHost for CoreMeshHost {
                     "Tailcat does not provide Funnel ingress; select Tailscale for Funnel"
                 )
             }
+            crate::sidecar::tailscale::MeshBackend::Cloudflared => {
+                anyhow::bail!("Cloudflare Quick Tunnels do not provide Tailscale Funnel ingress")
+            }
+            crate::sidecar::tailscale::MeshBackend::OpenTunnel => {
+                anyhow::bail!("OpenTunnel does not provide Tailscale Funnel ingress")
+            }
+            crate::sidecar::tailscale::MeshBackend::Plugin => {
+                anyhow::bail!("plugin tunnels do not provide Tailscale Funnel ingress")
+            }
             crate::sidecar::tailscale::MeshBackend::Headscale
             | crate::sidecar::tailscale::MeshBackend::Tailscale => {
                 crate::sidecar::tailscale::ensure_funnel(port).await
@@ -130,6 +155,9 @@ impl MeshHost for CoreMeshHost {
     async fn funnel_url(&self, port: u16) -> Option<String> {
         match crate::sidecar::tailscale::mesh_backend().await.0 {
             crate::sidecar::tailscale::MeshBackend::Tailcat => None,
+            crate::sidecar::tailscale::MeshBackend::Cloudflared
+            | crate::sidecar::tailscale::MeshBackend::OpenTunnel
+            | crate::sidecar::tailscale::MeshBackend::Plugin => None,
             crate::sidecar::tailscale::MeshBackend::Headscale
             | crate::sidecar::tailscale::MeshBackend::Tailscale => {
                 crate::sidecar::tailscale::funnel_url(port).await
@@ -142,7 +170,7 @@ impl MeshHost for CoreMeshHost {
 mod tests {
     // Fail-closed integration tests: the mesh-enabled signal + the shared-mesh
     // bearer resolved by `ryu-mesh` against Core's `enforce_remote_auth` gate (the
-    // trust root, which stays in `server`). These assert the two halves agree —
+    // trust root, which stays in `server`). These assert the two halves agree,
     // they intentionally live Core-side because they cross the crate boundary.
 
     // Pre-install pref: the fresh-install default is the whole point of the key
@@ -198,7 +226,7 @@ mod tests {
         let r = crate::server::enforce_remote_auth(Some("   ".to_owned()), None, true, false);
         assert!(r.is_err());
         // A real token under mesh is accepted unchanged (provenance no longer
-        // gates startup — see `enforce_remote_auth`; the shared-fleet precondition
+        // gates startup, see `enforce_remote_auth`; the shared-fleet precondition
         // is surfaced honestly at peer-add instead).
         let strong_token = [
             "mesh",
@@ -254,7 +282,7 @@ mod tests {
     fn bind_flag_value_is_caught_by_gate() {
         // #478 V1 regression: a `--bind=0.0.0.0:7980` value (the chain `main()`
         // resolves and passes to `create_router`) must trip the fail-closed gate
-        // when tokenless, even with mesh off — the old gate only read RYU_BIND and
+        // when tokenless, even with mesh off, the old gate only read RYU_BIND and
         // missed the flag entirely.
         let exposed = crate::server::host_is_non_loopback("0.0.0.0:7980");
         assert!(exposed);

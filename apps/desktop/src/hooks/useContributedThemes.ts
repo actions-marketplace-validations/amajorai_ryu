@@ -1,7 +1,7 @@
 // Bridge between marketplace-installed themes (`contributes.themes`, served by
 // Core at `GET /api/plugins/contributions`) and the shell's theme picker.
 //
-// A theme is not its own catalog kind here — it is an ordinary plugin that
+// A theme is not its own catalog kind here: it is an ordinary plugin that
 // contributes one, the same shape VS Code and Zed use. That means a theme
 // inherits install / uninstall / enable, versioning, signing, the Store detail
 // page and the trust scorecard without any of it being rebuilt for themes.
@@ -14,7 +14,10 @@
 
 import { useEffect } from "react";
 import { reapplyActivePreset } from "@/src/hooks/useThemePreset.ts";
-import type { PluginTheme } from "@/src/lib/api/plugins.ts";
+import {
+	type PluginTheme,
+	pluginThemeResponseSchema,
+} from "@/src/lib/api/plugins.ts";
 import {
 	loadPluginThemes,
 	savePluginThemes,
@@ -41,15 +44,10 @@ function toVariant(theme: PluginTheme): ThemeVariant {
  * than at every consumer.
  */
 function isRenderable(theme: PluginTheme): boolean {
+	const parsed = pluginThemeResponseSchema.safeParse(theme);
 	return (
-		typeof theme?.id === "string" &&
-		theme.id.length > 0 &&
-		typeof theme.label === "string" &&
-		(theme.mode === "light" || theme.mode === "dark") &&
-		typeof theme.preview?.bg === "string" &&
-		typeof theme.preview?.primary === "string" &&
-		typeof theme.preview?.surface === "string" &&
-		!!theme.tokens &&
+		parsed.success &&
+		parsed.data.id.length > 0 &&
 		Object.keys(theme.tokens).length > 0
 	);
 }
@@ -74,8 +72,8 @@ function sameVariants(a: ThemeVariant[], b: ThemeVariant[]): boolean {
 export function usePluginThemeSync(): void {
 	// The RAW query, not `usePluginContributions()`: that helper collapses "not
 	// loaded yet" and "loaded, none" into the same EMPTY payload, and writing the
-	// in-flight one through would evict every installed theme — taking the user's
-	// selection with it — on each cold start and on every failed fetch. Only a
+	// in-flight one through would evict every installed theme (taking the user's
+	// selection with it) on each cold start and on every failed fetch. Only a
 	// SUCCESSFUL read is authoritative enough to clear the cache.
 	const { data, isSuccess } = usePluginContributionsQuery();
 	const themes = data?.themes;

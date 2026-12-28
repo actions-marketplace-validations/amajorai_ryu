@@ -1,10 +1,10 @@
-//! llmfit downloader — installs via `cargo install llmfit`.
+//! llmfit downloader: installs via `cargo install llmfit`.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use crate::sidecar::download_manager::{ryu_dir, ProgressCallback, ProgressEvent, VersionStore};
+use crate::sidecar::download_manager::{ProgressCallback, ProgressEvent, VersionStore};
 use crate::win_process::NoWindow;
 
 // ── Paths ──────────────────────────────────────────────────────────────────────
@@ -15,7 +15,7 @@ fn bin_path() -> PathBuf {
     } else {
         "llmfit"
     };
-    ryu_dir().join("bin").join(name)
+    crate::paths::bin_dir().join(name)
 }
 
 // ── LlmFitDownloader ──────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ impl LlmFitDownloader {
             );
         }
 
-        // cargo install puts binaries in ~/.cargo/bin/ — copy to ~/.ryu/bin/.
+        // cargo install puts binaries in ~/.cargo/bin/, copy to ~/.ryu/bin/.
         let cargo_bin = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".cargo")

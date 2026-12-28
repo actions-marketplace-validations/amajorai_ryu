@@ -7,6 +7,11 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ModelOption } from "@/components/agent-elements/types.ts";
+import {
+	getAcpConfig,
+	getAcpMode,
+	getAcpModel,
+} from "@/src/lib/acp-selections.ts";
 import type { AgentSummary } from "@/src/lib/api/agents.ts";
 import {
 	type ChatResponseMode,
@@ -24,7 +29,7 @@ import {
 import { useAgents } from "./useAgents.ts";
 import { useEngineModels } from "./useEngineModels.ts";
 
-/** The agent a builder pane defaults to — the flagship `ryu`, which reliably runs
+/** The agent a builder pane defaults to, the flagship `ryu`, which reliably runs
  *  the in-process tool loop the `*_builder.*` tools need. */
 export const DEFAULT_BUILDER_AGENT = "ryu";
 
@@ -40,7 +45,7 @@ function isAcpAgent(agentId: string, agents: AgentSummary[]): boolean {
 	}
 	const agent = agents.find((a) => a.id === agentId);
 	if (!agent) {
-		// Unknown id — default to ACP (no gateway required) to avoid false blocks.
+		// Unknown id: default to ACP (no gateway required) to avoid false blocks.
 		return true;
 	}
 	if (agent.transport) {
@@ -95,7 +100,7 @@ export function useBuilderRuntime(storageKey: string): BuilderRuntime {
 	);
 
 	// Prefer the in-session pick, then the persisted per-agent choice, then the
-	// engine's first option — so the picker shows what will actually be sent.
+	// engine's first option, so the picker shows what will actually be sent.
 	const effectiveModel =
 		[selectedModel, getAgentModel(agentId)].find(
 			(id) => id && modelOptions.some((m) => m.id === id)
@@ -141,7 +146,9 @@ export function useBuilderRuntime(storageKey: string): BuilderRuntime {
 		const interfaceLevel = readInterfaceLevel();
 		const routingFields = modelRoutingFieldsForInterface(interfaceLevel, {
 			model: isAcp ? null : override,
-			acpModel: isAcp ? override : null,
+			acpModel: isAcp ? (getAcpModel(id) ?? override) : null,
+			acpMode: isAcp ? getAcpMode(id) : null,
+			acpConfig: isAcp ? getAcpConfig(id) : undefined,
 			simpleApprovalDefaults: simpleApprovalDefaultsRef.current,
 		});
 		return {

@@ -2,7 +2,7 @@
 //!
 //! User-scoped notifications a workflow (or any Core subsystem) pushes to a
 //! specific member: list, mark read, acknowledge, and an SSE live stream. A
-//! notification carrying `ack_required` + a `workflow_run_id` is a HITL gate — its
+//! notification carrying `ack_required` + a `workflow_run_id` is a HITL gate, its
 //! acknowledgement resumes the suspended run via
 //! [`crate::workflow::notify_user::ack_gate`].
 //!
@@ -21,9 +21,51 @@ use serde_json::json;
 
 use super::ServerState;
 use crate::identity_verify::VerifiedCaller;
+use crate::notify::{NotificationRow, NotifyStore};
 
 const DEFAULT_LIMIT: i64 = 50;
 const MAX_LIMIT: i64 = 200;
+
+fn is_connect_suggestion(source_app_id: Option<&str>) -> bool {
+    source_app_id == Some(crate::notify::ISLAND_CONNECT_SUGGESTION_SOURCE)
+}
+
+/// Replace a connected-app suggestion's text with the Streaming placeholder in `locale`.
+fn redact_connect_suggestion_fields(title: &mut String, body: &mut Option<String>, locale: &str) {
+    let (placeholder_title, placeholder_body) = crate::notify::privacy_placeholder(locale);
+    *title = placeholder_title;
+    *body = Some(placeholder_body);
+}
+
+/// Mask connected-app suggestions while Streaming is on. Rows persisted with the
+/// English placeholder are shown in `locale` either way.
+fn project_streaming_private_notifications(
+    mut notifications: Vec<crate::notify::store::NotificationRow>,
+    streaming_active: bool,
+    locale: &str,
+) -> Vec<crate::notify::store::NotificationRow> {
+    for notification in &mut notifications {
+        if !is_connect_suggestion(notification.source_app_id.as_deref()) {
+            continue;
+        }
+        if streaming_active {
+            redact_connect_suggestion_fields(
+                &mut notification.title,
+                &mut notification.body,
+                locale,
+            );
+            notification.workflow_run_id = None;
+            notification.node_id = None;
+        } else {
+            crate::notify::localize_privacy_placeholder(
+                &mut notification.title,
+                &mut notification.body,
+                locale,
+            );
+        }
+    }
+    notifications
+}
 
 /// Project the node-scoped notification roster into the compact shape the chat
 /// composer needs. The user id is the only durable identity; the other fields
@@ -99,7 +141,44 @@ fn resolve_viewer(
     }
 }
 
-/// `GET /api/notifications?user_id=..&limit=..` — a member's inbox, newest first.
+type Reply = (StatusCode, Json<serde_json::Value>);
+
+fn error_reply(status: StatusCode, error: &str) -> Reply {
+    (status, Json(json!({ "error": error })))
+}
+
+fn store_not_ready() -> Reply {
+    error_reply(StatusCode::SERVICE_UNAVAILABLE, "notify store not ready")
+}
+
+/// Fetch notification `id` and authorize the caller against its recipient
+/// (`row.user_id`) BEFORE any mutation, so a cross-member id can never touch
+/// another recipient's inbox row. Yields the store, the row, and the
+/// authorized actor.
+async fn authorize_recipient(
+    caller: Option<VerifiedCaller>,
+    id: &str,
+) -> Result<(NotifyStore, NotificationRow, String), Reply> {
+    let Some(store) = crate::notify::global_store() else {
+        return Err(store_not_ready());
+    };
+    let Ok(Some(row)) = store.get_notification(id).await else {
+        return Err(error_reply(StatusCode::NOT_FOUND, "notification not found"));
+    };
+    let actor = resolve_viewer(caller, row.user_id.as_deref())
+        .map_err(|code| error_reply(code, "unauthorized"))?;
+    Ok((store, row, actor))
+}
+
+/// `{ ok: true }` once a recipient-gated mutation succeeds; a 500 otherwise.
+fn mutation_reply(result: anyhow::Result<bool>) -> Reply {
+    match result {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(e) => error_reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// `GET /api/notifications?user_id=..&limit=..`: a member's inbox, newest first.
 /// The feed served is always the verified caller's own (an org-bound node rejects
 /// an unauthenticated or mismatched request).
 #[utoipa::path(
@@ -110,35 +189,47 @@ fn resolve_viewer(
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn list_notifications(
-    State(state): State<ServerState>,
+    State(_state): State<ServerState>,
     Extension(caller): Extension<Option<VerifiedCaller>>,
     Query(q): Query<ListQuery>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let viewer = match resolve_viewer(caller, q.user_id.as_deref()) {
         Ok(v) => v,
-        Err(code) => return (code, Json(json!({ "error": "unauthorized" }))),
+        Err(code) => return error_reply(code, "unauthorized"),
     };
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
+        return store_not_ready();
     };
-    let _ = &state;
     match store
         .list_notifications_for_user(&viewer, limit, q.archived)
         .await
     {
-        Ok(items) => (StatusCode::OK, Json(json!({ "notifications": items }))),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
+        Ok(items) => {
+            // Reading the preference costs a store read; only connected-app rows need it.
+            let locale = if items
+                .iter()
+                .any(|item| is_connect_suggestion(item.source_app_id.as_deref()))
+            {
+                crate::i18n::locale::node_locale().await
+            } else {
+                "en"
+            };
+            let items = project_streaming_private_notifications(
+                items,
+                crate::presence::streaming_privacy_active(),
+                locale,
+            );
+            (StatusCode::OK, Json(json!({ "notifications": items })))
+        }
+        Err(e) => error_reply(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
-/// `GET /api/notifications/mention-targets` — the human rows the active Inbox
+#[cfg(test)]
+mod streaming_privacy_tests;
+
+/// `GET /api/notifications/mention-targets`: the human rows the active Inbox
 /// app may expose in the chat `@` picker. Core resolves the organization/team
 /// scope from the node's gateway credential; the verified caller requirement
 /// prevents an anonymous node-token holder from enumerating that roster.
@@ -154,27 +245,21 @@ pub async fn mention_targets(
     Extension(caller): Extension<Option<VerifiedCaller>>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(caller) = caller else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "verified caller required" })),
-        );
+        return error_reply(StatusCode::UNAUTHORIZED, "verified caller required");
     };
     if caller.org_id.is_none() || crate::sidecar::control_plane::registered_org().is_none() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "organization roster unavailable" })),
-        );
+        return error_reply(StatusCode::FORBIDDEN, "organization roster unavailable");
     }
     match crate::sidecar::control_plane::resolve_notify_targets(&state.client, None).await {
         Ok(users) => (StatusCode::OK, Json(mention_targets_payload(users))),
-        Err(_) => (
+        Err(_) => error_reply(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "organization roster unavailable" })),
+            "organization roster unavailable",
         ),
     }
 }
 
-/// `POST /api/notifications/:id/read` — mark a notification read.
+/// `POST /api/notifications/:id/read`: mark a notification read.
 ///
 /// Only the notification's own recipient may mark it read: the row is fetched and
 /// the verified caller is authorized against `row.user_id` BEFORE any mutation
@@ -190,39 +275,17 @@ pub async fn mention_targets(
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn read_notification(
-    State(state): State<ServerState>,
+    State(_state): State<ServerState>,
     Extension(caller): Extension<Option<VerifiedCaller>>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let _ = &state;
-    let Ok(Some(row)) = store.get_notification(&id).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "notification not found" })),
-        );
-    };
-
-    // Authorize the caller against the notification's recipient BEFORE mutating.
-    if let Err(code) = resolve_viewer(caller, row.user_id.as_deref()) {
-        return (code, Json(json!({ "error": "unauthorized" })));
-    }
-
-    match store.mark_notification_read(&id).await {
-        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
+    match authorize_recipient(caller, &id).await {
+        Ok((store, _, _)) => mutation_reply(store.mark_notification_read(&id).await),
+        Err(reply) => reply,
     }
 }
 
-/// `POST /api/notifications/:id/archive` — move a notification into the archive.
+/// `POST /api/notifications/:id/archive`: move a notification into the archive.
 ///
 /// Only the notification's own recipient may archive it (same recipient check as
 /// [`read_notification`]): the row is fetched and the verified caller is
@@ -238,38 +301,17 @@ pub async fn read_notification(
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn archive_notification(
-    State(state): State<ServerState>,
+    State(_state): State<ServerState>,
     Extension(caller): Extension<Option<VerifiedCaller>>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let _ = &state;
-    let Ok(Some(row)) = store.get_notification(&id).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "notification not found" })),
-        );
-    };
-
-    if let Err(code) = resolve_viewer(caller, row.user_id.as_deref()) {
-        return (code, Json(json!({ "error": "unauthorized" })));
-    }
-
-    match store.mark_notification_archived(&id).await {
-        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
+    match authorize_recipient(caller, &id).await {
+        Ok((store, _, _)) => mutation_reply(store.mark_notification_archived(&id).await),
+        Err(reply) => reply,
     }
 }
 
-/// `POST /api/notifications/:id/unarchive` — restore an archived notification to
+/// `POST /api/notifications/:id/unarchive`: restore an archived notification to
 /// the live inbox. Recipient-gated exactly like [`archive_notification`].
 #[utoipa::path(
     post,
@@ -281,45 +323,24 @@ pub async fn archive_notification(
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn unarchive_notification(
-    State(state): State<ServerState>,
+    State(_state): State<ServerState>,
     Extension(caller): Extension<Option<VerifiedCaller>>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let _ = &state;
-    let Ok(Some(row)) = store.get_notification(&id).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "notification not found" })),
-        );
-    };
-
-    if let Err(code) = resolve_viewer(caller, row.user_id.as_deref()) {
-        return (code, Json(json!({ "error": "unauthorized" })));
-    }
-
-    match store.mark_notification_unarchived(&id).await {
-        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
+    match authorize_recipient(caller, &id).await {
+        Ok((store, _, _)) => mutation_reply(store.mark_notification_unarchived(&id).await),
+        Err(reply) => reply,
     }
 }
 
-/// `POST /api/notifications/:id/ack` — acknowledge a notification. When it is a
+/// `POST /api/notifications/:id/ack`: acknowledge a notification. When it is a
 /// workflow HITL gate, this records the member's ack and resumes the run once the
 /// gate's policy (first / all / quorum / percentage) is met.
 ///
 /// Only the notification's own recipient may ack it: the actor is the verified
 /// caller and must equal `row.user_id` (an org-bound node rejects an
 /// unauthenticated or cross-member ack, so a gate cannot be resumed by a
-/// non-target). The verified actor — not the stored row id — is what
+/// non-target). The verified actor (not the stored row id) is what
 /// [`crate::workflow::notify_user::ack_gate`] records.
 #[utoipa::path(
     post,
@@ -331,53 +352,48 @@ pub async fn unarchive_notification(
     responses((status = 200, description = "OK", body = serde_json::Value))
 )]
 pub async fn ack_notification(
-    State(state): State<ServerState>,
+    State(_state): State<ServerState>,
     Extension(caller): Extension<Option<VerifiedCaller>>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let _ = &state;
-    let Ok(Some(row)) = store.get_notification(&id).await else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "notification not found" })),
-        );
+    let (store, row, actor) = match authorize_recipient(caller, &id).await {
+        Ok(authorized) => authorized,
+        Err(reply) => return reply,
     };
 
-    // Authorize the actor against the notification's recipient BEFORE any mutation.
-    let actor = match resolve_viewer(caller, row.user_id.as_deref()) {
-        Ok(a) => a,
-        Err(code) => return (code, Json(json!({ "error": "unauthorized" }))),
-    };
+    let gate = row.workflow_run_id.as_deref().filter(|_| row.ack_required);
+    // A run with concurrent gates routes one at a time. An ack for a gate that is
+    // not the routed one is refused before the row is marked acked, so the member
+    // can acknowledge it once its own gate is waiting.
+    if let Some(run_id) = gate {
+        if let Err(note) =
+            crate::workflow::notify_user::check_gate(run_id, row.node_id.as_deref()).await
+        {
+            return (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "resumed": false, "note": note })),
+            );
+        }
+    }
 
     // Mark the inbox row acked (best-effort) now that the actor is authorized.
     let _ = store.mark_notification_acked(&id).await;
 
-    // Not a workflow gate → a plain read-style ack is all there is to do.
-    let Some(run_id) = row.workflow_run_id.as_deref() else {
+    // Not an ack-required workflow gate → a plain read-style ack is all there is
+    // to do.
+    let Some(run_id) = gate else {
         return (
             StatusCode::OK,
             Json(json!({ "ok": true, "resumed": false })),
         );
     };
-    if !row.ack_required {
-        return (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "resumed": false })),
-        );
-    }
 
-    match crate::workflow::notify_user::ack_gate(run_id, &actor).await {
+    match crate::workflow::notify_user::ack_gate(run_id, &actor, row.node_id.as_deref()).await {
         Ok(outcome) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "resumed": outcome.satisfied })),
         ),
-        // The run may already have been resumed/failed by another member's ack —
+        // The run may already have been resumed/failed by another member's ack,
         // surface it without failing the inbox action.
         Err(e) => (
             StatusCode::OK,
@@ -386,7 +402,7 @@ pub async fn ack_notification(
     }
 }
 
-/// `GET /api/notifications/stream?user_id=..` — SSE feed of live notifications for
+/// `GET /api/notifications/stream?user_id=..`: SSE feed of live notifications for
 /// one member. The filter key is the verified caller (an org-bound node rejects an
 /// unauthenticated or mismatched subscribe); events addressed to a different
 /// member are dropped, broadcasts are forwarded.
@@ -414,11 +430,24 @@ pub async fn notifications_stream(
     let stream = futures_util::stream::unfold((rx, viewer), |(mut rx, user_id)| async move {
         loop {
             match rx.recv().await {
-                Ok(n) => {
+                Ok(mut n) => {
                     // Drop events addressed to a different member.
                     if let Some(target) = &n.target_user_id {
                         if target != &user_id {
                             continue;
+                        }
+                    }
+                    if is_connect_suggestion(n.source_app_id.as_deref()) {
+                        let locale = crate::i18n::locale::node_locale().await;
+                        if crate::presence::streaming_privacy_active() {
+                            redact_connect_suggestion_fields(&mut n.title, &mut n.body, locale);
+                        } else {
+                            // A row saved with the placeholder after Streaming ended.
+                            crate::notify::localize_privacy_placeholder(
+                                &mut n.title,
+                                &mut n.body,
+                                locale,
+                            );
                         }
                     }
                     let data = serde_json::to_string(&n).unwrap_or_default();
@@ -432,249 +461,11 @@ pub async fn notifications_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-// -- Mobile push-token registration ------------------------------------------
-//
-// Expo push tokens are kernel notification-delivery state (used by the app-inbox
-// deliver, monitor alerts, and approval pings), so registration is served here on
-// the notify surface — NOT on the monitors router (which is moving out-of-process).
-// Relocated from `/api/monitors/push-tokens`.
+mod push_tokens;
 
-/// Request body for `POST /api/notifications/push-tokens`.
-#[derive(Debug, Deserialize)]
-pub struct PushTokenBody {
-    pub token: String,
-    #[serde(default)]
-    pub platform: Option<String>,
-    /// The member registering this device, so notifications can be pushed to a
-    /// specific person's phones. Omitted by anonymous / single-user nodes.
-    #[serde(default)]
-    pub user_id: Option<String>,
-}
-
-/// `POST /api/notifications/push-tokens` — register a mobile Expo push token.
-#[utoipa::path(
-    post,
-    path = "/api/notifications/push-tokens",
-    tag = "Notifications",
-    summary = "register a mobile Expo push token.",
-    request_body = serde_json::Value,
-    responses((status = 200, description = "OK", body = serde_json::Value))
-)]
-pub async fn register_push_token(
-    State(_state): State<ServerState>,
-    Extension(caller): Extension<Option<VerifiedCaller>>,
-    Json(body): Json<PushTokenBody>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let user_id = match resolve_push_token_owner(caller, body.user_id.as_deref()) {
-        Ok(user_id) => user_id,
-        Err(code) => return (code, Json(json!({ "error": "unauthorized" }))),
-    };
-    match store
-        .register_push_token(&body.token, body.platform.as_deref(), user_id.as_deref())
-        .await
-    {
-        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Ok(false) => (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "push token belongs to another member" })),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
-    }
-}
-
-/// `DELETE /api/notifications/push-tokens/:token` — unregister a push token.
-#[utoipa::path(
-    delete,
-    path = "/api/notifications/push-tokens/{token}",
-    tag = "Notifications",
-    summary = "unregister a push token.",
-    params(("token" = String, Path)),
-    responses((status = 200, description = "OK", body = serde_json::Value))
-)]
-pub async fn remove_push_token(
-    State(_state): State<ServerState>,
-    Extension(caller): Extension<Option<VerifiedCaller>>,
-    Path(token): Path<String>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(store) = crate::notify::global_store() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "notify store not ready" })),
-        );
-    };
-    let result = if let Some(caller) = caller {
-        match resolve_viewer(Some(caller), None) {
-            Ok(user_id) => store.remove_push_token_for_user(&token, &user_id).await,
-            Err(code) => return (code, Json(json!({ "error": "unauthorized" }))),
-        }
-    } else if crate::sidecar::control_plane::registered_org().is_some() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "verified caller required" })),
-        );
-    } else {
-        // An unbound node is the legacy single-user/local flow. There is no
-        // second member whose token could be deleted there, so retain the
-        // node-level operation for anonymous local clients.
-        store.remove_push_token(&token).await
-    };
-    match result {
-        Ok(true) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "token not found" })),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        ),
-    }
-}
-
-/// Resolve the owner stamped on a push-token row. On an org-bound node this
-/// always uses the verified caller and rejects a body-supplied other member;
-/// on an unbound local node, anonymous registration may retain its legacy
-/// node-wide (`NULL`) owner.
-fn resolve_push_token_owner(
-    caller: Option<VerifiedCaller>,
-    requested: Option<&str>,
-) -> Result<Option<String>, StatusCode> {
-    match resolve_viewer(caller, requested) {
-        Ok(user_id) => Ok(Some(user_id)),
-        Err(StatusCode::BAD_REQUEST)
-            if crate::sidecar::control_plane::registered_org().is_none()
-                && requested.map(str::trim).unwrap_or("").is_empty() =>
-        {
-            Ok(None)
-        }
-        Err(code) => Err(code),
-    }
-}
+pub use push_tokens::{
+    __path_register_push_token, __path_remove_push_token, register_push_token, remove_push_token,
+};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::identity_verify::OrgRole;
-
-    fn caller(user_id: &str) -> VerifiedCaller {
-        VerifiedCaller {
-            user_id: user_id.to_owned(),
-            email: None,
-            org_id: None,
-            role: OrgRole::Member,
-            teams: Vec::new(),
-        }
-    }
-
-    /// The deterministic security core (independent of node binding): with a verified
-    /// caller, the effective viewer is ALWAYS the caller's own id, and a `requested`
-    /// id that names a DIFFERENT member is a 403 — one teammate can never read
-    /// another's inbox by passing their user_id.
-    #[test]
-    fn verified_caller_is_pinned_to_own_id() {
-        // Matching requested id → OK, resolves to the caller.
-        assert_eq!(
-            resolve_viewer(Some(caller("alice")), Some("alice")),
-            Ok("alice".to_owned())
-        );
-        // No requested id → still the caller's own id (never anonymous).
-        assert_eq!(
-            resolve_viewer(Some(caller("alice")), None),
-            Ok("alice".to_owned())
-        );
-        // Empty requested id is ignored (filtered) → the caller's own id.
-        assert_eq!(
-            resolve_viewer(Some(caller("alice")), Some("")),
-            Ok("alice".to_owned())
-        );
-    }
-
-    #[test]
-    fn verified_caller_reading_another_member_is_forbidden() {
-        // Bob presents a valid JWT but asks for Alice's feed → 403, no data leak.
-        assert_eq!(
-            resolve_viewer(Some(caller("bob")), Some("alice")),
-            Err(StatusCode::FORBIDDEN)
-        );
-    }
-
-    #[test]
-    fn push_token_owner_uses_verified_caller_not_requested_member() {
-        assert_eq!(
-            resolve_push_token_owner(Some(caller("alice")), Some("alice")),
-            Ok(Some("alice".to_owned()))
-        );
-        assert_eq!(
-            resolve_push_token_owner(Some(caller("alice")), Some("bob")),
-            Err(StatusCode::FORBIDDEN)
-        );
-    }
-
-    /// The anonymous branch depends on the node's org-binding — a process-global read
-    /// that a sibling test (`control_plane`) mutates. Assert only against the binding
-    /// state observed at call time so this stays deterministic under parallel runs.
-    #[test]
-    fn anonymous_viewer_matches_node_binding() {
-        let bound = crate::sidecar::control_plane::registered_org().is_some();
-        let with_id = resolve_viewer(None, Some("alice"));
-        let without_id = resolve_viewer(None, None);
-        if bound {
-            // Org-bound node: a member feed is never readable unauthenticated.
-            assert_eq!(with_id, Err(StatusCode::UNAUTHORIZED));
-            assert_eq!(without_id, Err(StatusCode::UNAUTHORIZED));
-        } else {
-            // Unbound local (single-user) node: trust the requested id, but an absent
-            // id is a 400 (the surface must name whose feed it wants).
-            assert_eq!(with_id, Ok("alice".to_owned()));
-            assert_eq!(without_id, Err(StatusCode::BAD_REQUEST));
-        }
-    }
-
-    /// The list query defaults an absent `limit`/`user_id` and the handler clamps
-    /// `limit` into `[1, MAX_LIMIT]` — a caller cannot request an unbounded page.
-    #[test]
-    fn list_query_defaults_and_limit_clamps() {
-        let q: ListQuery = serde_json::from_value(json!({})).unwrap();
-        assert!(q.user_id.is_none());
-        assert!(q.limit.is_none());
-
-        // The handler's clamp: `q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT)`.
-        assert_eq!(0i64.clamp(1, MAX_LIMIT), 1);
-        assert_eq!(10_000i64.clamp(1, MAX_LIMIT), MAX_LIMIT);
-        assert_eq!((-5i64).clamp(1, MAX_LIMIT), 1);
-        assert_eq!(DEFAULT_LIMIT.clamp(1, MAX_LIMIT), DEFAULT_LIMIT);
-    }
-
-    #[test]
-    fn mention_targets_payload_preserves_member_avatar_data() {
-        let payload =
-            mention_targets_payload(vec![crate::sidecar::control_plane::NotifyTargetUser {
-                email: Some("ada@example.test".to_owned()),
-                image: Some("https://cdn.example.test/ada.webp".to_owned()),
-                name: Some("Ada Lovelace".to_owned()),
-                role: Some("member".to_owned()),
-                user_id: "user-ada".to_owned(),
-            }]);
-        assert_eq!(
-            payload,
-            json!({
-                "users": [{
-                    "email": "ada@example.test",
-                    "image": "https://cdn.example.test/ada.webp",
-                    "name": "Ada Lovelace",
-                    "role": "member",
-                    "userId": "user-ada",
-                }]
-            })
-        );
-    }
-}
+mod tests;

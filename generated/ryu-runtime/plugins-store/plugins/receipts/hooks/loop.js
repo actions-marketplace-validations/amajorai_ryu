@@ -3,24 +3,31 @@
 // host.runAgent / host.storage / host.getPreference / host.log / …).
 //
 // This file is a FRAGMENT, not an ES module: Core splices it into an async IIFE
-// (apps/core/src/plugin_host/mod.rs `build_hook_program`) and it `return`s a hook
+// (apps/core/src/plugin_host/hook_program.rs `build_hook_program`) and it `return`s a hook
 // directive. That is why a top-level `return` is correct here, and why
-// plugins-store/*/*/hooks is excluded from Biome — a module parser rejects it.
+// plugins-store/*/*/hooks is excluded from Biome, a module parser rejects it.
 //
 // The loop is `proof`'s visual sibling. `proof` re-reads the workspace; this one
-// demands a durable artifact — a screenshot or a screen recording written to disk —
+// demands a durable artifact, a screenshot or a screen recording written to disk,
 // and hands it to an INDEPENDENT verifier agent that judges what it can SEE.
 //
 // Two facts about the sandbox shape the whole design:
 //   1. The hook has no HTTP and no callTool. It cannot capture anything itself, so
 //      the capture is instructed and the artifact must arrive as an absolute PATH
-//      printed in the turn text — `ctx.transcript` carries text only, so an inline
+//      printed in the turn text, `ctx.transcript` carries text only, so an inline
 //      image part returned by a screenshot tool would be invisible here.
 //   2. `host.runAgent` with an `agent_id` runs the REAL chat path (see
 //      workflow/delegation.rs `call_sub_agent`: the preset is metadata on that
 //      branch, the agent's own engine/tools/MCP take over). So whether the verifier
 //      can literally see a PNG is the verifier agent's own capability. It is told to
 //      answer `no` when it cannot open the artifact rather than infer from the name.
+
+// `host.t` renders a sentence in the user's language through Core's catalog; a
+// host without it (an older Core, a test stub) gets the English source back.
+if (typeof host.t !== "function") {
+	host.t = async (source, values = {}) =>
+		String(source).replace(/\{(\w+)\}/g, (match, name) => (name in values ? String(values[name]) : match));
+}
 
 const MAX_ARTIFACTS = 4;
 const MAX_PATH_CHARS = 300;
@@ -43,7 +50,7 @@ if (lastUser) {
 	const t = (lastUser.content || "").trim();
 	if (t === "/receipt clear" || t === "/receipt stop") {
 		await host.storage.delete(convId);
-		return { kind: "note", text: "Receipt goal cleared." };
+		return { kind: "note", text: await host.t("Receipt goal cleared.") };
 	}
 	if (t.indexOf("/receipt ") === 0) {
 		const condition = t.slice(9).trim();
@@ -75,7 +82,7 @@ if (!raw) {
 let goal;
 try {
 	goal = JSON.parse(raw);
-} catch (e) {
+} catch  {
 	return { kind: "none" };
 }
 if (!goal || !goal.condition || goal.status !== "active") {
@@ -89,14 +96,14 @@ if (rounds >= maxRounds) {
 	await host.storage.delete(convId);
 	return {
 		kind: "note",
-		text:
-			"Receipt goal stopped after " +
-			maxRounds +
-			" verification rounds without accepted visual evidence.",
+		text: await host.t(
+			"Receipt goal stopped after {count} verification rounds without accepted visual evidence.",
+			{ count: maxRounds }
+		),
 	};
 }
 
-// ── evidence extraction (model-authored text — bound it) ─────────────────────
+// ── evidence extraction (model-authored text, bound it) ─────────────────────
 const kind = await evidenceKind();
 const lastAssistant = rev.find((m) => m.role === "assistant");
 const claim = (lastAssistant && lastAssistant.content) || "";
@@ -107,11 +114,10 @@ if (artifacts.length === 0) {
 		await host.storage.delete(convId);
 		return {
 			kind: "note",
-			text:
-				"Receipt goal stopped: no visual evidence was produced after " +
-				MAX_NUDGES +
-				" requests. Goal was: " +
-				goal.condition,
+			text: await host.t(
+				"Receipt goal stopped: no visual evidence was produced after {count} requests. Goal was: {goal}",
+				{ count: MAX_NUDGES, goal: goal.condition }
+			),
 		};
 	}
 	goal.nudges = nudges + 1;
@@ -135,9 +141,9 @@ if (fresh.length === 0) {
 		await host.storage.delete(convId);
 		return {
 			kind: "note",
-			text:
-				"Receipt goal stopped: only already-rejected artifacts were resubmitted. Goal was: " +
-				goal.condition,
+			text: await host.t("Receipt goal stopped: only already-rejected artifacts were resubmitted. Goal was: {goal}", {
+				goal: goal.condition,
+			}),
 		};
 	}
 	goal.nudges = nudges + 1;
@@ -192,7 +198,11 @@ const verdict = await host.runAgent({
 	agent_id: ctx.agent_id,
 	preset: "code_read",
 });
-const accepted = /evidence\s+verified:\s*yes/i.test(verdict || "");
+const verdictText = parsePrimitiveText(verdict) !== undefined ? verdict.trim() : "";
+const finalVerdictLine = verdictText.split(/\r?\n/).at(-1) || "";
+const accepted = /^EVIDENCE VERIFIED:\s*yes\s*-\s*\S.*$/i.test(
+	finalVerdictLine
+);
 
 goal.rounds = rounds + 1;
 goal.nudges = 0;
@@ -203,14 +213,14 @@ if (accepted) {
 	await host.storage.delete(convId);
 	return {
 		kind: "note",
-		text:
-			"Receipt accepted. An independent verifier agent inspected the captured " +
-			"artifact and confirmed it shows the goal done.\n\nGoal: " +
-			goal.condition +
-			"\n\nEvidence:\n" +
-			fresh.map((p) => "- " + p).join("\n") +
-			"\n\nVerifier: " +
-			(verdict || ""),
+		text: [
+			await host.t(
+				"Receipt accepted. An independent verifier agent inspected the captured artifact and confirmed it shows the goal done."
+			),
+			await host.t("Goal: {goal}", { goal: goal.condition }),
+			(await host.t("Evidence:")) + "\n" + fresh.map((p) => "- " + p).join("\n"),
+			await host.t("Verifier: {verdict}", { verdict: verdict || "" }),
+		].join("\n\n"),
 	};
 }
 
@@ -234,7 +244,7 @@ async function evidenceKind() {
 	let pref = null;
 	try {
 		pref = await host.getPreference({ key: "receipts-evidence-kind" });
-	} catch (e) {
+	} catch  {
 		pref = null;
 	}
 	const v = String(pref || "")
@@ -251,7 +261,7 @@ async function maxRoundsPref() {
 	let pref = null;
 	try {
 		pref = await host.getPreference({ key: "receipts-max-rounds" });
-	} catch (e) {
+	} catch  {
 		pref = null;
 	}
 	const n = Number.parseInt(String(pref || ""), 10);
@@ -326,7 +336,7 @@ function captureBrief(kind) {
 		"- End your reply with one line per artifact, as the last lines of the message, " +
 		"each of the form `EVIDENCE:` followed by the path:\n" +
 		// Deliberately extension-less. This brief is injected back into the turn as a
-		// `continue` directive, and models echo their instructions — a placeholder that
+		// `continue` directive, and models echo their instructions, a placeholder that
 		// looked like a real media path would be re-extracted next turn as a phantom
 		// artifact, burning a verifier round on a file that never existed.
 		"  EVIDENCE: <absolute path to the captured file>\n" +
@@ -336,4 +346,15 @@ function captureBrief(kind) {
 		"- Capture the goal state itself, not a picture of your code or of a passing " +
 		"claim. A blank, errored, or unrelated screen will be rejected."
 	);
+}
+
+// Decode with the native String internal-slot check; boxed strings remain
+// non-text inputs. This flat sandbox fragment needs no module imports.
+function parsePrimitiveText(value) {
+	try {
+		const parsed = String.prototype.valueOf.call(value);
+		return parsed === value ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
 }

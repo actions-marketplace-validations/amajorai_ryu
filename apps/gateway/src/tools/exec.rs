@@ -7,7 +7,7 @@
 //!     `{ok,output}` → `{ok,result}`.
 //!   - `execute` / `resume` → forward to Core's PTC endpoints (`/api/tools/exec`
 //!     and `/api/tools/exec/resume`). Those Core endpoints are **built and live**
-//!     (real Deno-subprocess sandbox + parked-execution resume); the gateway is
+//!     (real JS sandbox + parked-execution resume); the gateway is
 //!     purely the governance front and returns Core's outcome verbatim.
 //!
 //! Gating (Contract 2 / B-9): `(trusted_forwarder || master_key) &&
@@ -141,8 +141,9 @@ pub async fn exec_tool(
     let ctx = authenticate(&state, AuthInputs::with_key(raw_key)).await?;
 
     // Gate: trusted-forwarder or master key, neutralized when mesh is on (B-9).
-    let is_trusted =
-        ctx.is_master_key || ctx.key_config.as_ref().is_some_and(|k| k.trusted_forwarder);
+    // An org-bound forwarder (a managed node's per-org relay key) is refused:
+    // this Gateway's Core (`CORE_URL`) is not that org's Core.
+    let is_trusted = crate::pipeline::org_core_relay::is_unscoped_trusted(&ctx);
     if !is_trusted || mesh_enabled() {
         return Err(GatewayError::Unauthorized(
             "Tool execution requires a trusted-forwarder or master key.".to_string(),
@@ -273,6 +274,7 @@ async fn exec_widget_tool(
             body.user_id.as_deref(),
             body.host_conversation_id.as_deref(),
             body.host_conversation_proof.as_deref(),
+            false,
         )
         .await;
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -342,6 +344,7 @@ async fn exec_kind_tool(
             body.user_id.as_deref(),
             body.host_conversation_id.as_deref(),
             body.host_conversation_proof.as_deref(),
+            false,
         )
         .await;
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -386,6 +389,7 @@ fn audit_kind_tool(
     record.user_name = ctx.user_name.clone();
     record.org_id = ctx.org_id.clone();
     record.team_id = ctx.team_id.clone();
+    record.key_id = ctx.key_id();
     record.project_id = ctx.project_id.clone();
     record.user_id = ctx.user_id.clone();
     record.agent_id = ctx.agent_id.clone();

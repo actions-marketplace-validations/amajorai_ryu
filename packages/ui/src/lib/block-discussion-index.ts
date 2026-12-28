@@ -1,7 +1,10 @@
 "use client";
 
 import { CommentPlugin } from "@platejs/comment/react";
-import type { TResolvedSuggestion } from "@platejs/suggestion";
+import type {
+	BaseSuggestionConfig,
+	TResolvedSuggestion,
+} from "@platejs/suggestion";
 import { getSuggestionKey, keyId2SuggestionId } from "@platejs/suggestion";
 import { SuggestionPlugin } from "@platejs/suggestion/react";
 import {
@@ -10,9 +13,14 @@ import {
 } from "@ryu/ui/components/editor/plugins/discussion-kit.tsx";
 import type { TComment } from "@ryu/ui/components/editor/ui/comment.tsx";
 import {
+	accumulateElementSuggestion,
+	accumulateTextSuggestion,
+	type IndexSuggestionData,
+	type SuggestionAccumulator,
+} from "@ryu/ui/lib/block-suggestion-text.ts";
+import { useDisplayDayRevision } from "@ryu/ui/lib/display-day.ts";
+import {
 	ElementApi,
-	KEYS,
-	NodeApi,
 	type NodeEntry,
 	type Path,
 	PathApi,
@@ -20,29 +28,32 @@ import {
 	type TElement,
 	TextApi,
 	type TSuggestionText,
+	type TText,
 } from "platejs";
 import type { PlateEditor } from "platejs/react";
 import { useEditorRef, useEditorVersion, usePluginOption } from "platejs/react";
 import { useMemo } from "react";
 
+// The summary token lives with the suggestion text; re-exported for the UI.
+export { BLOCK_SUGGESTION_TOKEN } from "@ryu/ui/lib/block-suggestion-text.ts";
+
 export interface ResolvedSuggestion extends TResolvedSuggestion {
 	comments: TComment[];
 }
 
-export const BLOCK_SUGGESTION_TOKEN = "__block__";
-
 type BlockDiscussionEntry = NodeEntry<
 	TCommentText | TElement | TSuggestionText
 >;
-type SuggestionEntry = NodeEntry<TElement | TSuggestionText>;
-
-interface SuggestionAccumulator {
-	newProperties: Record<string, unknown>;
-	newText: string;
-	properties: Record<string, unknown>;
-	text: string;
+type SuggestionEntry = NodeEntry<TElement | TText>;
+type SuggestionApi = BaseSuggestionConfig["api"]["suggestion"];
+/** Plate's installed readers accept ordinary Text leaves, including leaves without a suggestion mark. */
+interface NativeTextSuggestionApi extends SuggestionApi {
+	dataList: (node: TText) => ReturnType<SuggestionApi["dataList"]>;
+	nodeId: (node: TElement | TText) => ReturnType<SuggestionApi["nodeId"]>;
+	suggestionData: (
+		node: TElement | TText
+	) => ReturnType<SuggestionApi["suggestionData"]>;
 }
-
 interface BlockDiscussionIndex {
 	discussionsByBlock: Map<string, TDiscussion[]>;
 	suggestionsByBlock: Map<string, ResolvedSuggestion[]>;
@@ -55,75 +66,28 @@ interface DiscussionEntryScan {
 	suggestionOwnerById: Map<string, Path>;
 }
 
-interface BuildBlockDiscussionIndexOptions {
+export interface BuildBlockDiscussionIndexOptions {
 	discussions: TDiscussion[];
 	entries: BlockDiscussionEntry[];
 	getCommentId: (node: TCommentText) => string | undefined;
-	getSuggestionData: (node: TElement | TSuggestionText) =>
-		| {
-				createdAt: Date | number | string;
-				id: string;
-				isLineBreak?: boolean;
-				newProperties?: Record<string, unknown>;
-				properties?: Record<string, unknown>;
-				type: "insert" | "remove" | "update";
-				userId: string;
-		  }
-		| undefined;
-	getSuggestionDataList: (node: TSuggestionText) => Array<{
-		id: string;
-		newProperties?: Record<string, unknown>;
-		properties?: Record<string, unknown>;
-		type: "insert" | "remove" | "update";
-	}>;
-	getSuggestionId: (node: TElement | TSuggestionText) => string | undefined;
+	getSuggestionData: (
+		node: TElement | TText
+	) => IndexSuggestionData | undefined;
+	getSuggestionDataList: NativeTextSuggestionApi["dataList"];
+	getSuggestionId: NativeTextSuggestionApi["nodeId"];
 	isBlockSuggestion: (node: TElement | TSuggestionText) => boolean;
 }
 
 const discussionIndexCache = new WeakMap<
 	PlateEditor,
 	{
+		/** Display-day revision the cached suggestion labels were built for. */
+		day: string;
 		discussions: TDiscussion[];
 		index: BlockDiscussionIndex;
 		version: number;
 	}
 >();
-
-const TYPE_TEXT_MAP: Record<string, (node?: TElement) => string> = {
-	[KEYS.audio]: () => "Audio",
-	[KEYS.blockquote]: () => "Blockquote",
-	[KEYS.callout]: () => "Callout",
-	[KEYS.codeBlock]: () => "Code Block",
-	[KEYS.column]: () => "Column",
-	[KEYS.equation]: () => "Equation",
-	[KEYS.file]: () => "File",
-	[KEYS.h1]: () => "Heading 1",
-	[KEYS.h2]: () => "Heading 2",
-	[KEYS.h3]: () => "Heading 3",
-	[KEYS.h4]: () => "Heading 4",
-	[KEYS.h5]: () => "Heading 5",
-	[KEYS.h6]: () => "Heading 6",
-	[KEYS.hr]: () => "Horizontal Rule",
-	[KEYS.img]: () => "Image",
-	[KEYS.mediaEmbed]: () => "Media",
-	[KEYS.p]: (node) => {
-		if (node?.[KEYS.listType] === KEYS.listTodo) {
-			return "Todo List";
-		}
-		if (node?.[KEYS.listType] === KEYS.ol) {
-			return "Ordered List";
-		}
-		if (node?.[KEYS.listType] === KEYS.ul) {
-			return "List";
-		}
-
-		return "Paragraph";
-	},
-	[KEYS.table]: () => "Table",
-	[KEYS.toc]: () => "Table of Contents",
-	[KEYS.toggle]: () => "Toggle",
-	[KEYS.video]: () => "Video",
-};
 
 const appendByKey = <T>(map: Map<string, T[]>, key: string, value: T) => {
 	const values = map.get(key);
@@ -147,7 +111,7 @@ const getSuggestionIds = (
 	getSuggestionId: BuildBlockDiscussionIndexOptions["getSuggestionId"]
 ) => {
 	if (TextApi.isText(node)) {
-		const dataList = getSuggestionDataList(node as TSuggestionText);
+		const dataList = getSuggestionDataList(node);
 		const updateIds = dataList
 			.filter((data) => data.type === "update")
 			.map((data) => data.id);
@@ -156,7 +120,7 @@ const getSuggestionIds = (
 			return updateIds;
 		}
 
-		const suggestionId = getSuggestionId(node as TSuggestionText);
+		const suggestionId = getSuggestionId(node);
 
 		return suggestionId ? [suggestionId] : [];
 	}
@@ -169,157 +133,6 @@ const getSuggestionIds = (
 
 	return [];
 };
-
-const suggestionTypeText = (node: TElement) =>
-	(TYPE_TEXT_MAP[node.type] ?? (() => node.type))(node);
-
-const formatSuggestionDateText = (date: string) => {
-	const elementDate = new Date(date);
-
-	if (Number.isNaN(elementDate.getTime())) {
-		return date;
-	}
-
-	const today = new Date();
-	const yesterday = new Date(today);
-	const tomorrow = new Date(today);
-
-	yesterday.setDate(today.getDate() - 1);
-	tomorrow.setDate(today.getDate() + 1);
-
-	const sameDay = (left: Date, right: Date) =>
-		left.getDate() === right.getDate() &&
-		left.getMonth() === right.getMonth() &&
-		left.getFullYear() === right.getFullYear();
-
-	if (sameDay(elementDate, today)) {
-		return "Today";
-	}
-	if (sameDay(elementDate, yesterday)) {
-		return "Yesterday";
-	}
-	if (sameDay(elementDate, tomorrow)) {
-		return "Tomorrow";
-	}
-
-	return elementDate.toLocaleDateString(undefined, {
-		day: "numeric",
-		month: "long",
-		year: "numeric",
-	});
-};
-
-const getInlineSuggestionElementText = (node: TElement) => {
-	if (typeof node.value === "string" && node.value.length > 0) {
-		return node.value;
-	}
-
-	if (typeof node.date === "string" && node.date.length > 0) {
-		return formatSuggestionDateText(node.date);
-	}
-
-	if (
-		node.type === KEYS.inlineEquation &&
-		typeof (node as TElement & { texExpression?: unknown }).texExpression ===
-			"string" &&
-		(node as TElement & { texExpression: string }).texExpression.length > 0
-	) {
-		return (node as TElement & { texExpression: string }).texExpression;
-	}
-
-	const nodeText = NodeApi.string(node);
-
-	if (nodeText.length > 0) {
-		return nodeText;
-	}
-};
-
-function applySuggestionData(
-	accumulator: SuggestionAccumulator,
-	text: string,
-	data: {
-		newProperties?: Record<string, unknown>;
-		properties?: Record<string, unknown>;
-		type: "insert" | "remove" | "update";
-	}
-): void {
-	switch (data.type) {
-		case "insert": {
-			accumulator.newText += text;
-			break;
-		}
-		case "remove": {
-			accumulator.text += text;
-			break;
-		}
-		case "update": {
-			accumulator.properties = {
-				...accumulator.properties,
-				...data.properties,
-			};
-			accumulator.newProperties = {
-				...accumulator.newProperties,
-				...data.newProperties,
-			};
-			accumulator.newText += text;
-			break;
-		}
-		default:
-			break;
-	}
-}
-
-function accumulateTextSuggestion({
-	accumulator,
-	getSuggestionDataList,
-	id,
-	node,
-}: {
-	accumulator: SuggestionAccumulator;
-	getSuggestionDataList: BuildBlockDiscussionIndexOptions["getSuggestionDataList"];
-	id: string;
-	node: TSuggestionText;
-}): void {
-	for (const data of getSuggestionDataList(node)) {
-		if (data.id === id) {
-			applySuggestionData(accumulator, node.text, data);
-		}
-	}
-}
-
-function accumulateElementSuggestion({
-	accumulator,
-	getSuggestionData,
-	id,
-	isBlockSuggestion,
-	node,
-}: {
-	accumulator: SuggestionAccumulator;
-	getSuggestionData: BuildBlockDiscussionIndexOptions["getSuggestionData"];
-	id: string;
-	isBlockSuggestion: BuildBlockDiscussionIndexOptions["isBlockSuggestion"];
-	node: TElement;
-}): void {
-	const suggestionData = getSuggestionData(node);
-	if (suggestionData?.id !== keyId2SuggestionId(id)) {
-		return;
-	}
-
-	const inlineSuggestionText = getInlineSuggestionElementText(node);
-	if (inlineSuggestionText) {
-		applySuggestionData(accumulator, inlineSuggestionText, suggestionData);
-		return;
-	}
-
-	if (!isBlockSuggestion(node)) {
-		return;
-	}
-
-	const nextText = suggestionData.isLineBreak
-		? BLOCK_SUGGESTION_TOKEN
-		: `${BLOCK_SUGGESTION_TOKEN}${suggestionTypeText(node)}`;
-	applySuggestionData(accumulator, nextText, suggestionData);
-}
 
 const toResolvedSuggestion = ({
 	discussionsById,
@@ -357,7 +170,7 @@ const toResolvedSuggestion = ({
 				accumulator,
 				getSuggestionDataList,
 				id,
-				node: node as TSuggestionText,
+				node,
 			});
 			continue;
 		}
@@ -487,10 +300,7 @@ function scanDiscussionEntries({
 				suggestionOwnerById.set(suggestionId, blockPath);
 			}
 
-			appendByKey(suggestionEntriesById, suggestionId, [
-				node as TElement | TSuggestionText,
-				path,
-			]);
+			appendByKey(suggestionEntriesById, suggestionId, [node, path]);
 		}
 	}
 
@@ -604,20 +414,25 @@ export const buildBlockDiscussionIndex = ({
 const getDiscussionIndex = (
 	editor: PlateEditor,
 	discussions: TDiscussion[],
-	version: number
+	version: number,
+	day: string
 ) => {
 	const cached = discussionIndexCache.get(editor);
 
 	if (
 		cached &&
 		cached.version === version &&
-		cached.discussions === discussions
+		cached.discussions === discussions &&
+		cached.day === day
 	) {
 		return cached.index;
 	}
 
 	const commentApi = editor.getApi(CommentPlugin).comment;
-	const suggestionApi = editor.getApi(SuggestionPlugin).suggestion;
+	// SAFETY: Plate 53's dataList/nodeId/suggestionData implementations read suggestion-key slots on any native Text leaf;
+	// none require suggestion:true. This adapter widens only that installed, verified input ABI and retains all SDK outputs.
+	const suggestionApi = editor.getApi(SuggestionPlugin)
+		.suggestion as NativeTextSuggestionApi;
 
 	const index = buildBlockDiscussionIndex({
 		discussions,
@@ -630,7 +445,7 @@ const getDiscussionIndex = (
 			ElementApi.isElement(node) && suggestionApi.isBlockSuggestion(node),
 	});
 
-	discussionIndexCache.set(editor, { discussions, index, version });
+	discussionIndexCache.set(editor, { day, discussions, index, version });
 
 	return index;
 };
@@ -639,14 +454,17 @@ export const useBlockDiscussionItems = (blockPath: Path) => {
 	const editor = useEditorRef();
 	const discussions = usePluginOption(discussionPlugin, "discussions");
 	const version = useEditorVersion() ?? 0;
+	// Suggested date chips read "Today"/"Yesterday" relative to the display
+	// zone, so the index is rebuilt at each display-zone midnight.
+	const day = useDisplayDayRevision();
 
 	return useMemo(() => {
-		const index = getDiscussionIndex(editor, discussions, version);
+		const index = getDiscussionIndex(editor, discussions, version, day);
 		const blockKey = getBlockKey(blockPath);
 
 		return {
 			resolvedDiscussions: index.discussionsByBlock.get(blockKey) ?? [],
 			resolvedSuggestions: index.suggestionsByBlock.get(blockKey) ?? [],
 		};
-	}, [blockPath, discussions, editor, version]);
+	}, [blockPath, day, discussions, editor, version]);
 };

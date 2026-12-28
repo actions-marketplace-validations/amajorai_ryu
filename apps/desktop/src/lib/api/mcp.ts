@@ -6,7 +6,62 @@
 // tool list to a single agent's allowlist, and test-calls a tool. Wire shapes
 // mirror `apps/core/src/sidecar/mcp/mod.rs` (snake_case fields, no serde rename).
 
+import type { LiteralMessage } from "@ryu/i18n/react";
+import type { GhostActionInput } from "@ryuhq/core-client/mcp.ts";
+import { z } from "zod";
 import { type ApiTarget, authenticatedFetch, request } from "./client.ts";
+import { gatewayJsonValueSchema } from "./gateway-json-contracts.ts";
+import { ghostActionToCall } from "./mcp-ghost-action.ts";
+import {
+	type McpJsonPayload,
+	mcpJsonPayloadSchema,
+} from "./mcp-json-payload.ts";
+
+export type {
+	GhostActionInput,
+	GhostActionKind,
+	McpCatalogCard,
+	McpCatalogDetail,
+	McpCatalogSource,
+	McpCatalogSources,
+	McpInstallResult,
+	McpPackage,
+	McpRemote,
+	McpSearchParams,
+} from "@ryuhq/core-client/mcp.ts";
+export {
+	fetchMcpCatalogDetail,
+	installMcpServer,
+	listMcpUpdates,
+	type McpCatalogPage,
+	type McpInstallPreview,
+	type McpUpdateEntry,
+	mcpInstallPreviewSchema,
+	previewMcpServerInstall,
+	searchMcpCatalog,
+} from "./mcp-catalog.ts";
+export { fetchMcpSources, selectMcpSource } from "./mcp-catalog-sources.ts";
+export {
+	type McpJsonPayload,
+	mcpJsonPayloadSchema,
+} from "./mcp-json-payload.ts";
+
+const mcpCallResponseSchema = z.object({
+	ok: z.boolean().optional(),
+	output: mcpJsonPayloadSchema.optional(),
+	error: z.string().optional(),
+});
+interface McpServerWriteBody {
+	args?: string[];
+	command?: string;
+	description?: string | null;
+	enabled?: boolean;
+	env?: Record<string, string>;
+	headers?: Record<string, string>;
+	name?: string;
+	type?: McpTransport;
+	url?: string;
+}
 
 /** A registered MCP server as Core summarizes it for the listing endpoint. */
 export interface McpServer {
@@ -26,6 +81,11 @@ export interface McpServer {
 	name: string;
 	ownerPluginId: string | null;
 	ownerServerName: string | null;
+	/**
+	 * The id an agent's account access names (`mcp-secret:<id>`) when calling
+	 * this server hands it one of your saved keys; `null` when it uses none.
+	 */
+	savedKeyAccount: string | null;
 	/** `stdio`, Streamable HTTP, or the legacy HTTP+SSE transport. */
 	transport: string | null;
 	/** The configured endpoint for a remote server, if any. */
@@ -38,6 +98,7 @@ export interface McpTool {
 	/** Fully-qualified id `<server>.<tool>`, unique across servers. */
 	id: string;
 	inputSchema: unknown | null;
+	meta?: unknown;
 	name: string;
 	server: string;
 }
@@ -49,7 +110,7 @@ export type McpTransport = "stdio" | "streamable-http" | "sse";
 export interface McpCallResult {
 	error?: string;
 	ok: boolean;
-	output?: unknown;
+	output?: McpJsonPayload;
 }
 
 interface ServerWire {
@@ -66,6 +127,7 @@ interface ServerWire {
 	name: string;
 	owner_plugin_id?: string | null;
 	owner_server_name?: string | null;
+	saved_key_account?: string | null;
 	transport?: string | null;
 	url?: string | null;
 }
@@ -74,6 +136,7 @@ interface ToolWire {
 	description?: string | null;
 	id: string;
 	input_schema?: unknown | null;
+	meta?: unknown;
 	name: string;
 	server: string;
 }
@@ -95,11 +158,13 @@ function toServer(s: ServerWire): McpServer {
 		headerNames: s.header_names ?? [],
 		ownerPluginId: s.owner_plugin_id ?? null,
 		ownerServerName: s.owner_server_name ?? null,
+		savedKeyAccount: s.saved_key_account ?? null,
 	};
 }
 
 function toTool(t: ToolWire): McpTool {
 	return {
+		meta: t.meta,
 		id: t.id,
 		server: t.server,
 		name: t.name,
@@ -108,6 +173,43 @@ function toTool(t: ToolWire): McpTool {
 	};
 }
 
+const serverWireResponseCodec: z.ZodType<ServerWire> = z
+	.object({
+		args: z.array(z.string()).optional(),
+		auth_configured: z.boolean().optional(),
+		auth_required: z.boolean().optional(),
+		auth_type: z
+			.union([
+				z.literal("env"),
+				z.literal("header"),
+				z.literal("oauth"),
+				z.null(),
+			])
+			.optional(),
+		available: z.union([z.boolean(), z.null()]).optional(),
+		command: z.string(),
+		description: z.union([z.string(), z.null()]).optional(),
+		enabled: z.boolean(),
+		env_keys: z.array(z.string()).optional(),
+		header_names: z.array(z.string()).optional(),
+		name: z.string(),
+		owner_plugin_id: z.union([z.string(), z.null()]).optional(),
+		owner_server_name: z.union([z.string(), z.null()]).optional(),
+		saved_key_account: z.union([z.string(), z.null()]).optional(),
+		transport: z.union([z.string(), z.null()]).optional(),
+		url: z.union([z.string(), z.null()]).optional(),
+	})
+	.passthrough();
+const toolWireResponseCodec: z.ZodType<ToolWire> = z
+	.object({
+		description: z.union([z.string(), z.null()]).optional(),
+		id: z.string(),
+		input_schema: z.union([gatewayJsonValueSchema, z.null()]).optional(),
+		meta: gatewayJsonValueSchema.optional(),
+		name: z.string(),
+		server: z.string(),
+	})
+	.passthrough();
 export async function fetchMcpServers(
 	target: ApiTarget,
 	signal?: AbortSignal
@@ -115,7 +217,10 @@ export async function fetchMcpServers(
 	const json = await request<{ servers?: ServerWire[] }>(
 		target,
 		"/api/mcp/servers",
-		{ signal }
+		{ signal },
+		z
+			.object({ servers: z.array(serverWireResponseCodec).optional() })
+			.passthrough()
 	);
 	return (json.servers ?? []).map(toServer);
 }
@@ -133,7 +238,8 @@ export async function fetchMcpTools(
 	const json = await request<{ tools?: ToolWire[] }>(
 		target,
 		`/api/mcp/tools${suffix}`,
-		{ signal }
+		{ signal },
+		z.object({ tools: z.array(toolWireResponseCodec).optional() }).passthrough()
 	);
 	return (json.tools ?? []).map(toTool);
 }
@@ -178,33 +284,50 @@ export interface UpdateMcpServerResult {
 
 /**
  * Register a new user-defined MCP server. On success, Core writes the entry
- * into `~/.ryu/mcp.json` and reloads the registry so the server and its tools
+ * into `~/.ryu/state/mcp.json` and reloads the registry so the server and its tools
  * appear immediately in GET /api/mcp/servers and GET /api/mcp/tools.
  *
- * A non-2xx response carries `{ ok: false, error }` — surfaced inline in the
+ * A non-2xx response carries `{ ok: false, error }`, surfaced inline in the
  * form rather than thrown, consistent with `callMcpTool`.
  */
 export async function createMcpServer(
 	target: ApiTarget,
 	input: CreateMcpServerInput
 ): Promise<CreateMcpServerResult> {
+	const body: McpServerWriteBody = {
+		name: input.name,
+		type: input.transport,
+		headers: input.headers ?? {},
+		args: input.args ?? [],
+		env: input.env ?? {},
+		description: input.description ?? null,
+	};
+	if (input.command) {
+		body.command = input.command;
+	}
+	if (input.url) {
+		body.url = input.url;
+	}
+
 	const parsed = await request<{
 		error?: string;
 		ok?: boolean;
 		server?: ServerWire;
-	}>(target, "/api/mcp/servers", {
-		body: {
-			name: input.name,
-			...(input.command ? { command: input.command } : {}),
-			type: input.transport,
-			...(input.url ? { url: input.url } : {}),
-			headers: input.headers ?? {},
-			args: input.args ?? [],
-			env: input.env ?? {},
-			description: input.description ?? null,
+	}>(
+		target,
+		"/api/mcp/servers",
+		{
+			body,
+			method: "POST",
 		},
-		method: "POST",
-	});
+		z
+			.object({
+				error: z.string().optional(),
+				ok: z.boolean().optional(),
+				server: serverWireResponseCodec.optional(),
+			})
+			.passthrough()
+	);
 	return {
 		ok: parsed.ok !== false,
 		error: parsed.error,
@@ -218,25 +341,51 @@ export async function updateMcpServer(
 	name: string,
 	input: UpdateMcpServerInput
 ): Promise<UpdateMcpServerResult> {
+	const body: McpServerWriteBody = {};
+	if (input.command) {
+		body.command = input.command;
+	}
+	if (input.transport) {
+		body.type = input.transport;
+	}
+	if (input.url) {
+		body.url = input.url;
+	}
+	if (input.args) {
+		body.args = input.args;
+	}
+	if (input.env) {
+		body.env = input.env;
+	}
+	if (input.headers) {
+		body.headers = input.headers;
+	}
+	if (input.description !== undefined) {
+		body.description = input.description;
+	}
+	if (input.enabled !== undefined) {
+		body.enabled = input.enabled;
+	}
+
 	const parsed = await request<{
 		error?: string;
 		ok?: boolean;
 		server?: ServerWire;
-	}>(target, `/api/mcp/servers/${encodeURIComponent(name)}`, {
-		body: {
-			...(input.command ? { command: input.command } : {}),
-			...(input.transport ? { type: input.transport } : {}),
-			...(input.url ? { url: input.url } : {}),
-			...(input.args ? { args: input.args } : {}),
-			...(input.env ? { env: input.env } : {}),
-			...(input.headers ? { headers: input.headers } : {}),
-			...(input.description === undefined
-				? {}
-				: { description: input.description }),
-			...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+	}>(
+		target,
+		`/api/mcp/servers/${encodeURIComponent(name)}`,
+		{
+			body,
+			method: "PUT",
 		},
-		method: "PUT",
-	});
+		z
+			.object({
+				error: z.string().optional(),
+				ok: z.boolean().optional(),
+				server: serverWireResponseCodec.optional(),
+			})
+			.passthrough()
+	);
 	return {
 		error: parsed.error,
 		ok: parsed.ok !== false,
@@ -252,7 +401,10 @@ export async function deleteMcpServer(
 	const parsed = await request<{ error?: string; ok?: boolean }>(
 		target,
 		`/api/mcp/servers/${encodeURIComponent(name)}`,
-		{ method: "DELETE" }
+		{ method: "DELETE" },
+		z
+			.object({ error: z.string().optional(), ok: z.boolean().optional() })
+			.passthrough()
 	);
 	return {
 		ok: parsed.ok !== false,
@@ -260,387 +412,11 @@ export async function deleteMcpServer(
 	};
 }
 
-// ── MCP catalog (browse + install from the active MCP source; #464/#466) ─────
-//
-// The MCP catalog browses servers from the active source (the official MCP
-// registry by default), shows each server's packages/remotes so the launch
-// command is reviewable, and installs a chosen server as a **disabled**
-// `~/.ryu/mcp.json` entry (Core never auto-launches a registry command). ALL
-// logic lives in Core; this module only shapes requests and parses responses.
-//
-// Installed-state is NOT carried by the catalog payload (Core hardcodes
-// `installed: false` since the registry has no per-user view). The desktop
-// derives it by cross-referencing the registered set from `fetchMcpServers`:
-// install writes the entry under the sanitized server name, which equals the
-// trimmed catalog `id` (slashes preserved — see `sanitize_server_name` in
-// `apps/core/src/mcp_catalog/mod.rs`). So a card is installed iff its id is in
-// the registered-server name set.
-
-/** A server row in the left-hand MCP catalog selector. */
-export interface McpCatalogCard {
-	description: string | null;
-	/** Whether this server advertises any local (stdio) package. */
-	hasPackages: boolean;
-	/** Whether this server advertises any remote (hosted) endpoint. */
-	hasRemotes: boolean;
-	/** Registry id / name, e.g. `io.github.owner/server`. */
-	id: string;
-	/** Whether this server is registered in `~/.ryu/mcp.json` (derived). */
-	installed: boolean;
-	name: string;
-	/** Transport strings advertised by the server (stdio, http, sse, …). */
-	transports: string[];
-	version: string | null;
-}
-
-/** A launchable package for a server (npm/pypi/oci, etc.). */
-export interface McpPackage {
-	identifier: string | null;
-	registryType: string | null;
-	transport: string | null;
-	version: string | null;
-}
-
-/** A hosted remote endpoint for a server. */
-export interface McpRemote {
-	transportType: string | null;
-	url: string | null;
-}
-
-/** Full right-hand detail payload for a selected catalog server. */
-export interface McpCatalogDetail {
-	card: McpCatalogCard;
-	packages: McpPackage[];
-	remotes: McpRemote[];
-}
-
-interface CatalogCardWire {
-	description?: string | null;
-	has_packages?: boolean;
-	has_remotes?: boolean;
-	id: string;
-	installed?: boolean;
-	name?: string;
-	transports?: string[];
-	version?: string | null;
-}
-
-interface PackageWire {
-	identifier?: string | null;
-	registry_type?: string | null;
-	transport?: string | null;
-	version?: string | null;
-}
-
-interface RemoteWire {
-	transport_type?: string | null;
-	url?: string | null;
-}
-
-function toCatalogCard(w: CatalogCardWire): McpCatalogCard {
-	return {
-		id: w.id,
-		name: w.name ?? w.id,
-		description: w.description ?? null,
-		version: w.version ?? null,
-		hasPackages: w.has_packages ?? false,
-		hasRemotes: w.has_remotes ?? false,
-		transports: w.transports ?? [],
-		installed: w.installed ?? false,
-	};
-}
-
-function toPackage(w: PackageWire): McpPackage {
-	return {
-		registryType: w.registry_type ?? null,
-		identifier: w.identifier ?? null,
-		version: w.version ?? null,
-		transport: w.transport ?? null,
-	};
-}
-
-function toRemote(w: RemoteWire): McpRemote {
-	return {
-		transportType: w.transport_type ?? null,
-		url: w.url ?? null,
-	};
-}
-
-export interface McpSearchParams {
-	/** Opaque pagination cursor from a prior page's {@link McpCatalogPage}. */
-	cursor?: string;
-	limit?: number;
-	query?: string;
-}
-
-/** One page of catalog results plus the cursor for the next page (if any). */
-export interface McpCatalogPage {
-	nextCursor: string | null;
-	servers: McpCatalogCard[];
-	total?: number | null;
-}
-
-/**
- * Search the MCP catalog. Core filters/paginates against the active source and
- * returns an opaque `next_cursor`; it's re-encoded via `URLSearchParams` so it
- * survives the round-trip back to Core (which forwards it to the registry).
- */
-export async function searchMcpCatalog(
-	target: ApiTarget,
-	params: McpSearchParams = {}
-): Promise<McpCatalogPage> {
-	const q = new URLSearchParams();
-	if (params.query) {
-		q.set("query", params.query);
-	}
-	if (params.limit) {
-		q.set("limit", String(params.limit));
-	}
-	if (params.cursor) {
-		q.set("cursor", params.cursor);
-	}
-	const json = await request<{
-		servers?: CatalogCardWire[];
-		next_cursor?: string | null;
-		total?: number | null;
-		total_count?: number | null;
-	}>(target, `/api/mcp/catalog?${q.toString()}`);
-	return {
-		servers: (json.servers ?? []).map(toCatalogCard),
-		nextCursor: json.next_cursor ?? null,
-		total: json.total ?? json.total_count ?? null,
-	};
-}
-
-/** Fetch a server's detail (card + its packages + remotes). */
-export async function fetchMcpCatalogDetail(
-	target: ApiTarget,
-	id: string
-): Promise<McpCatalogDetail> {
-	const json = await request<{
-		card: CatalogCardWire;
-		packages?: PackageWire[];
-		remotes?: RemoteWire[];
-	}>(target, `/api/mcp/catalog/detail?id=${encodeURIComponent(id)}`);
-	return {
-		card: toCatalogCard(json.card),
-		packages: (json.packages ?? []).map(toPackage),
-		remotes: (json.remotes ?? []).map(toRemote),
-	};
-}
-
-/** The written server entry returned by a successful catalog install. */
-export interface McpInstallResult {
-	command: string;
-	name: string;
-	url: string | null;
-}
-
-export interface McpInstallPreview {
-	action: "install";
-	dryRun: true;
-	server: McpInstallResult & { args?: string[]; description?: string | null };
-	success: boolean;
-	[key: string]: unknown;
-}
-
-/**
- * Install a catalog server as a **disabled** `~/.ryu/mcp.json` entry. Core never
- * auto-launches the registry command; the user must explicitly enable/start it
- * via the existing MCP servers path. The written `name` equals the catalog id.
- */
-export async function installMcpServer(
-	target: ApiTarget,
-	id: string,
-	force = false
-): Promise<McpInstallResult> {
-	const json = await request<{
-		success?: boolean;
-		error?: string;
-		server?: { name: string; command: string; url?: string | null };
-	}>(target, "/api/mcp/catalog/install", {
-		method: "POST",
-		body: { id, force },
-	});
-	if (json.success === false || !json.server) {
-		throw new Error(json.error ?? `Failed to install ${id}`);
-	}
-	return {
-		name: json.server.name,
-		command: json.server.command,
-		url: json.server.url ?? null,
-	};
-}
-
-/** Resolve a catalog MCP server without writing mcp.json, lifecycle state, or
- * warming its package in the Download Center. */
-export function previewMcpServerInstall(
-	target: ApiTarget,
-	id: string,
-	force = false
-): Promise<McpInstallPreview> {
-	return request<McpInstallPreview>(target, "/api/mcp/catalog/install", {
-		method: "POST",
-		body: { dryRun: true, force, id },
-	});
-}
-
-/** One installed MCP server whose recorded catalog version trails the registry.
- *  From `GET /api/mcp/updates`. `catalogId` is the re-install key. */
-export interface McpUpdateEntry {
-	catalogId: string;
-	currentVersion: string | null;
-	latestVersion: string | null;
-	name: string;
-}
-
-/** List installed MCP servers with a newer catalog version. Returns `[]` on any
- *  error (older Core without the endpoint) so the caller renders nothing. */
-export async function listMcpUpdates(
-	target: ApiTarget
-): Promise<McpUpdateEntry[]> {
-	try {
-		const json = await request<{
-			updates?: {
-				name?: string;
-				catalog_id?: string;
-				current_version?: string | null;
-				latest_version?: string | null;
-			}[];
-		}>(target, "/api/mcp/updates");
-		return (json.updates ?? []).map((u) => ({
-			name: u.name ?? u.catalog_id ?? "",
-			catalogId: u.catalog_id ?? "",
-			currentVersion: u.current_version ?? null,
-			latestVersion: u.latest_version ?? null,
-		}));
-	} catch {
-		return [];
-	}
-}
-
-// ── MCP catalog sources (#464) ───────────────────────────────────────────────
-//
-// The MCP catalog can be backed by more than one source (the official MCP
-// registry by default, with Smithery / a Ryu-hosted registry behind the same
-// seam). The active source lives in Core; the dropdown lists them and selects
-// one, after which the catalog re-keys against the newly-active endpoint.
-
-/** One selectable MCP catalog source. Mirrors Core's source descriptor. */
-export interface McpCatalogSource {
-	baseUrl: string | null;
-	builtin: boolean;
-	displayName: string;
-	id: string;
-}
-
-interface SourceWire {
-	base_url?: string | null;
-	builtin?: boolean;
-	display_name: string;
-	id: string;
-}
-
-/** The active source id plus every source available for the MCP kind. */
-export interface McpCatalogSources {
-	active: string;
-	sources: McpCatalogSource[];
-}
-
-function toSource(w: SourceWire): McpCatalogSource {
-	return {
-		id: w.id,
-		displayName: w.display_name,
-		builtin: w.builtin ?? false,
-		baseUrl: w.base_url ?? null,
-	};
-}
-
-/** List the MCP catalog sources and which one is active. */
-export async function fetchMcpSources(
-	target: ApiTarget
-): Promise<McpCatalogSources> {
-	const json = await request<{
-		active?: string;
-		sources?: SourceWire[];
-	}>(target, "/api/catalog/sources?kind=mcp");
-	return {
-		active: json.active ?? "",
-		sources: (json.sources ?? []).map(toSource),
-	};
-}
-
-/** Select the active MCP catalog source by id. */
-export async function selectMcpSource(
-	target: ApiTarget,
-	id: string
-): Promise<void> {
-	await request<unknown>(target, "/api/catalog/sources/select", {
-		method: "POST",
-		body: { kind: "mcp", id },
-	});
-}
-
 // ── Ghost computer-use actions (M7 / issue #201) ─────────────────────────────
 
 /**
- * The small, named set of Ghost actions exposed in the companion overlay.
- * Full Ghost tool catalog exposure is out of scope; these cover the most
- * common one-shot automation actions.
- */
-export type GhostActionKind = "click" | "focus" | "screenshot";
-
-/** Parameters for each named Ghost action. */
-export interface GhostActionInput {
-	kind: GhostActionKind;
-	/** For `focus` - required app name. For `click` - element query string.
-	 *  Not used for `screenshot`. */
-	target?: string;
-}
-
-/**
- * Map a named Ghost action to its fully-qualified tool id and arguments.
- * Returns `null` when required parameters are missing.
- */
-function ghostActionToCall(
-	input: GhostActionInput
-): { arguments: unknown; tool: string } | null {
-	switch (input.kind) {
-		case "focus": {
-			if (!input.target) {
-				return null;
-			}
-			return {
-				tool: "ghost.ghost_focus",
-				arguments: { app: input.target },
-			};
-		}
-		case "click": {
-			if (!input.target) {
-				return null;
-			}
-			return {
-				tool: "ghost.ghost_click",
-				arguments: { query: input.target },
-			};
-		}
-		case "screenshot": {
-			return {
-				tool: "ghost.ghost_screenshot",
-				arguments: {},
-			};
-		}
-		default: {
-			// Exhaustive check — TypeScript ensures all GhostActionKind variants
-			// are handled above; this branch is unreachable at runtime.
-			return null;
-		}
-	}
-}
-
-/**
  * Invoke a Ghost computer-use action through Core's MCP path.
- * An `agentId` whose allowlist includes the Ghost server must be supplied —
+ * An `agentId` whose allowlist includes the Ghost server must be supplied,
  * Core will deny the call otherwise (fail-closed per the allowlist rules).
  *
  * This is the entry point for the Companion overlay "do it" button. The caller
@@ -650,13 +426,16 @@ function ghostActionToCall(
 export function callGhostAction(
 	target: ApiTarget,
 	agentId: string,
-	input: GhostActionInput
+	input: GhostActionInput,
+	tl: LiteralMessage
 ): Promise<McpCallResult> {
 	const call = ghostActionToCall(input);
 	if (!call) {
 		return Promise.resolve({
 			ok: false,
-			error: `Action '${input.kind}' requires a target parameter.`,
+			error: tl("Action '{kind}' requires a target parameter.", {
+				kind: input.kind,
+			}),
 		});
 	}
 	return callMcpTool(target, {
@@ -687,7 +466,7 @@ export async function callMcpTool(
 		}),
 	});
 	const text = await resp.text();
-	const parsed = (text ? JSON.parse(text) : {}) as McpCallResult;
+	const parsed = mcpCallResponseSchema.parse(text ? JSON.parse(text) : {});
 	return {
 		ok: parsed.ok ?? resp.ok,
 		output: parsed.output,

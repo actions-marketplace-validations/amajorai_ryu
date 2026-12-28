@@ -1,9 +1,10 @@
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 // packages/marketplace/src/catalog/detail/api-reference-panel.tsx
 //
 // The API-reference tab: everything installing a plugin adds to the machine,
 // read straight off its manifest.
 //
-// The organising question is "what can this thing do, and what makes it do it?" —
+// The organising question is "what can this thing do, and what makes it do it?",
 // so the sections run: the callable surface (commands, tools, agents, workflows),
 // the servers it registers, the HTTP routes it exposes, what wakes it up, and
 // what it serves to other plugins. Each section renders only when the manifest
@@ -26,6 +27,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import type { ReactNode } from "react";
@@ -35,9 +37,16 @@ import type {
 	CatalogMcpServer,
 	CatalogSidecar,
 } from "../types.ts";
+import {
+	composerControlLabel,
+	hookEventFallbackLabel,
+	hookEventLabel,
+	viewSurfaceLabel,
+} from "./api-reference-labels.ts";
+import { RawToken } from "./api-reference-raw-token.tsx";
 
 /** True when the manifest declared anything worth an API-reference tab. Used to
- *  decide whether the tab exists at all — an empty tab is worse than no tab. */
+ *  decide whether the tab exists at all, an empty tab is worse than no tab. */
 export function hasApiSurface(surface?: CatalogApiSurface | null): boolean {
 	if (!surface) {
 		return false;
@@ -79,7 +88,7 @@ function Section({
 					<HugeiconsIcon className="size-4 text-muted-foreground" icon={icon} />
 					{title}
 				</h3>
-				{typeof count === "number" ? (
+				{isNativeNumber(count) ? (
 					<span className="text-muted-foreground text-xs">
 						{formatNumber(count)}
 					</span>
@@ -100,7 +109,7 @@ function ContributionList({ items }: { items: CatalogContribution[] }) {
 	return (
 		<ul className="flex flex-col gap-1.5">
 			{items.map((item) => (
-				<li className="rounded-md bg-muted px-3 py-2" key={item.id}>
+				<li className="rounded-lg bg-muted px-3 py-2" key={item.id}>
 					<div className="flex items-baseline justify-between gap-3">
 						<span className="min-w-0 truncate font-medium text-sm">
 							{item.name ?? item.id}
@@ -126,16 +135,17 @@ function ContributionList({ items }: { items: CatalogContribution[] }) {
 }
 
 function McpServerList({ servers }: { servers: CatalogMcpServer[] }) {
+	const tl = useLiteralMessages();
 	return (
 		<ul className="flex flex-col gap-1.5">
 			{servers.map((server) => (
-				<li className="rounded-md bg-muted px-3 py-2" key={server.name}>
+				<li className="rounded-lg bg-muted px-3 py-2" key={server.name}>
 					<div className="flex items-baseline justify-between gap-3">
 						<span className="min-w-0 truncate font-medium text-sm">
 							{server.name}
 						</span>
 						{server.enabled === false ? (
-							<Badge className="shrink-0 text-xs" variant="outline">
+							<Badge className="shrink-0" variant="outline">
 								Disabled
 							</Badge>
 						) : null}
@@ -152,7 +162,9 @@ function McpServerList({ servers }: { servers: CatalogMcpServer[] }) {
 					) : null}
 					{server.envKeys?.length ? (
 						<p className="mt-1 text-muted-foreground text-xs">
-							Reads {server.envKeys.join(", ")} from the environment.
+							{tl("Reads {envKeys} from the environment.", {
+								envKeys: server.envKeys.join(", "),
+							})}
 						</p>
 					) : null}
 				</li>
@@ -165,13 +177,11 @@ function SidecarList({ sidecars }: { sidecars: CatalogSidecar[] }) {
 	return (
 		<ul className="flex flex-col gap-2">
 			{sidecars.map((sidecar) => (
-				<li className="rounded-md bg-muted px-3 py-2" key={sidecar.name}>
+				<li className="rounded-lg bg-muted px-3 py-2" key={sidecar.name}>
 					<div className="flex flex-wrap items-baseline gap-2">
 						<span className="font-medium text-sm">{sidecar.name}</span>
 						{sidecar.lazy ? (
-							<Badge className="text-xs" variant="secondary">
-								Starts on first use
-							</Badge>
+							<Badge variant="secondary">Starts on first use</Badge>
 						) : null}
 						{sidecar.publicMount ? (
 							<code className="font-mono text-muted-foreground text-xs">
@@ -221,6 +231,7 @@ function SidecarList({ sidecars }: { sidecars: CatalogSidecar[] }) {
 
 /** The API-reference tab. Render only when {@link hasApiSurface} is true. */
 export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
+	const tl = useLiteralMessages();
 	const activationEvents = surface.triggers?.activationEvents ?? [];
 	const turnHooks = surface.triggers?.turnHooks ?? [];
 
@@ -311,11 +322,7 @@ export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
 						{activationEvents.length ? (
 							<div className="flex flex-wrap gap-1">
 								{activationEvents.map((event) => (
-									<Badge
-										className="font-mono text-xs"
-										key={event}
-										variant="outline"
-									>
+									<Badge key={event} typography="code" variant="outline">
 										{event}
 									</Badge>
 								))}
@@ -330,14 +337,19 @@ export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
 							<ul className="flex flex-col gap-1.5">
 								{turnHooks.map((hook) => (
 									<li
-										className="rounded-md bg-muted px-3 py-2"
+										className="rounded-lg bg-muted px-3 py-2"
 										key={hook.id ?? hook.event}
 									>
 										<div className="flex items-baseline justify-between gap-3">
 											<span className="min-w-0 truncate text-sm">
-												Runs at every {hook.event.replace(/_/g, " ")}
+												{hookEventLabel(hook.event) ?? (
+													<RawToken
+														label={hookEventFallbackLabel(hook.event)}
+														token={hook.event}
+													/>
+												)}
 											</span>
-											<Badge className="shrink-0 text-xs" variant="secondary">
+											<Badge className="shrink-0" variant="secondary">
 												Chat hook
 											</Badge>
 										</div>
@@ -363,40 +375,51 @@ export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
 					<ul className="flex flex-col gap-1.5">
 						{(surface.views ?? []).map((view) => (
 							<li
-								className="flex items-baseline justify-between gap-3 rounded-md bg-muted px-3 py-2"
+								className="flex items-baseline justify-between gap-3 rounded-lg bg-muted px-3 py-2"
 								key={`view:${view.id}`}
 							>
 								<span className="min-w-0 truncate text-sm">
 									{view.title ?? view.id}
 								</span>
-								<Badge className="shrink-0 text-xs" variant="secondary">
-									{view.surface ? `${view.surface} view` : "View"}
+								<Badge className="shrink-0" variant="secondary">
+									{view.surface
+										? (viewSurfaceLabel(view.surface) ?? (
+												<RawToken label={tl("View")} token={view.surface} />
+											))
+										: "View"}
 								</Badge>
 							</li>
 						))}
 						{(surface.settingsTabs ?? []).map((tab) => (
 							<li
-								className="flex items-baseline justify-between gap-3 rounded-md bg-muted px-3 py-2"
+								className="flex items-baseline justify-between gap-3 rounded-lg bg-muted px-3 py-2"
 								key={`tab:${tab.id}`}
 							>
 								<span className="min-w-0 truncate text-sm">
 									{tab.title ?? tab.id}
 								</span>
-								<Badge className="shrink-0 text-xs" variant="secondary">
+								<Badge className="shrink-0" variant="secondary">
 									Settings tab
 								</Badge>
 							</li>
 						))}
 						{(surface.composerControls ?? []).map((control) => (
 							<li
-								className="flex items-baseline justify-between gap-3 rounded-md bg-muted px-3 py-2"
+								className="flex items-baseline justify-between gap-3 rounded-lg bg-muted px-3 py-2"
 								key={`control:${control.id}`}
 							>
 								<span className="min-w-0 truncate text-sm">
 									{control.label ?? control.id}
 								</span>
-								<Badge className="shrink-0 text-xs" variant="secondary">
-									Composer {control.type ?? "control"}
+								<Badge className="shrink-0" variant="secondary">
+									{control.type
+										? (composerControlLabel(control.type) ?? (
+												<RawToken
+													label={tl("Composer control")}
+													token={control.type}
+												/>
+											))
+										: "Composer control"}
 								</Badge>
 							</li>
 						))}
@@ -414,7 +437,7 @@ export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
 					<ul className="flex flex-col gap-1.5">
 						{surface.provides.map((entry) => (
 							<li
-								className="flex items-baseline justify-between gap-3 rounded-md bg-muted px-3 py-2"
+								className="flex items-baseline justify-between gap-3 rounded-lg bg-muted px-3 py-2"
 								key={entry.capability}
 							>
 								<code className="min-w-0 truncate font-mono text-sm">
@@ -441,14 +464,14 @@ export function ApiReferencePanel({ surface }: { surface: CatalogApiSurface }) {
 					<ul className="flex flex-col gap-1.5">
 						{surface.runnables.map((runnable) => (
 							<li
-								className="flex items-baseline justify-between gap-3 rounded-md bg-muted px-3 py-2"
+								className="flex items-baseline justify-between gap-3 rounded-lg bg-muted px-3 py-2"
 								key={runnable.id}
 							>
 								<span className="min-w-0 truncate text-sm">
 									{runnable.name ?? runnable.id}
 								</span>
 								{runnable.kind ? (
-									<Badge className="shrink-0 text-xs" variant="secondary">
+									<Badge className="shrink-0" variant="secondary">
 										{runnable.kind}
 									</Badge>
 								) : null}

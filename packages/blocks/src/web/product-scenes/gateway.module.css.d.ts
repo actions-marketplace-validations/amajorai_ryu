@@ -1,0 +1,20 @@
+declare const styles: {
+	readonly ask: string;
+	readonly backup: string;
+	readonly backupLeg: string;
+	readonly bar: string;
+	readonly gate: string;
+	readonly gateLeg: string;
+	readonly inLeg: string;
+	readonly lit: string;
+	readonly model: string;
+	readonly modelLeg: string;
+	readonly ok: string;
+	readonly root: string;
+	readonly strike: string;
+	readonly tag: string;
+	readonly tagFrame: string;
+	readonly tool: string;
+	readonly toolLeg: string;
+};
+export default styles;

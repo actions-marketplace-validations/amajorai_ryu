@@ -1,3 +1,4 @@
+import { useLiteralMessages, useRichLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
@@ -9,8 +10,10 @@ import {
 } from "@ryu/ui/components/dialog.tsx";
 import { Input } from "@ryu/ui/components/input.tsx";
 import { Label } from "@ryu/ui/components/label.tsx";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type SubmitEvent, useEffect, useId, useState } from "react";
+import { ErrorLine } from "@/src/components/agents/shared/error-line.tsx";
 import type { Space } from "@/src/lib/api/spaces.ts";
+import { spaceDisplayName } from "@/src/lib/spaces/system-space-label.ts";
 
 /** Rename a user-created Space without leaving the sidebar. */
 export function RenameSpaceDialog({
@@ -24,6 +27,8 @@ export function RenameSpaceDialog({
 	open: boolean;
 	space: Space;
 }) {
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	const inputId = useId();
 	const [name, setName] = useState(space.name);
 	const [busy, setBusy] = useState(false);
@@ -36,7 +41,7 @@ export function RenameSpaceDialog({
 		}
 	}, [open, space.name]);
 
-	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+	const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		const nextName = name.trim();
 		if (!nextName) {
@@ -70,7 +75,11 @@ export function RenameSpaceDialog({
 					<DialogHeader>
 						<DialogTitle>Rename space</DialogTitle>
 						<DialogDescription>
-							Choose a new name for <strong>{space.name}</strong>.
+							{tlRich(
+								"Choose a new name for <strong>{spaceName}</strong>.",
+								{ spaceName: spaceDisplayName(space, tl) },
+								{ strong: (children) => <strong>{children}</strong> }
+							)}
 						</DialogDescription>
 					</DialogHeader>
 					<div className="flex flex-col gap-1.5 py-4">
@@ -82,9 +91,7 @@ export function RenameSpaceDialog({
 							onChange={(event) => setName(event.target.value)}
 							value={name}
 						/>
-						{error ? (
-							<p className="text-sm text-status-destructive">{error}</p>
-						) : null}
+						{error ? <ErrorLine message={error} /> : null}
 					</div>
 					<DialogFooter>
 						<Button

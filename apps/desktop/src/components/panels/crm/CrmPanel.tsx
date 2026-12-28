@@ -1,4 +1,4 @@
-// The workspace Harbor panel — an object-first CRM driven entirely by the
+// The workspace Harbor panel, an object-first CRM driven entirely by the
 // `@ryu/crm` app's sidecar.
 //
 // This is a `panel: "native"` dock contribution (the `@ryu/browser` /
@@ -26,13 +26,15 @@ import {
 	UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { Skeleton } from "@ryu/ui/components/skeleton";
-import { cn } from "@ryu/ui/lib/utils";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Skeleton } from "@ryu/ui/components/skeleton.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BoardView } from "@/src/components/panels/crm/BoardView.tsx";
+import { CrmUserText } from "@/src/components/panels/crm/crm-label.tsx";
 import { Duplicates } from "@/src/components/panels/crm/Duplicates.tsx";
 import { ImportWizard } from "@/src/components/panels/crm/ImportWizard.tsx";
 import { Insights } from "@/src/components/panels/crm/Insights.tsx";
@@ -62,6 +64,7 @@ type Mode =
 	| { kind: "schema" };
 
 export function CrmPanel() {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const { apps } = useApps();
 
@@ -76,6 +79,8 @@ export function CrmPanel() {
 	const [viewId, setViewId] = useState<string | null>(null);
 	const [mode, setMode] = useState<Mode>({ kind: "list" });
 	const [search, setSearch] = useState("");
+	const creatingRef = useRef(false);
+	const [creating, setCreating] = useState(false);
 	const [hits, setHits] = useState<SearchHit[] | null>(null);
 
 	// Feature detection, exactly like the sibling dock panels: a disabled app gets
@@ -92,12 +97,17 @@ export function CrmPanel() {
 			return client
 				.getSchema(signal)
 				.then((next) => {
+					if (signal?.aborted) {
+						return;
+					}
 					setSchema(next);
-					setObjectSlug(
-						(current) => current ?? next.objects[0]?.object.slug ?? null
+					setObjectSlug((current) =>
+						next.objects.some((entry) => entry.object.slug === current)
+							? current
+							: (next.objects[0]?.object.slug ?? null)
 					);
 				})
-				.catch((cause: unknown) => {
+				.catch((cause) => {
 					if (signal?.aborted) {
 						return;
 					}
@@ -151,6 +161,7 @@ export function CrmPanel() {
 	// so typing does not issue a query per keystroke.
 	useEffect(() => {
 		const needle = search.trim();
+		setHits(null);
 		if (needle.length < 2) {
 			setHits(null);
 			return;
@@ -159,7 +170,11 @@ export function CrmPanel() {
 		const timer = setTimeout(() => {
 			client
 				.search(needle, undefined, controller.signal)
-				.then((response) => setHits(response.hits))
+				.then((response) => {
+					if (!controller.signal.aborted) {
+						setHits(response.hits);
+					}
+				})
 				.catch(() => {
 					// A failed search leaves the grid's own filtering in place rather
 					// than surfacing an error over the whole panel.
@@ -172,14 +187,20 @@ export function CrmPanel() {
 	}, [client, search]);
 
 	const createRecord = async () => {
-		if (!subject) {
+		if (!subject || creatingRef.current) {
 			return;
 		}
+		creatingRef.current = true;
+		setCreating(true);
+		setError(null);
 		try {
 			const created = await client.createRecord(subject.object.slug, {});
 			setMode({ kind: "record", recordId: created.id });
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			creatingRef.current = false;
+			setCreating(false);
 		}
 	};
 
@@ -189,7 +210,7 @@ export function CrmPanel() {
 				<HugeiconsIcon
 					className="text-muted-foreground"
 					icon={UserGroupIcon}
-					size={28}
+					size={20}
 				/>
 				<p className="font-medium text-sm">Harbor is not enabled</p>
 				<p className="max-w-sm text-muted-foreground text-xs">
@@ -226,18 +247,18 @@ export function CrmPanel() {
 			{/* Object + view rail */}
 			<nav
 				aria-label="CRM objects and views"
-				className="flex w-52 shrink-0 flex-col border-r bg-muted/20"
+				className="flex w-52 shrink-0 flex-col border-e bg-muted/20"
 			>
 				<div className="border-b p-2">
 					<div className="relative">
 						<HugeiconsIcon
-							className="absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+							className="absolute start-2 top-1/2 -translate-y-1/2 text-muted-foreground"
 							icon={Search01Icon}
 							size={14}
 						/>
 						<Input
 							aria-label="Search all records"
-							className="pl-7"
+							leadingAdornment="search-icon"
 							onChange={(event) => setSearch(event.target.value)}
 							placeholder="Search everything…"
 							value={search}
@@ -248,14 +269,16 @@ export function CrmPanel() {
 				<div className="scroll-fade min-h-0 flex-1 overflow-y-auto p-2">
 					{hits ? (
 						<div>
-							<h2 className="mb-1 px-1 font-medium text-muted-foreground text-xs uppercase tracking-wide">
-								{hits.length} result{hits.length === 1 ? "" : "s"}
+							<h2 className="mb-1 px-1 font-semibold text-foreground text-sm">
+								{tl("{resultCount, plural, one {# result} other {# results}}", {
+									resultCount: hits.length,
+								})}
 							</h2>
 							<ul className="space-y-0.5">
 								{hits.map((hit) => (
 									<li key={hit.record_id}>
 										<button
-											className="w-full rounded px-2 py-1 text-left hover:bg-muted"
+											className="w-full rounded-lg px-2 py-1 text-start hover:bg-muted"
 											onClick={() => {
 												setObjectSlug(hit.object_slug);
 												setMode({
@@ -265,7 +288,9 @@ export function CrmPanel() {
 											}}
 											type="button"
 										>
-											<div className="truncate text-sm">{hit.title}</div>
+											<div className="truncate text-sm" title={hit.title}>
+												{hit.title}
+											</div>
 											<div className="truncate text-muted-foreground text-xs">
 												{hit.object_slug} · {hit.snippet}
 											</div>
@@ -287,7 +312,7 @@ export function CrmPanel() {
 									<li key={entry.object.id}>
 										<button
 											className={cn(
-												"flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-muted",
+												"flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-start text-sm hover:bg-muted",
 												active && "bg-muted font-medium"
 											)}
 											onClick={() => {
@@ -297,20 +322,22 @@ export function CrmPanel() {
 											}}
 											type="button"
 										>
-											<span className="truncate capitalize">
-												{entry.object.plural}
-											</span>
-											<Badge className="font-normal" variant="secondary">
+											<CrmUserText
+												className="truncate capitalize"
+												text={entry.object.plural}
+												withTitle
+											/>
+											<Badge typography="normal" variant="secondary">
 												{entry.record_count}
 											</Badge>
 										</button>
 										{active && entry.views.length > 0 && (
-											<ul className="mt-0.5 ml-2 space-y-0.5 border-l pl-2">
+											<ul className="ms-2 mt-0.5 space-y-0.5 border-s ps-2">
 												{entry.views.map((candidate) => (
 													<li key={candidate.id}>
 														<button
 															className={cn(
-																"w-full truncate rounded px-2 py-0.5 text-left text-xs hover:bg-muted",
+																"w-full truncate rounded-lg px-2 py-0.5 text-start text-xs hover:bg-muted",
 																candidate.id === view?.id &&
 																	"bg-muted font-medium"
 															)}
@@ -320,8 +347,8 @@ export function CrmPanel() {
 															}}
 															type="button"
 														>
-															{candidate.name}
-															<span className="ml-1 text-muted-foreground">
+															<CrmUserText text={candidate.name} />
+															<span className="ms-1 text-muted-foreground">
 																{candidate.kind === "board" ? "▤" : "▦"}
 															</span>
 														</button>
@@ -375,6 +402,7 @@ export function CrmPanel() {
 					</Button>
 					<Button
 						className="w-full justify-start"
+						disabled={creating}
 						onClick={() => void createRecord()}
 						size="sm"
 						variant="ghost"
@@ -387,6 +415,14 @@ export function CrmPanel() {
 
 			{/* Main area */}
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+				{error && schema && (
+					<div
+						className="border-b bg-destructive/10 px-3 py-2 text-status-destructive text-xs"
+						role="alert"
+					>
+						{error}
+					</div>
+				)}
 				{subject ? (
 					mode.kind === "insights" ? (
 						<Insights
@@ -417,7 +453,12 @@ export function CrmPanel() {
 							client={client}
 							objectsBySlug={objectsBySlug}
 							onBack={() => setMode({ kind: "list" })}
-							onOpenRecord={(recordId) => setMode({ kind: "record", recordId })}
+							onOpenRecord={(recordId, relatedObjectSlug) => {
+								if (relatedObjectSlug) {
+									setObjectSlug(relatedObjectSlug);
+								}
+								setMode({ kind: "record", recordId });
+							}}
 							recordId={mode.recordId}
 							subject={subject}
 						/>

@@ -1,7 +1,7 @@
 // apps/desktop/src/hooks/useEngines.ts
 //
 // Backs the Engines page (DA4). A "local engine" is a swappable inference
-// runtime (llama.cpp / Ollama / vLLM) — exactly the catalog's `provider`
+// runtime (llama.cpp / Ollama / vLLM), exactly the catalog's `provider`
 // category. This hook unifies two Core views into one per-engine row:
 //   - install state, from the catalog (`/api/catalog`), so not-installed engines
 //     still appear (their switch is disabled);
@@ -21,10 +21,12 @@ import {
 	fetchActiveEngine,
 } from "@/src/lib/api/engines.ts";
 import { useCoreRefresh } from "@/src/lib/core-refresh.ts";
+import { reportError } from "@/src/lib/crash.ts";
 import {
 	type CatalogItem,
 	fetchCatalog,
 	installSidecar,
+	restartSidecar,
 	uninstallSidecar,
 } from "@/src/lib/services-api.ts";
 import { useActiveNode } from "./useActiveNode.ts";
@@ -33,7 +35,7 @@ import { useActiveNode } from "./useActiveNode.ts";
 export interface EngineEntry {
 	/** True when this engine is the resident/active local engine. */
 	active: boolean;
-	/** Catalog says this engine is superseded — never offer an update to it. */
+	/** Catalog says this engine is superseded, never offer an update to it. */
 	deprecated: boolean;
 	description: string;
 	displayName: string;
@@ -44,8 +46,12 @@ export interface EngineEntry {
 	name: string;
 	/** OS families this engine runs on (e.g. ["macos"]). Empty = every platform. */
 	platforms: string[];
+	/** True when this engine's process is currently the live resident server. */
+	running: boolean;
 	/** Whether the Core node can run this engine (false → disable install/swap). */
 	supported: boolean;
+	/** Core's reason the node can't run it; null when supported / older Core. */
+	unsupportedReason: string | null;
 	/** The node's verdict that a reinstall would deliver a newer build. */
 	updateAvailable: boolean;
 }
@@ -60,6 +66,7 @@ export interface UseEnginesResult {
 	install: (name: string, force?: boolean) => Promise<void>;
 	loading: boolean;
 	reload: () => Promise<void>;
+	restart: (name: string) => Promise<void>;
 	uninstall: (name: string) => Promise<void>;
 }
 
@@ -68,7 +75,7 @@ export function useEngines(): UseEnginesResult {
 	const queryClient = useQueryClient();
 	// Derive primitives, not an object: an object literal is a fresh identity every
 	// render, so depending on it would make `reload` (and the effect that calls it)
-	// re-run on every render — an infinite refetch loop that flickers the list.
+	// re-run on every render, an infinite refetch loop that flickers the list.
 	const url = activeNode.url;
 	const token = activeNode.token ?? null;
 	const userJwt = activeNode.userJwt ?? null;
@@ -85,7 +92,12 @@ export function useEngines(): UseEnginesResult {
 			const target: ApiTarget = { url, token, userJwt };
 			const [catalog, active] = await Promise.all([
 				fetchCatalog(url, token, undefined, userJwt),
-				fetchActiveEngine(target).catch(() => null),
+				fetchActiveEngine(target).catch((activeError: unknown) => {
+					// The rows still render, but with no resident engine every row reads
+					// inactive (and Uninstall unlocks on the live one), so report it.
+					reportError(activeError, { tags: { area: "engines-active" } });
+					return null;
+				}),
 			]);
 			// The swappable local engines are exactly the catalog's providers.
 			const providers = catalog.filter((item) => item.category === "provider");
@@ -100,8 +112,10 @@ export function useEngines(): UseEnginesResult {
 					latestVersion: item.latestVersion,
 					deprecated: item.deprecated,
 					active: item.name === activeName,
+					running: item.name === activeName && active?.running === true,
 					platforms: item.platforms,
 					supported: item.supported,
+					unsupportedReason: item.unsupportedReason,
 					updateAvailable: item.updateAvailable,
 				}))
 			);
@@ -114,6 +128,7 @@ export function useEngines(): UseEnginesResult {
 	}, [url, token, userJwt]);
 
 	useEffect(() => {
+		// reload catches its own failures into `error`, which the pages render.
 		reload().catch(() => undefined);
 	}, [reload]);
 
@@ -149,12 +164,21 @@ export function useEngines(): UseEnginesResult {
 		[url, token, userJwt, reload, queryClient]
 	);
 
+	const restart = useCallback(
+		async (name: string) => {
+			await restartSidecar(url, token, name, userJwt);
+			await reload();
+		},
+		[url, token, userJwt, reload]
+	);
+
 	return {
 		engines,
 		activeEngine,
 		loading,
 		error,
 		reload,
+		restart,
 		install,
 		uninstall,
 		activate,

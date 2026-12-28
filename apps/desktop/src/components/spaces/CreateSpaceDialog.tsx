@@ -4,8 +4,9 @@ import {
 	type SpaceRetrievalMode,
 	type SpaceVisibility,
 	SpaceVisibilityChoice,
-} from "@ryu/blocks/desktop/spaces";
-import { Button } from "@ryu/ui/components/button";
+} from "@ryu/blocks/desktop/spaces.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -13,12 +14,13 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
-import { toast } from "@ryu/ui/components/sileo";
+} from "@ryu/ui/components/dialog.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
 import { useFriendlyMode } from "@ryu/ui/hooks/use-friendly-mode.ts";
-import { type ChangeEvent, type FormEvent, useState } from "react";
+import { type ChangeEvent, type SubmitEvent, useState } from "react";
+import { ErrorLine } from "@/src/components/agents/shared/error-line.tsx";
 
 /**
  * What the picker shows before the user touches it. `"vector"` is Core's shipped
@@ -31,7 +33,7 @@ const DEFAULT_MODE: SpaceRetrievalMode = "vector";
 
 /**
  * The dialog's own copy is plain already ("A space is a named collection of
- * documents you can search"), so the only jargon it can leak is the mode name —
+ * documents you can search"), so the only jargon it can leak is the mode name,
  * and it leaks it through the toast below, not through the picker, which names
  * the modes itself. `retrievalModeLabel` is the same shared table the picker
  * reads, so a toast fired while friendly names are on says "Created with
@@ -73,6 +75,7 @@ export function CreateSpaceDialog({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [friendly] = useFriendlyMode();
+	const tl = useLiteralMessages();
 
 	const reset = () => {
 		setName("");
@@ -82,7 +85,7 @@ export function CreateSpaceDialog({
 		setError(null);
 	};
 
-	const handleSubmit = async (e: FormEvent) => {
+	const handleSubmit = async (e: SubmitEvent) => {
 		e.preventDefault();
 		if (!name.trim()) {
 			return;
@@ -98,16 +101,22 @@ export function CreateSpaceDialog({
 			);
 			// The picker showed `mode ?? DEFAULT_MODE`. On a node whose operator set
 			// `rag_strategy` to something else, an untouched picker produces a Space
-			// in a mode the dialog did not show — so say so instead of leaving the
+			// in a mode the dialog did not show, so say so instead of leaving the
 			// user with a wrong belief about the Space they just made.
 			const shown = mode ?? DEFAULT_MODE;
 			if (created !== null && created !== shown) {
+				const retrievalMode = retrievalModeLabel(created, friendly);
 				toast.info({
 					// A fixed slot id: repeated creates on such a node should replace
 					// this notice, not stack identical copies of it.
 					id: "space-retrieval-mode-default",
-					title: `Created with ${retrievalModeLabel(created, friendly)} retrieval`,
-					description: `This node's default retrieval mode is ${retrievalModeLabel(created, friendly)}. You can change it in the space's Retrieval settings.`,
+					title: tl("Created with {retrievalMode} retrieval", {
+						retrievalMode,
+					}),
+					description: tl(
+						"This node's default retrieval mode is {retrievalMode}. You can change it in the space's Retrieval settings.",
+						{ retrievalMode }
+					),
 				});
 			}
 			reset();
@@ -178,9 +187,7 @@ export function CreateSpaceDialog({
 								onModeChange={setMode}
 							/>
 						</div>
-						{error ? (
-							<p className="text-sm text-status-destructive">{error}</p>
-						) : null}
+						{error ? <ErrorLine message={error} /> : null}
 					</div>
 					<DialogFooter>
 						<Button

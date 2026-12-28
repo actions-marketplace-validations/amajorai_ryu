@@ -1,12 +1,12 @@
 // apps/desktop/src/lib/api/documents.ts
 //
-// Client for Core's `document.parse` facade (`/api/documents/parse*`) — the only
+// Client for Core's `document.parse` facade (`/api/documents/parse*`), the only
 // extraction path a CLIENT may use. Composer attachments call it through
 // `lib/composer/attachments.ts`; nothing else should re-implement extraction.
 //
 // "Only for a client" is the precise claim. The facade also has a typed in-process
-// API (`submit_blob` / `job_outcome` / `builtin_parse`), and that — not these routes
-// — is what carries Space and chat uploads today: `crate::space_file_index` calls it
+// API (`submit_blob` / `job_outcome` / `builtin_parse`), and that, not these routes
+// is what carries Space and chat uploads today: `crate::space_file_index` calls it
 // directly when a file is stored. So a document reaching an index without any HTTP
 // request below being made is normal, not a second extraction path.
 //
@@ -16,32 +16,33 @@
 //
 // # Which routes here are real
 //
-// Exactly one of the three parse routes is registered in Core today:
-// `GET /api/documents/parse/capability`. {@link submitParse} / {@link fetchParseJob}
-// (and so {@link parseDocument}) address handlers that COMPILE but are deliberately
-// not in Core's route table, because their only consumer — `stageComposerFiles` in
-// `lib/composer/attachments.ts` — is itself imported by no surface yet. They are
-// kept, not deleted: they are the client half of a contract Core already implements,
-// and the change that mounts the composer seam mounts both ends at once. Until then,
-// calling them 404s. See `apps/core/src/document_parse.rs`'s module doc.
+// All three parse routes are registered in Core: `GET /api/documents/parse/capability`,
+// and the submit/poll pair {@link submitParse} / {@link fetchParseJob} (and so
+// {@link parseDocument}) address, `POST /api/documents/parse` and
+// `GET /api/documents/parse/jobs/:job_id`. The pair's first client is the TypeScript
+// SDK's document loaders; `stageComposerFiles` in `lib/composer/attachments.ts` is
+// the desktop consumer. See `apps/core/src/document_parse.rs`'s module doc.
 //
 // There is no `/api/document-parse/*` pair, and there never was. This module used to
 // document and fetch `GET /api/document-parse/backends` + `POST /api/document-parse/backend`
 // as if Core served them; `grep -rn "document-parse" apps/core/src` matched a single
 // doc comment. The panel that read them therefore reported "no document parser is
-// enabled on this node" while markitdown was installed, enabled and bound — a fetch
+// enabled on this node" while markitdown was installed, enabled and bound, a fetch
 // that fails is not a fact about the node. The backend view is now composed from the
 // GENERIC capability layer (`./capability-layers.ts` → `/api/capabilities` and
 // `/api/capabilities/bindings`), which is where every other hot-swappable layer reads
 // and writes, and which is what the removed doc comment already claimed these routes
 // were "a thin view of".
 
+import { translate } from "@ryu/i18n/core";
+import type { LiteralMessage } from "@ryu/i18n/react";
+import { z } from "zod";
 import {
 	CapabilityBindingConflictError,
 	type CapabilityLayer,
 	type CapabilityProvider,
 	clearCapabilityBinding,
-	describeBindingFailure,
+	describeBindingConflict,
 	fetchCapabilityLayers,
 	setCapabilityBinding,
 } from "./capability-layers.ts";
@@ -51,6 +52,15 @@ import {
 	authenticatedFetch,
 	identityHeaders,
 } from "./client.ts";
+import {
+	type DocumentJobWire,
+	documentCapabilityWireSchema,
+	documentErrorWireSchema,
+	documentJobWireSchema,
+} from "./document-wire-contracts.ts";
+
+/** The module translator for copy built outside a component. */
+const tl: LiteralMessage = translate;
 
 /** What this node can extract text from, right now. */
 export interface ParseCapability {
@@ -74,32 +84,13 @@ export interface ParseResult {
 	jobId?: string;
 	markdown?: string;
 	missingDependencies?: string[];
-	status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+	/** Core preserves future provider status strings. */
+	status: string;
 	truncated?: boolean;
 }
 
-interface CapabilityWire {
-	available?: boolean;
-	builtin_extensions?: string[];
-	extensions?: string[];
-	max_input_bytes?: number;
-	missing_dependencies?: string[];
-	provider?: string | null;
-	provider_name?: string | null;
-}
-
-interface JobWire {
-	error?: string | null;
-	job_id?: string | null;
-	markdown?: string | null;
-	missing_dependencies?: string[];
-	status?: string;
-	truncated?: boolean;
-	via?: string;
-}
-
-function headersFor(target: ApiTarget): Record<string, string> {
-	const headers: Record<string, string> = { ...identityHeaders() };
+function headersFor(target: ApiTarget) {
+	const headers = { ...identityHeaders() };
 	if (target.token) {
 		headers.authorization = `Bearer ${target.token}`;
 	}
@@ -109,20 +100,20 @@ function headersFor(target: ApiTarget): Record<string, string> {
 /** Read `error` out of a non-OK response body, falling back to the status. */
 async function errorOf(res: Response): Promise<string> {
 	try {
-		const body = (await res.json()) as { error?: string };
+		const body = documentErrorWireSchema.parse(await res.json());
 		if (body.error) {
 			return body.error;
 		}
 	} catch {
-		// Body was not JSON — fall through to the status line.
+		// Body was not JSON, fall through to the status line.
 	}
-	return `Request failed (${res.status})`;
+	return tl("Request failed ({status})", { status: res.status });
 }
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled"]);
 
-function normalizeJob(wire: JobWire): ParseResult {
-	const status = (wire.status ?? "running") as ParseResult["status"];
+function normalizeJob(wire: DocumentJobWire): ParseResult {
+	const status = wire.status ?? "running";
 	return {
 		status,
 		jobId: wire.job_id ?? undefined,
@@ -133,7 +124,7 @@ function normalizeJob(wire: JobWire): ParseResult {
 	};
 }
 
-/** `GET /api/documents/parse/capability` — what the file picker should offer. */
+/** `GET /api/documents/parse/capability`: what the file picker should offer. */
 export async function fetchParseCapability(
 	target: ApiTarget,
 	signal?: AbortSignal
@@ -149,7 +140,7 @@ export async function fetchParseCapability(
 	if (!res.ok) {
 		throw new Error(await errorOf(res));
 	}
-	const wire = (await res.json()) as CapabilityWire;
+	const wire = documentCapabilityWireSchema.parse(await res.json());
 	return {
 		available: wire.available ?? true,
 		builtinExtensions: wire.builtin_extensions ?? [],
@@ -162,11 +153,11 @@ export async function fetchParseCapability(
 }
 
 /**
- * `POST /api/documents/parse` — submit a file for extraction.
+ * `POST /api/documents/parse`: submit a file for extraction.
  *
  * Resolves as soon as Core answers: `succeeded` (the builtin text floor read it
  * inline) or `queued`/`running` with a `jobId` to poll. A format nothing can read
- * REJECTS with the reason, which is the whole point — it is shown on the chip.
+ * REJECTS with the reason, which is the whole point, it is shown on the chip.
  */
 export async function submitParse(
 	target: ApiTarget,
@@ -186,10 +177,10 @@ export async function submitParse(
 	if (!res.ok) {
 		throw new Error(await errorOf(res));
 	}
-	return normalizeJob((await res.json()) as JobWire);
+	return normalizeJob(documentJobWireSchema.parse(await res.json()));
 }
 
-/** `GET /api/documents/parse/jobs/:id` — one poll. */
+/** `GET /api/documents/parse/jobs/:id`: one poll. */
 export async function fetchParseJob(
 	target: ApiTarget,
 	jobId: string,
@@ -203,7 +194,7 @@ export async function fetchParseJob(
 	if (!res.ok) {
 		throw new Error(await errorOf(res));
 	}
-	return normalizeJob((await res.json()) as JobWire);
+	return normalizeJob(documentJobWireSchema.parse(await res.json()));
 }
 
 /** Poll interval. Short enough to feel live, long enough not to spin the sidecar. */
@@ -221,10 +212,21 @@ const POLL_TIMEOUT_MS = 5 * 60 * 1000;
 /**
  * Submit `file` and resolve when extraction finishes, failed or succeeded.
  *
- * Never throws for a parse that legitimately failed — that comes back as
+ * Never throws for a parse that legitimately failed, that comes back as
  * `{ status: "failed", error }` so the caller can put the reason on the chip.
  * Throws only for transport/refusal, which the caller treats the same way.
  */
+/** Why a parse failed on this side of the wire, as a sentence for the
+ *  attachment chip (Core's own parser errors are shown as Core wrote them). */
+export function parserFailureMessage(
+	reason: "no-job-id" | "timeout",
+	tl: LiteralMessage = translate
+): string {
+	return reason === "no-job-id"
+		? tl("The parser accepted the file but returned no job ID.")
+		: tl("The parser did not finish in time.");
+}
+
 export async function parseDocument(
 	target: ApiTarget,
 	file: File,
@@ -238,7 +240,7 @@ export async function parseDocument(
 	if (!jobId) {
 		return {
 			status: "failed",
-			error: "the parser accepted the file but returned no job id",
+			error: parserFailureMessage("no-job-id"),
 		};
 	}
 
@@ -263,7 +265,7 @@ export async function parseDocument(
 	}
 	return {
 		status: "failed",
-		error: "the parser did not finish in time",
+		error: parserFailureMessage("timeout"),
 		jobId,
 	};
 }
@@ -280,7 +282,7 @@ export async function parseDocument(
 //
 // Deliberately OUTSIDE the Spaces AppGate: the bound provider serves chat
 // attachments too, so a node with Spaces turned off must still be able to see and
-// pick a backend. Nothing here wakes a sidecar — this is pure metadata, safe to
+// pick a backend. Nothing here wakes a sidecar, this is pure metadata, safe to
 // call on a settings mount.
 
 /** The capability name. One string, mirroring Core's `CAP_DOCUMENT_PARSE`. */
@@ -288,7 +290,7 @@ export const DOCUMENT_PARSE_CAPABILITY = "document.parse";
 
 /** One `document.parse` provider app. */
 export interface ParseBackend {
-	/** The manifest id (`@ryu/markitdown`) — the value an override stores. */
+	/** The manifest id (`@ryu/markitdown`), the value an override stores. */
 	id: string;
 	/** Whether it declares itself the default pick. */
 	isDefault: boolean;
@@ -296,7 +298,7 @@ export interface ParseBackend {
 	version: string;
 }
 
-/** The installed backends and the bound one — `/api/capabilities`, filtered. */
+/** The installed backends and the bound one, `/api/capabilities`, filtered. */
 export interface ParseBackendList {
 	/** Installed but NOT enabled. Rendered as "enable it", never hidden: every
 	 *  heavy backend ships opt-in, so hiding these leaves a node looking as if
@@ -347,7 +349,7 @@ function toBackendList(layer: CapabilityLayer | undefined): ParseBackendList {
  * A node with no parsing app at all returns no such row, which is why the miss is
  * an EMPTY view rather than a throw: "nothing provides this yet" is a state the
  * panel renders (with the built-in floor and a pointer at the Store), not an error.
- * A transport failure still throws — the caller must be able to tell "this node has
+ * A transport failure still throws, the caller must be able to tell "this node has
  * no parser" from "this node did not answer", because rendering the second as the
  * first is the exact misreport this function was written to end.
  */
@@ -355,7 +357,7 @@ function toBackendList(layer: CapabilityLayer | undefined): ParseBackendList {
 // node dropdown's Toolkits row binds `document.parse` through the same
 // `./capability-layers.ts` seam this wraps, generically, like every other
 // swappable capability. Kept as the typed, tested `document.parse` view of that
-// seam — a caller that wants the parse layer by name should use this rather than
+// seam, a caller that wants the parse layer by name should use this rather than
 // re-deriving it from the raw capability model.
 export async function fetchParseBackends(
 	target: ApiTarget
@@ -379,7 +381,7 @@ export async function fetchParseBackends(
  * does not silently re-extract a node's history. Re-parsing is the deliberate
  * second step (`reparseSpace` / `reparseDocument` in `./spaces.ts`).
  *
- * Throws `CapabilityBindingConflictError` on Core's 409 — see
+ * Throws `CapabilityBindingConflictError` on Core's 409, see
  * {@link describeApiRefusal}, which renders it with the blocking plugin intact.
  */
 export async function setParseBackend(
@@ -400,27 +402,32 @@ export async function setParseBackend(
  * Three error shapes reach this one toast, and the flattest handling loses the
  * useful field in two of them:
  *
- * - `CapabilityBindingConflictError` — Core's 409 on a refused binding change,
+ * - `CapabilityBindingConflictError`: Core's 409 on a refused binding change,
  *   carrying the enabled `plugin` the change would leave unbound and the stable
- *   `binding_error` code. Delegated to `describeBindingFailure` so a refusal is
+ *   `binding_error` code. Delegated to `describeBindingConflict` so a refusal is
  *   worded identically here and in the node layer menu; `error.message` alone
  *   would drop both fields.
- * - `ApiError` — a generic Core refusal whose body has `{error}`. Its own
+ * - `ApiError`: a generic Core refusal whose body has `{error}`. Its own
  *   `.message` is the opaque `"<path> failed: <status>"`, so the server message
  *   wins.
- * - anything else — transport. Its message is all there is.
+ * - anything else: transport. Its message is all there is.
  *
  * The opaque-failure class this whole feature exists to end is exactly what a
  * bare `String(error)` would reproduce in the feature's own error path.
  */
-export function describeApiRefusal(error: unknown): string | undefined {
+const nativeErrorSchema = z.instanceof(Error);
+
+export function describeApiRefusal(
+	error: Parameters<typeof nativeErrorSchema.parse>[0]
+): string | undefined {
 	if (error instanceof CapabilityBindingConflictError) {
-		return describeBindingFailure(error, "this parser");
+		return describeBindingConflict(error);
 	}
 	if (error instanceof ApiError) {
 		return error.serverMessage ?? error.message;
 	}
-	return error instanceof Error ? error.message : undefined;
+	const nativeError = nativeErrorSchema.safeParse(error);
+	return nativeError.success ? nativeError.data.message : undefined;
 }
 
 /**
@@ -446,11 +453,13 @@ export function describeParseFailure(raw: string | null | undefined): string {
 		case "no_provider":
 			return "No document parser is installed. Get one from the Store, then re-parse.";
 		case "unsupported_format":
-			return `Nothing on this node reads this format. ${detail}`.trim();
+			return tl("Nothing on this node reads this format. {detail}", {
+				detail,
+			}).trim();
 		case "provider_timeout":
 			return "The parser ran out of time on this file. Try again.";
 		case "too_large":
-			return `Too large to read. ${detail}`.trim();
+			return tl("Too large to read. {detail}", { detail }).trim();
 		case "provider_error":
 			return detail || "The parser failed on this file.";
 		default:
@@ -458,13 +467,13 @@ export function describeParseFailure(raw: string | null | undefined): string {
 	}
 }
 
-/** True when a stored `parse_error` means the HOST has no Python interpreter —
+/** True when a stored `parse_error` means the HOST has no Python interpreter,
  *  the one failure that is about the machine, not the file, and so belongs in a
  *  space-level notice rather than only on one row. */
 export function isPythonMissingFailure(
 	raw: string | null | undefined
 ): boolean {
-	return typeof raw === "string" && raw.startsWith("python_missing:");
+	return raw?.startsWith("python_missing:") ?? false;
 }
 
 /** Display label for a `parse_backend_id`. `"builtin"` is Core's own text floor,

@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.4.0"
+version = "0.5.5"
 edition = "2021"
 rust-version = "1.77.2"
 
@@ -18,8 +18,26 @@ tauri-build = { version = "2.5.6", features = [] }
 # uses ~/.ryu-dev. Pair with `--config src-tauri/tauri.dev.conf.json` (distinct
 # bundle id + product name). OFF by default → release builds are byte-identical.
 dev-variant = []
+# Linux: reach USB security keys over HID (needs `libudev-dev` to build).
+# macOS and Windows always have their key backend.
+security-key-hid = ["ryu-security-key/native"]
 
 [dependencies]
+fs4 = "0.8.4"
+ryu-runtime-install = { path = "../../../crates/core/runtime-install" }
+# The data-dir layout (`layout::state_path`, `layout::secret_path`, …) shared with
+# Core, so Desktop reads and writes the same files Core does.
+ryu-sidecar-runtime = { path = "../../../crates/core/sidecar-runtime", features = ["peer-probe"] }
+# Seals the desktop's own stores (auth vault, license key, CLI-setup snapshots)
+# with a key held in the OS keychain (`desktop_seal.rs`). Default features keep
+# the keychain backend, the same `keyring` 3 the BYOK vault already links.
+ryu-crypto = { path = "../../../crates/core/crypto" }
+# Runs relayed WebAuthn ceremonies against the user's hardware security key
+# (`security_key_commands.rs`). The `native` key backends (CTAP2 over USB HID,
+# webauthn.dll) are enabled per target below; on Linux the HID backend links
+# libudev, so it is opt-in through the `security-key-hid` feature until the
+# Linux desktop builders install `libudev-dev`.
+ryu-security-key = { path = "../../../crates/core/security-key" }
 # `devtools` keeps Toggle DevTools / Inspect available when Developer Mode is
 # on in packaged builds (debug builds already enable the inspector).
 tauri = { version = "2.10.3", features = ["tray-icon", "macos-private-api", "image-png", "devtools"] }
@@ -43,14 +61,23 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 ghost-permissions = { path = "../../../crates/ghost/permissions" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml_edit = "0.22"
+ryu-gw-credentials = { path = "../../../crates/gateway/credentials" }
+# The protocol range the desktop accepts from a Core before it adopts it
+# (`core_protocol_gate.rs`).
+ryu-protocol = { path = "../../../crates/core/protocol" }
 sha2 = "0.10"
 hex = "0.4"
 log = "0.4"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 base64 = "0.22"
 minisign-verify = "0.2"
+# Verifies the publisher-signed SHA256SUMS that pins the managed runtime binaries
+# (`core/install/release_digests/signed_sums.rs`); the same crate Core verifies it with.
+ed25519-dalek = "2"
 semver = "1"
 tempfile = "3"
+getrandom = "0.3"
 tokio = { version = "1", features = ["full"] }
 dirs = "5"
 which = "7"
@@ -59,17 +86,35 @@ futures = { version = "0.3", default-features = false, features = ["executor"] }
 tracing = "0.1"
 sysinfo = { version = "0.33", features = ["system"] }
 tauri-plugin-autostart = "2.5.1"
+jsonc-parser = { version = "0.27.0", features = ["cst", "serde"] }
+json5 = "0.4"
+serde_yaml = "0.9"
+chrono = "0.4"
+# OS notifications with the sender's avatar image (see `os_notifications.rs`);
+# the same backend tauri-plugin-notification uses, without dropping the image.
+notify-rust = "4.18"
+# Encodes the window icon registered as the Windows toast icon
+# (`notification_identity.rs`); the same `png` Tauri links for `image-png`.
+png = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+ryu-security-key = { path = "../../../crates/core/security-key", features = ["native"] }
 keyring = { version = "3", features = ["windows-native"] }
 windows = { version = "0.59", features = [
     "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -78,6 +123,7 @@ windows = { version = "0.59", features = [
 # in the transparent shell (see `apply_macos_titlebar_mask` in lib.rs).
 # Pinned to 0.25 to share the same build decorum already links.
 [target.'cfg(target_os = "macos")'.dependencies]
+ryu-security-key = { path = "../../../crates/core/security-key", features = ["native"] }
 # AppKit's semantic NSVisualEffectView gives transparent Desktop surfaces a
 # native backdrop; the React layer decides which surfaces reveal it.
 window-vibrancy = "0.6"
@@ -92,3 +138,16 @@ objc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+# This crate is outside the root workspace, so the root manifest's profiles do
+# not apply here. Release builds use one codegen unit with fat LTO, which lets
+# the optimizer drop unused generic code across the ~1,300 dependency crates,
+# and strip the symbol table on macOS and Linux (Windows keeps symbols in the
+# PDB, which is not shipped). Desktop Rust does not report panics itself, so no
+# crash report loses frame names. `panic` stays "unwind": a panic in one async
+# command must fail only that command, not abort the app. If the release job
+# runs out of time or memory, use `lto = "thin"` first.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

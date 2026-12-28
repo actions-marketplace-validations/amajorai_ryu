@@ -13,7 +13,7 @@
 //
 // Why the window end is stored while it is still OPEN: it is written only when
 // the entitlement check succeeds. Were it written only once LAPSED, the very
-// first post-lapse launch would race that check — the updater would find no key,
+// first post-lapse launch would race that check, the updater would find no key,
 // send no cutoff, and auto-install one build past the ceiling. Storing it early
 // and applying the lapse test at READ time removes the race at zero cost.
 //
@@ -23,37 +23,35 @@
 // billing copy about a licence they do not own. Scoping on read makes sign-out,
 // full logout and account switching all correct without a single teardown call.
 //
-// KNOWN AND ACCEPTED — the one-launch staleness window. The record carries no
+// KNOWN AND ACCEPTED: the one-launch staleness window. The record carries no
 // freshness stamp, and the launch-time updater reads it synchronously before
 // `useEntitlement.resolve()` has re-fetched the entitlement. So on the FIRST
 // launch after an owner renews (or after they take a subscription, which exempts
 // them via `updatesWindowApplies`), the previous lapsed value can still clamp
 // that one check. It self-heals the moment the resolve lands and is corrected
 // for every later launch. This is deliberate: the alternative is either blocking
-// launch on a network round-trip, or expiring the record — which would drop the
+// launch on a network round-trip, or expiring the record, which would drop the
 // window exactly when an OFFLINE owner needs it, trading a one-launch clamp for
 // a fail-open hole. Renewing owners can force it immediately with the Check for
 // updates button in Settings, which re-reads after the resolve.
 
 import { updatesCutoffMs } from "@ryu/auth/lib/plans";
+import type { z } from "zod";
 import { getActiveUserId } from "@/lib/auth-client.ts";
 import { formatDate } from "@/src/lib/timezone.ts";
+import {
+	type NagRecord,
+	parseScopedUpdatesRecord,
+	updatesNagRecordSchema,
+	updatesWindowRecordSchema,
+	type WindowRecord,
+} from "./updates-window-records.ts";
 
 /** localStorage key: `{ accountId, windowEndsAt }` for the active account. */
 const UPDATES_WINDOW_KEY = "ryu.updates-window";
 
-/** localStorage key: `{ accountId, version }` — the last version nagged about. */
+/** localStorage key: `{ accountId, version }`, the last version nagged about. */
 const UPDATES_NAG_KEY = "ryu.updates-nag";
-
-interface WindowRecord {
-	accountId: string;
-	windowEndsAt: string;
-}
-
-interface NagRecord {
-	accountId: string;
-	version: string;
-}
 
 /**
  * Read a stored record and hand it back only when it belongs to the account that
@@ -61,25 +59,22 @@ interface NagRecord {
  * indistinguishable from "no record", which is the fail-open direction for every
  * caller below.
  */
-function readScopedRecord(key: string): Record<string, unknown> | null {
+function readScopedRecord<T extends { accountId: string }>(
+	key: string,
+	schema: z.ZodType<T>
+): T | null {
 	const activeId = getActiveUserId();
-	// No signed-in account means nothing can legitimately own the record; compare
-	// explicitly so a corrupted `accountId: null` cannot match.
 	if (activeId === null) {
 		return null;
 	}
 	try {
-		const raw = localStorage.getItem(key);
-		if (!raw) {
-			return null;
-		}
-		const parsed = JSON.parse(raw) as unknown;
-		if (typeof parsed !== "object" || parsed === null) {
-			return null;
-		}
-		const record = parsed as Record<string, unknown>;
-		return record.accountId === activeId ? record : null;
+		return parseScopedUpdatesRecord(
+			localStorage.getItem(key),
+			activeId,
+			schema
+		);
 	} catch {
+		// Unreadable storage reads as no record, which never restricts updates.
 		return null;
 	}
 }
@@ -109,12 +104,15 @@ export function setUpdatesWindow(windowEndsAtIso: string | null): void {
 /**
  * The active account's window end, or null when none is stored, the stored
  * record belongs to another account, or the value does not parse. NOT
- * lapse-aware — this is the date to DISPLAY.
+ * lapse-aware, this is the date to DISPLAY.
  */
 export function getUpdatesWindowEnd(): string | null {
-	const record = readScopedRecord(UPDATES_WINDOW_KEY);
+	const record = readScopedRecord(
+		UPDATES_WINDOW_KEY,
+		updatesWindowRecordSchema
+	);
 	const windowEndsAt = record?.windowEndsAt;
-	if (typeof windowEndsAt !== "string") {
+	if (windowEndsAt === undefined) {
 		return null;
 	}
 	// One corrupted date must not poison every later check, and it must never
@@ -138,7 +136,7 @@ export function getUpdatesCutoffMs(): number | null {
 /**
  * The cutoff to SEND to Core: the grace-inclusive instant, and only once the
  * window has actually lapsed. The skew grace is added exactly once, upstream in
- * `updatesCutoffMs` — never again here or downstream.
+ * `updatesCutoffMs`, never again here or downstream.
  */
 export function getUpdatesCutoff(): string | null {
 	const cutoffMs = getUpdatesCutoffMs();
@@ -160,11 +158,11 @@ export function formatUpdatesCutoff(iso: string): string {
 
 /**
  * Whether the lapsed-window prompt has already been shown for this version. One
- * prompt per newly-published version — not one per launch. Defaults to showing
+ * prompt per newly-published version, not one per launch. Defaults to showing
  * it: only an exact account + version match suppresses.
  */
 export function shouldNagForVersion(version: string): boolean {
-	const record = readScopedRecord(UPDATES_NAG_KEY);
+	const record = readScopedRecord(UPDATES_NAG_KEY, updatesNagRecordSchema);
 	return record?.version !== version;
 }
 

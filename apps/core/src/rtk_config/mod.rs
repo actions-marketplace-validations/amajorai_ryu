@@ -1,17 +1,17 @@
 //! RTK per-agent auto-wrap (Phase 2 of the `rtk` plugin).
 //!
-//! Phase 1 exposes RTK as an explicit `rtk.run` tool — now a fully declarative
+//! Phase 1 exposes RTK as an explicit `rtk.run` tool, now a fully declarative
 //! `command`-backend plugin (`plugins-store/plugins/rtk`, mirrored as the built-in
 //! manifest `plugins-store/plugins/rtk/manifest.json`, which Core includes directly); its native provider
 //! (`sidecar/mcp/rtk.rs`) was deleted. Phase 2, below, is NOT a tool and cannot be
-//! declarative, so it stays as Rust — including [`rtk_bin_path`]/[`is_available`],
+//! declarative, so it stays as Rust, including [`rtk_bin_path`]/[`is_available`],
 //! relocated here from the deleted provider (Phase 2 is their only consumer).
 //!
 //! Phase 2 makes RTK *transparent* for a Ryu-managed agent: when the user turns on
 //! the plugin's per-agent toggle, Core runs `rtk init --agent <id> --hook-only`
 //! against that agent's Ryu-owned config dir, installing RTK's PreToolUse hook so
 //! the agent's OWN shell commands (its `Bash` tool) are token-compressed
-//! automatically — with no per-call tool selection by the model.
+//! automatically, with no per-call tool selection by the model.
 //!
 //! This is the only way to reach an ACP agent's in-subprocess shell output: Core
 //! cannot filter it from the outside (the MCP bridge only sees Ryu-provided tool
@@ -45,16 +45,16 @@ static WRAP_CLAUDE: AtomicBool = AtomicBool::new(false);
 
 /// Resolve the `rtk` binary: `RYU_RTK_BIN` override first, else the first `rtk`
 /// (`rtk.exe` on Windows) found on `PATH`. Returns `None` when RTK is not
-/// installed — the detect-on-PATH, BYO posture (nothing downloaded).
+/// installed, the detect-on-PATH, BYO posture (nothing downloaded).
 ///
 /// Relocated verbatim from the deleted `sidecar/mcp/rtk.rs` provider: Phase-2
 /// auto-wrap (this module) is its only remaining consumer. The declarative
-/// `rtk.run` tool does NOT use this — the generic `command` backend resolves its
+/// `rtk.run` tool does NOT use this, the generic `command` backend resolves its
 /// bin through the Core command-tool allowlist (`RYU_COMMAND_TOOL_ALLOWLIST`).
 ///
 /// **Never feed this into the command-tool allowlist.** The PATH walk below is
-/// deliberately fuzzy — it exists so the BYO auto-wrap toggle can say "rtk is
-/// installed" for whatever `rtk` the user has — and its result is NOT a trusted
+/// deliberately fuzzy, it exists so the BYO auto-wrap toggle can say "rtk is
+/// installed" for whatever `rtk` the user has, and its result is NOT a trusted
 /// absolute target. `tool_exec::parse_command_allowlist` requires absolute,
 /// unshadowable paths precisely because an allowlisted bin is model-reachable;
 /// `tool_exec::trusted_builtin_bin_path` therefore resolves the `rtk` KEY from
@@ -69,10 +69,9 @@ pub fn rtk_bin_path() -> Option<PathBuf> {
     } else {
         "rtk"
     };
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join(exe))
-        .find(|candidate| candidate.exists())
+    // Shared `PATH` walk: skips directories and (on unix) non-executable files,
+    // so a stray non-executable `rtk` cannot shadow a real one later on `PATH`.
+    crate::sidecar::manifest_sidecar::which_on_path(exe)
 }
 
 /// True when an `rtk` binary is resolvable (the auto-wrap availability check).
@@ -181,7 +180,7 @@ pub async fn configure(agent: WrapAgent, enable: bool) -> anyhow::Result<()> {
     cmd.args(init_args(agent, enable));
 
     // Point rtk at the agent's Ryu-owned config dir so its hook patches the same
-    // config the managed agent reads — never the user's default agent config.
+    // config the managed agent reads, never the user's default agent config.
     match agent {
         WrapAgent::Pi => {
             cmd.env("PI_CODING_AGENT_DIR", crate::pi_config::config_dir_str());
@@ -245,7 +244,7 @@ pub fn set_exclude_commands(raw: &str) -> anyhow::Result<()> {
     let excludes = parse_excludes(raw);
 
     // Start from the existing config (or an empty table) so we only touch the one
-    // key — never clobber the user's other RTK settings.
+    // key, never clobber the user's other RTK settings.
     let mut root: toml::Value = match std::fs::read_to_string(&path) {
         Ok(s) => toml::from_str(&s).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new())),
         Err(_) => toml::Value::Table(toml::map::Map::new()),

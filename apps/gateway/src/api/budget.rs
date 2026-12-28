@@ -6,12 +6,12 @@
 //! had no HTTP read surface, so the desktop could not show spend (P2 #1).
 //!
 //! Auth: the SAME admin gate as `GET /v1/config` and `GET /v1/audit`
-//! ([`crate::api::config::require_local_admin`]) — per-identity spend is
+//! ([`crate::api::config::require_local_admin`]), per-identity spend is
 //! tenant-scoped and sensitive, unlike the ungated aggregate `/metrics`. The
 //! master key always passes; otherwise only a loopback peer under the
 //! zero-config dev posture (the Core-proxy path).
 //!
-//! There is no per-org *spend* number here — org budgets are a control-plane
+//! There is no per-org *spend* number here, org budgets are a control-plane
 //! wallet, and what the node caches is the balance the last debit reported, not
 //! a running total. The three charged-spend scopes the built-in enforcer keeps
 //! (users / agents / sessions) are what this returns; the remaining balance is
@@ -55,7 +55,7 @@ fn filter_scope(
     }
 }
 
-/// `GET /v1/budget/spend` — live per-scope charged spend in micro-USD.
+/// `GET /v1/budget/spend`: live per-scope charged spend in micro-USD.
 ///
 /// Returns `{ users, agents, sessions }` maps of id → lifetime charged micro-USD,
 /// plus the configured limits so the desktop can render
@@ -139,6 +139,13 @@ pub struct ToolChargeBody {
     pub estimated: bool,
     #[serde(default)]
     pub task_label: Option<String>,
+    /// Provider-verified execution facts. Only accepted on this trusted route.
+    #[serde(default, rename = "composioUsage")]
+    pub composio_usage: Option<ryu_gw_contracts::composio_billing::ComposioUsage>,
+    #[serde(default, rename = "composioAccountingUnavailable")]
+    pub composio_accounting_unavailable: bool,
+    #[serde(default, rename = "authorizeOnly")]
+    pub authorize_only: bool,
 }
 
 fn normalized_tool_provider(value: Option<&str>) -> Result<&'static str, &'static str> {
@@ -149,7 +156,7 @@ fn normalized_tool_provider(value: Option<&str>) -> Result<&'static str, &'stati
     }
 }
 
-/// `POST /v1/budget/charge` — record a tool charge that was executed outside
+/// `POST /v1/budget/charge`: record a tool charge that was executed outside
 /// the Gateway's OpenAI tool loop. This remains a narrow internal endpoint: it
 /// accepts the legacy Composio count shape plus the provider-neutral Treg
 /// attribution shape, and delegates category filtering, local counters, markup,
@@ -176,21 +183,95 @@ pub async fn charge_tool(
         .key_config
         .as_ref()
         .is_some_and(|config| config.trusted_forwarder);
-    let trusted_agent_route = !ctx.is_master_key
+    let core_forwarded_dynamic = !ctx.is_master_key
         && ctx.key_config.is_none()
         && ctx.org_id.is_some()
-        && ctx.agent_id.is_some()
-        && body.agent_proof.is_some();
-    if !ctx.is_master_key && !trusted_forwarder && !trusted_agent_route {
+        && crate::pipeline::has_core_proof_key(&state, &headers, ctx.org_id.as_deref()).await?;
+    if core_forwarded_dynamic
+        && body
+            .org_id
+            .as_deref()
+            .is_some_and(|org_id| Some(org_id) != ctx.org_id.as_deref())
+    {
         return Err(GatewayError::Unauthorized(
-            "tool budget charges require a master key, trusted forwarder, or Core agent proof"
-                .to_owned(),
+            "Core charge organization does not match the relay credential".to_owned(),
+        ));
+    }
+    crate::pipeline::org_core_relay::require_forwarder_org(&ctx, body.org_id.as_deref())?;
+    let tenant_authorization_read = body.authorize_only && ctx.org_id.is_some();
+    if !may_accept_tool_charge(&ctx, trusted_forwarder, core_forwarded_dynamic)
+        && !tenant_authorization_read
+    {
+        return Err(GatewayError::Unauthorized(
+            "tool budget charges require a master key or trusted Core forwarder".to_owned(),
         ));
     }
 
     let provider = normalized_tool_provider(body.provider.as_deref())
         .map_err(|message| GatewayError::BadRequest(message.to_owned()))?;
+    if body.authorize_only {
+        let authorization_org = if ctx.is_master_key || trusted_forwarder {
+            body.org_id.as_deref().or(ctx.org_id.as_deref())
+        } else {
+            ctx.org_id.as_deref()
+        };
+        // A dynamic tenant whose balance the control plane could not read is
+        // unknown, not funded: refuse managed tool spend like the debit gate.
+        if ctx.credit_accounting_unavailable
+            || authorization_org
+                .is_some_and(|org_id| state.wallet.is_org_accounting_unavailable(org_id))
+        {
+            return Err(GatewayError::AccountingUnavailable);
+        }
+        return Ok(Json(json!({"accepted":true,"authorized":true})));
+    }
 
+    if body.composio_usage.is_some() && (provider != "composio" || body.cost_micro_usd.is_some()) {
+        return Err(GatewayError::BadRequest(
+            "composioUsage requires Composio and cannot be combined with a total cost".to_owned(),
+        ));
+    }
+    let composio_charge = body
+        .composio_usage
+        .as_ref()
+        .map(|usage| {
+            ryu_gw_contracts::composio_billing::price_composio_usage(
+                usage,
+                &state.config.composio.billing,
+                body.tool_calls,
+            )
+        })
+        .transpose()
+        .map_err(|message| GatewayError::BadRequest(message.to_owned()))?;
+    let cost_micro_usd = composio_charge
+        .as_ref()
+        .map(|charge| charge.total_micro_usd)
+        .or(body.cost_micro_usd);
+    let task_label = body
+        .composio_usage
+        .as_ref()
+        .map(|usage| {
+            let kind = match usage.kind {
+                ryu_gw_contracts::composio_billing::ComposioUsageKind::TriggerEvent => {
+                    "delivered trigger event(s)"
+                }
+                ryu_gw_contracts::composio_billing::ComposioUsageKind::Meta => "meta operation(s)",
+                ryu_gw_contracts::composio_billing::ComposioUsageKind::ToolCall => "tool call(s)",
+            };
+            let charge = composio_charge.as_ref().expect("priced usage");
+            format!(
+                "{} Composio {kind}; base {}, add-ons {}, premium {} micro-USD",
+                body.tool_calls,
+                charge.base_micro_usd,
+                charge.addons_micro_usd,
+                charge.premium_micro_usd
+            )
+        })
+        .or(body.task_label);
+
+    // Org limits attribute to the verified request identity only; the body's
+    // forwarded identity fields never pick which org caps are charged.
+    let org_limit_subject = crate::org_limits::subject_for(&ctx);
     let user_id = if ctx.key_config.is_none() && !ctx.is_master_key {
         ctx.user_id
     } else {
@@ -207,8 +288,22 @@ pub async fn charge_tool(
     } else {
         ctx.org_id.as_deref()
     };
+    if body.composio_accounting_unavailable {
+        if provider != "composio" {
+            return Err(GatewayError::BadRequest(
+                "Invalid accounting provider".to_owned(),
+            ));
+        }
+        if let Some(org_id) = org_id {
+            state.wallet.set_org_accounting_unavailable(org_id, true);
+        }
+        return Err(GatewayError::ProviderError(
+            "Composio execution completed but its billing receipt is unavailable; reconcile before further managed spend".to_owned(),
+        ));
+    }
     crate::pipeline::spawn_external_tool_debit_for_ids(
         &state,
+        &ctx.owner_binding,
         user_id.as_deref(),
         agent_id.as_deref(),
         session_id.as_deref(),
@@ -217,11 +312,16 @@ pub async fn charge_tool(
         ctx.managed_inference,
         provider,
         body.tool_id.as_deref(),
-        body.cost_micro_usd,
-        body.transaction_id.as_deref(),
+        cost_micro_usd,
+        crate::pipeline::ledger_transaction_id(
+            provider,
+            composio_charge.is_some(),
+            body.transaction_id.as_deref(),
+        ),
         body.estimated,
-        body.task_label.as_deref(),
+        task_label.as_deref(),
         body.tool_calls,
+        org_limit_subject.as_ref(),
     );
 
     Ok(Json(json!({
@@ -229,10 +329,19 @@ pub async fn charge_tool(
         "tool_calls": body.tool_calls,
         "provider": provider,
         "tool_id": body.tool_id,
-        "cost_micro_usd": body.cost_micro_usd,
+        "cost_micro_usd": cost_micro_usd,
+        "composioCharge": composio_charge,
         "currency": "USD",
         "unit": "micro_usd",
     })))
+}
+
+fn may_accept_tool_charge(
+    ctx: &crate::pipeline::RequestContext,
+    trusted_forwarder: bool,
+    core_forwarded_dynamic: bool,
+) -> bool {
+    ctx.is_master_key || trusted_forwarder || core_forwarded_dynamic
 }
 
 /// Optional org scope for `GET /v1/wallet`.
@@ -243,11 +352,11 @@ pub struct WalletQuery {
     pub org_id: Option<String>,
 }
 
-/// `GET /v1/wallet` — the org's remaining Ryu $ balance, as last reported by the
+/// `GET /v1/wallet`: the org's remaining Ryu $ balance, as last reported by the
 /// control plane on a metered call.
 ///
 /// This exists so Core's threshold fallback rules ("under $5, use the cheap
-/// model") have a number to test. Core cannot read the wallet itself — it holds
+/// model") have a number to test. Core cannot read the wallet itself, it holds
 /// no control-plane session, the balance is an org-level billing fact, and the
 /// desktop reads it with the user's own Better-Auth token. The Gateway, however,
 /// relearns the authoritative figure on every billed request via its debit hook.
@@ -257,9 +366,9 @@ pub struct WalletQuery {
 /// `balance_micro_usd` is **null** when no debit has resolved a balance on this
 /// node yet (or when several orgs are cached and no `org_id` was given). Null
 /// means *unknown*, and Core's evaluator treats an unknown signal as a reason to
-/// abstain — never as "you are out of money".
+/// abstain, never as "you are out of money".
 ///
-/// Auth: the same local-admin gate as [`get_spend`] — a wallet balance is
+/// Auth: the same local-admin gate as [`get_spend`], a wallet balance is
 /// tenant-scoped billing data, not an aggregate metric.
 pub async fn get_wallet(
     State(state): State<SharedState>,
@@ -300,45 +409,13 @@ pub async fn get_wallet(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
+#[path = "budget_charge_tests.rs"]
+mod tests;
 
-    #[test]
-    fn filter_scope_narrows_to_single_id() {
-        let mut m = HashMap::new();
-        m.insert("a".to_string(), 10u64);
-        m.insert("b".to_string(), 20u64);
-        // No filter ⇒ full map.
-        let full = filter_scope(m.clone(), &None);
-        assert_eq!(full.len(), 2);
-        // Filter ⇒ only the requested id.
-        let one = filter_scope(m, &Some("a".to_string()));
-        assert_eq!(one.len(), 1);
-        assert_eq!(one.get("a"), Some(&10));
-    }
+#[cfg(test)]
+#[path = "budget_wallet_tests.rs"]
+mod wallet_tests;
 
-    #[test]
-    fn filter_scope_missing_id_is_empty() {
-        let mut m = HashMap::new();
-        m.insert("a".to_string(), 10u64);
-        let none = filter_scope(m, &Some("zzz".to_string()));
-        assert!(none.is_empty());
-    }
-
-    #[test]
-    fn legacy_charge_defaults_to_composio() {
-        assert_eq!(normalized_tool_provider(None), Ok("composio"));
-        assert_eq!(normalized_tool_provider(Some("  ")), Ok("composio"));
-        assert_eq!(normalized_tool_provider(Some("composio")), Ok("composio"));
-    }
-
-    #[test]
-    fn treg_charge_is_accepted_and_unknown_provider_is_rejected() {
-        assert_eq!(normalized_tool_provider(Some("treg")), Ok("treg"));
-        assert_eq!(
-            normalized_tool_provider(Some("other")),
-            Err("unsupported external tool provider")
-        );
-    }
-}
+#[cfg(test)]
+#[path = "budget_spend_tests.rs"]
+mod spend_tests;

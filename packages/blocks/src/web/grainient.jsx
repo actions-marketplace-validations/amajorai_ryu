@@ -232,7 +232,11 @@ const Grainient = ({
 		const io = new IntersectionObserver(
 			([entry]) => {
 				isVisible = entry.isIntersecting;
-				isVisible ? tryStart() : tryStop();
+				if (isVisible) {
+					tryStart();
+				} else {
+					tryStop();
+				}
 			},
 			{ threshold: 0 }
 		);
@@ -240,7 +244,11 @@ const Grainient = ({
 
 		const onVisibility = () => {
 			isPageVisible = !document.hidden;
-			isPageVisible ? tryStart() : tryStop();
+			if (isPageVisible) {
+				tryStart();
+			} else {
+				tryStop();
+			}
 		};
 		document.addEventListener("visibilitychange", onVisibility);
 
@@ -260,7 +268,7 @@ const Grainient = ({
 		};
 	}, []); // renderer created once
 
-	// Effect 2: sync props to uniforms — zero GPU cost, no teardown
+	// Effect 2: sync props to uniforms, zero GPU cost, no teardown
 	useEffect(() => {
 		const container = containerRef.current;
 		if (!container) {

@@ -1,13 +1,13 @@
 // The island's command surface: a Cmd+K-style palette that morphs into a mini
 // chat, rendered inside the expanded island. It is the merged-in replacement for
-// the old standalone `apps/command` "Golden Gate" bar — same shared @ryu/blocks
+// the old standalone `apps/command` "Golden Gate" bar, same shared @ryu/blocks
 // command-bar shell + @ryu/command palette/chat, but hosted in the island window
 // and talking to Core through `window.island`.
 //
 // It owns all Core access here (agents/conversations + the injected IPC
 // transport) and reuses the island's existing agent preference (`island-agents`,
 // the `voiceAgent` slot) so the command chat routes to the same agent as the
-// island's other chat surfaces — one ambient surface, one agent choice.
+// island's other chat surfaces, one ambient surface, one agent choice.
 
 import { CommandBar as CommandBarShell } from "@ryu/blocks/command/command-bar";
 // The pure routing engine is re-exported from the `smart-bar` block (the bundler
@@ -15,6 +15,7 @@ import { CommandBar as CommandBarShell } from "@ryu/blocks/command/command-bar";
 // map's resolvable set). We only use `route`/`SmartIntent`, not the component.
 import { route, type SmartIntent } from "@ryu/blocks/extension/smart-bar";
 import type { CommandAction } from "@ryu/command/types";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import {
 	type KeyboardEvent,
 	useCallback,
@@ -37,19 +38,21 @@ function newConversationId(): string {
 const MAX_RECENT = 6;
 
 /** A readable row title for a smart-bar intent (Dia/Chrome-style suggestion). */
-function intentTitle(intent: SmartIntent): string {
+function intentTitle(intent: SmartIntent, tl: LiteralMessage): string {
 	switch (intent.kind) {
 		case "navigate":
 		case "bang":
 		case "mention":
 			return intent.label;
 		case "search":
-			return `Search the web for "${intent.query}"`;
+			return tl('Search the web for "{query}"', { query: intent.query });
 		case "skill":
-			return intent.name ? `Run /${intent.name}` : "Pick a skill";
+			return intent.name
+				? tl("Run /{name}", { name: intent.name })
+				: "Pick a skill";
 		default:
 			return intent.prompt.trim().length > 0
-				? `Ask Ryu: "${intent.prompt}"`
+				? tl('Ask Ryu: "{prompt}"', { prompt: intent.prompt })
 				: "Ask Ryu…";
 	}
 }
@@ -105,6 +108,7 @@ function matchesQuery(haystack: string, query: string): boolean {
 
 export function IslandCommand() {
 	const setState = useIslandState((store) => store.setState);
+	const tl = useLiteralMessages();
 
 	const [mode, setMode] = useState<Mode>("palette");
 	const [search, setSearch] = useState("");
@@ -190,19 +194,19 @@ export function IslandCommand() {
 	// the web / ask Ryu / run a skill / @mention), shown first as deterministic
 	// suggestion rows, then the static agents/recents/new-chat rows narrowed to the
 	// query. cmdk's own fuzzy filter is bypassed (`shouldFilter={false}` below) so
-	// the order — best guess on top — is exactly this list.
+	// the order (best guess on top) is exactly this list.
 	const actions = useMemo<CommandAction[]>(() => {
 		const trimmed = search.trim();
 		const items: CommandAction[] = [];
 
 		if (trimmed.length > 0) {
-			const { primary, alternatives } = route(trimmed);
+			const { primary, alternatives } = route(trimmed, tl);
 			let index = 0;
 			for (const intent of [primary, ...alternatives]) {
 				items.push({
 					id: `intent-${index}`,
 					group: "Suggestions",
-					title: intentTitle(intent),
+					title: intentTitle(intent, tl),
 					trailing: intentHint(intent),
 					value: `intent-${index}`,
 					onSelect: () => runIntent(intent),
@@ -255,7 +259,7 @@ export function IslandCommand() {
 		});
 
 		return items;
-	}, [search, agents, conversations, startChat, runIntent]);
+	}, [search, agents, conversations, startChat, runIntent, tl]);
 
 	const onPaletteKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
 		if (event.key === "Escape") {

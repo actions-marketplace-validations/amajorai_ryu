@@ -8,7 +8,7 @@
 // The server computes WHAT to pitch (ranked `UpsellCard`s from
 // `selectUpsellCards`); this modal only renders them. The caller (the launch
 // show-cadence in entitlement-context) decides WHEN to show and passes the
-// already-fetched, non-empty cards in — so the modal never flashes an empty
+// already-fetched, non-empty cards in, so the modal never flashes an empty
 // state. On show it stamps the server-side `lastUpsellShownAt` so it will not
 // re-fire for ~7 days (or across the user's other devices).
 //
@@ -16,10 +16,9 @@
 // PaywallModal with plans + license-key entry); this modal is the gentle nudge,
 // that one is the checkout surface.
 
-import { SparklesIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import type { UpsellCard } from "@ryu/auth/lib/upsell";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -27,9 +26,10 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
+} from "@ryu/ui/components/dialog.tsx";
 import { useEffect, useRef } from "react";
 import { markUpsellConverted, markUpsellShown } from "@/src/lib/api/upsell.ts";
+import { upsellCardCopy } from "./upsell-card-copy.ts";
 
 interface UpsellModalProps {
 	/** The ranked pitch cards to render (guaranteed non-empty by the caller). */
@@ -47,12 +47,15 @@ export function UpsellModal({
 	onOpenChange,
 	onUpgrade,
 }: UpsellModalProps) {
+	const tl = useLiteralMessages();
 	// Stamp `lastUpsellShownAt` once per open transition (not on every render), so
 	// the cadence gap starts the moment the user actually sees the pitch.
 	const stampedRef = useRef(false);
 	useEffect(() => {
 		if (open && !stampedRef.current && cards.length > 0) {
 			stampedRef.current = true;
+			// Best-effort cadence stamp: if it fails the pitch may simply show again
+			// sooner, which the person can dismiss, so there is nothing to report.
 			markUpsellShown(cards.map((c) => c.id)).catch(() => undefined);
 		}
 		if (!open) {
@@ -61,8 +64,9 @@ export function UpsellModal({
 	}, [open, cards]);
 
 	const handleUpgrade = () => {
-		// Click-through intent signal (NOT a purchase — Polar attributes the real
+		// Click-through intent signal (NOT a purchase, Polar attributes the real
 		// conversion server-side). Fire-and-forget, then hand off to the paywall.
+		// An analytics signal only; losing it never blocks the paywall hand-off.
 		markUpsellConverted(cards.map((c) => c.id)).catch(() => undefined);
 		onOpenChange(false);
 		onUpgrade();
@@ -72,32 +76,29 @@ export function UpsellModal({
 		<Dialog onOpenChange={onOpenChange} open={open}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
-					<div className="flex items-center gap-2">
-						<HugeiconsIcon
-							className="text-status-warning"
-							icon={SparklesIcon}
-							strokeWidth={2}
-						/>
-						<DialogTitle>You're getting a lot out of Ryu</DialogTitle>
-					</div>
+					<DialogTitle>{tl("You're getting a lot out of Ryu")}</DialogTitle>
 					<DialogDescription>
-						Here's what you've built so far. Upgrade to Pro to keep it growing
-						with cloud sync, parallel runs, and Ryu-managed inference.
+						{tl(
+							"Here's what you've built so far. Upgrade to Pro to keep it growing with cloud sync, parallel runs, and Ryu-managed inference."
+						)}
 					</DialogDescription>
 				</DialogHeader>
 
-				<ul className="flex flex-col gap-2">
-					{cards.map((card) => (
-						<li
-							className="flex flex-col gap-0.5 rounded-lg border bg-muted/40 px-3 py-2.5"
-							key={card.id}
-						>
-							<span className="font-medium text-sm">{card.headline}</span>
-							<span className="text-muted-foreground text-xs">
-								{card.subtext}
-							</span>
-						</li>
-					))}
+				<ul className="flex flex-col gap-1.5">
+					{cards.map((card) => {
+						const copy = upsellCardCopy(card, tl);
+						return (
+							<li
+								className="flex flex-col gap-0.5 rounded-lg bg-muted/60 px-3 py-2.5"
+								key={card.id}
+							>
+								<span className="font-medium text-sm">{copy.headline}</span>
+								<span className="text-(length:--text-detail) text-muted-foreground leading-(--text-detail--line-height)">
+									{copy.subtext}
+								</span>
+							</li>
+						);
+					})}
 				</ul>
 
 				<DialogFooter>
@@ -106,10 +107,10 @@ export function UpsellModal({
 						type="button"
 						variant="ghost"
 					>
-						Maybe later
+						{tl("Maybe later")}
 					</Button>
-					<Button onClick={handleUpgrade} type="button">
-						Upgrade to Pro
+					<Button onClick={handleUpgrade} type="button" variant="mono">
+						{tl("Upgrade to Pro")}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

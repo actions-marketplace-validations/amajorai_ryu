@@ -18,7 +18,13 @@ import {
 } from "@/src/contexts/TitleBarContext.tsx";
 import { RouteOutlet } from "@/src/contributions/RouteOutlet.tsx";
 import { contributionRegistry } from "@/src/contributions/registry.ts";
+import { sealedLocalStorage } from "@/src/lib/content-seal.ts";
 import "../../src/index.css";
+import { useProductModeStore } from "../../src/lib/product-mode.ts";
+
+// OS is rollout-flagged (off by default) and this proof exercises it, so switch
+// it on as the app's flag sync (ProductModeAccessSync) would.
+useProductModeStore.getState().setOsAccess(true);
 
 localStorage.setItem("ryu:product-mode", "os");
 localStorage.setItem("ryu_startup_behavior", "restore");
@@ -32,6 +38,11 @@ localStorage.setItem(
 		})),
 	})
 );
+// The session snapshot is sealed (content-seal.ts): plaintext
+// `ryu_session_tabs` is never written back, so expose the app's own reader.
+Object.defineProperty(window, "__readSessionTabs", {
+	value: () => sealedLocalStorage.getItem("ryu_session_tabs"),
+});
 const nativeFetch = window.fetch.bind(window);
 window.fetch = (input, init) => {
 	const url = input instanceof Request ? input.url : String(input);
@@ -210,11 +221,12 @@ function Shell() {
 						<CurrentTabIdProvider tabId={tab.id}>
 							{tab.unloaded ? null : (
 								<div
-									className="absolute inset-0"
+									className={
+										tab.id === activeTabId
+											? "absolute inset-0"
+											: "absolute inset-0 hidden"
+									}
 									data-pane={tab.id}
-									style={{
-										display: tab.id === activeTabId ? undefined : "none",
-									}}
 								>
 									<RouteOutlet onClose={() => closeTab(tab.id)} tab={tab} />
 								</div>

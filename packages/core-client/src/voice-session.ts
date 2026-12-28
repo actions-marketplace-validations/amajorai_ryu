@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // packages/core-client/src/voice-session.ts
 //
-// Shared client for Core's realtime voice mode (`GET /api/voice/ws`) — the
+// Shared client for Core's realtime voice mode (`GET /api/voice/ws`), the
 // ChatGPT-style continuous voice loop. One transport for every renderer surface
 // (desktop Tauri webview, island Electron renderer): capture mic → stream 16 kHz
 // PCM16 up, receive control frames + WAV audio down, play it, and stop instantly
@@ -25,22 +25,31 @@
 
 import {
 	parseVoiceServerMsg,
+	type RvpCallEnded,
+	type VoiceClientMsg,
 	type VoiceServerMsg,
 	type VoiceState,
+	voiceServerMsgSchema,
 } from "@ryuhq/protocol/voice";
+import { z } from "zod";
 import {
-	appendWebSocketTicket,
 	type ApiTarget,
 	apiUrl,
+	appendWebSocketTicket,
 	requestWebSocketTicket,
 } from "./client.ts";
+import { audioLevel, downsample, floatToPcm16 } from "./voice-pcm.ts";
+import {
+	startVoiceRingback,
+	type VoiceRingbackFactory,
+} from "./voice-ringback.ts";
+
+export type { VoiceRingbackFactory } from "./voice-ringback.ts";
 
 /** Rate the server's VAD + STT expect; the client resamples the mic to this. */
 const TARGET_SAMPLE_RATE = 16_000;
-/** ScriptProcessor buffer size (frames). 4096 ≈ 85 ms @ 48 kHz — low latency. */
+/** ScriptProcessor buffer size (frames). 4096 ≈ 85 ms @ 48 kHz, low latency. */
 const CAPTURE_BUFFER_SIZE = 4096;
-/** Visual gain applied to the mic RMS before it reaches the UI (0..1). */
-const AUDIO_LEVEL_GAIN = 5;
 /** `WebSocket.OPEN`. */
 const WEBSOCKET_OPEN = 1;
 
@@ -48,6 +57,8 @@ const WEBSOCKET_OPEN = 1;
 export interface VoiceSessionHandlers {
 	/** Normalized mic RMS level for the current capture frame (0..1). */
 	onAudioLevel?: (level: number) => void;
+	/** Core saved the user-side call summary. */
+	onCallEnded?: (summary: RvpCallEnded) => void;
 	/** Assistant turn ended. */
 	onChatEnd?: (conversationId: string) => void;
 	/** Socket closed. */
@@ -58,6 +69,8 @@ export interface VoiceSessionHandlers {
 	onError?: (code: string, message: string) => void;
 	/** Socket opened + session started. */
 	onOpen?: () => void;
+	/** Core accepted the call. */
+	onReady?: () => void;
 	/** VAD detected the user's speech onset. */
 	onSpeechStart?: () => void;
 	/** Turn-phase change (idle/listening/thinking/speaking) for the UI. */
@@ -74,6 +87,8 @@ export interface VoiceSessionOptions {
 	handlers?: VoiceSessionHandlers;
 	/** The user-identity JWT (Better Auth). Omit for the local user. */
 	jwt?: string | null;
+	/** Ring while connecting. Omit = built-in ringback; false = silent; factory = custom. */
+	ringback?: VoiceRingbackFactory | false;
 	/** STT engine hint (`"whisper"` | `"audiocpp"` | `"parakeet"`). */
 	sttEngine?: string;
 	/** TTS engine hint (`"outetts"` | a RyuTTS engine id). */
@@ -87,50 +102,6 @@ export function voiceWsUrl(target: ApiTarget, _jwt?: string | null): string {
 	const url = new URL(apiUrl(target, "/api/voice/ws"));
 	url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 	return url.toString();
-}
-
-/** Downsample mono Float32 PCM to the target rate (linear interpolation). */
-function downsample(
-	input: Float32Array,
-	inRate: number,
-	outRate: number
-): Float32Array {
-	if (outRate >= inRate) {
-		return input;
-	}
-	const ratio = inRate / outRate;
-	const outLength = Math.floor(input.length / ratio);
-	const out = new Float32Array(outLength);
-	for (let i = 0; i < outLength; i++) {
-		const pos = i * ratio;
-		const idx = Math.floor(pos);
-		const frac = pos - idx;
-		const a = input[idx] ?? 0;
-		const b = input[idx + 1] ?? a;
-		out[i] = a + (b - a) * frac;
-	}
-	return out;
-}
-
-/** Convert mono Float32 (−1..1) to little-endian PCM16 bytes. */
-function floatToPcm16(samples: Float32Array): ArrayBuffer {
-	const buffer = new ArrayBuffer(samples.length * 2);
-	const view = new DataView(buffer);
-	for (let i = 0; i < samples.length; i++) {
-		const s = Math.max(-1, Math.min(1, samples[i] ?? 0));
-		view.setInt16(i * 2, s < 0 ? s * 0x80_00 : s * 0x7f_ff, true);
-	}
-	return buffer;
-}
-
-/** Convert one mono Float32 frame into a visual-friendly normalized RMS level. */
-function audioLevel(samples: Float32Array): number {
-	let sumSquares = 0;
-	for (const sample of samples) {
-		sumSquares += sample * sample;
-	}
-	const rms = Math.sqrt(sumSquares / (samples.length || 1));
-	return Math.min(1, rms * AUDIO_LEVEL_GAIN);
 }
 
 /**
@@ -151,6 +122,11 @@ export class VoiceSessionConnection {
 	private source: MediaStreamAudioSourceNode | null = null;
 	private processor: ScriptProcessorNode | null = null;
 	private muted = false;
+	private closed = false;
+	private ending = false;
+	private summaryReceived = false;
+	private stopRingback: (() => void) | null = null;
+	private endTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Playback queue (sequential WAV sentences).
 	private playbackCtx: AudioContext | null = null;
@@ -170,15 +146,32 @@ export class VoiceSessionConnection {
 			return;
 		}
 		this.muted = false;
-		// Acquire the mic first — with AEC/NS/AGC so the assistant's own TTS output
+		if (this.closed) {
+			return;
+		}
+		this.startRinging();
+		// Acquire the mic first, with AEC/NS/AGC so the assistant's own TTS output
 		// doesn't feed back into the mic and cause false barge-in.
-		this.mic = await navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		});
+		let mic: MediaStream;
+		try {
+			mic = await navigator.mediaDevices.getUserMedia({
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					autoGainControl: true,
+				},
+			});
+		} catch (error) {
+			this.stopRinging();
+			throw error;
+		}
+		if (this.closed) {
+			for (const track of mic.getTracks()) {
+				track.stop();
+			}
+			return;
+		}
+		this.mic = mic;
 
 		let ticket: string;
 		try {
@@ -187,8 +180,12 @@ export class VoiceSessionConnection {
 				route: "voice",
 			});
 		} catch (error) {
+			this.stopRinging();
 			this.teardownAudio();
 			throw error;
+		}
+		if (this.closed) {
+			return;
 		}
 
 		const socket = new WebSocket(appendWebSocketTicket(this.url, ticket));
@@ -198,15 +195,32 @@ export class VoiceSessionConnection {
 
 		socket.onopen = () => {
 			this.sendStart();
-			this.startCapture();
 			handlers?.onOpen?.();
 		};
 		socket.onmessage = (event) => this.dispatch(event);
 		socket.onclose = () => {
+			this.closed = true;
+			this.socket = null;
+			this.stopRinging();
+			if (this.endTimer) {
+				clearTimeout(this.endTimer);
+			}
+			this.stopPlayback();
 			this.teardownAudio();
 			handlers?.onClose?.();
 		};
-		socket.onerror = () => handlers?.onError?.("socket", "voice socket error");
+		socket.onerror = () => {
+			this.stopRinging();
+			// Hanging up a still-connecting socket closes it at once, and that
+			// close fires `error` by spec: not a transport failure to surface.
+			// A failure after hanging up an open call (while waiting for the
+			// summary) is still reported, like a server `error` frame then.
+			if (this.closed) {
+				return;
+			}
+			handlers?.onError?.("socket", "voice socket error");
+			this.close();
+		};
 	}
 
 	/** Send a typed message (fallback path; runs a turn without STT). */
@@ -230,10 +244,38 @@ export class VoiceSessionConnection {
 
 	/** Close the socket and tear down the mic + playback graph. */
 	close(): void {
+		if (this.closed || this.ending) {
+			return;
+		}
+		this.ending = true;
+		this.stopRinging();
 		this.stopPlayback();
 		this.teardownAudio();
+		if (this.socket?.readyState === WEBSOCKET_OPEN) {
+			this.sendJson({ type: "end" });
+			// Older nodes may not understand `end`; release the socket regardless.
+			this.endTimer = setTimeout(() => this.socket?.close(), 5000);
+			return;
+		}
+		this.closed = true;
 		this.socket?.close();
 		this.socket = null;
+	}
+
+	private startRinging(): void {
+		const { ringback } = this.options;
+		const ring = ringback === undefined ? startVoiceRingback : ringback;
+		try {
+			this.stopRingback = ring ? ring() : null;
+		} catch {
+			// A failing custom ring must never block the call itself.
+			this.stopRingback = null;
+		}
+	}
+
+	private stopRinging(): void {
+		this.stopRingback?.();
+		this.stopRingback = null;
 	}
 
 	// ── Uplink: mic capture ──────────────────────────────────────────────────
@@ -293,7 +335,7 @@ export class VoiceSessionConnection {
 		this.mic = null;
 		if (this.audioCtx && this.audioCtx.state !== "closed") {
 			this.audioCtx.close().catch(() => {
-				// Context already closing/closed — nothing to do.
+				// Context already closing/closed: nothing to do.
 			});
 		}
 		this.audioCtx = null;
@@ -304,20 +346,46 @@ export class VoiceSessionConnection {
 
 	private dispatch(event: MessageEvent): void {
 		if (event.data instanceof ArrayBuffer) {
+			if (this.ending || this.closed) {
+				return;
+			}
 			this.enqueueAudio(event.data);
 			return;
 		}
-		if (typeof event.data === "string") {
-			const msg = parseVoiceServerMsg(event.data);
-			if (msg) {
-				this.dispatchControl(msg);
+		const controlFrame = z.string().safeParse(event.data);
+		if (controlFrame.success) {
+			const supported = voiceServerMsgSchema.safeParse(
+				parseVoiceServerMsg(controlFrame.data)
+			);
+			if (supported.success) {
+				this.dispatchControl(supported.data);
 			}
 		}
 	}
 
 	private dispatchControl(msg: VoiceServerMsg): void {
 		const h = this.options.handlers;
+		if (this.ending && msg.type !== "call_ended" && msg.type !== "error") {
+			return;
+		}
 		switch (msg.type) {
+			case "ready":
+				this.stopRinging();
+				if (!this.ending) {
+					this.startCapture();
+					h?.onReady?.();
+					h?.onState?.("idle");
+				}
+				break;
+			case "call_ended":
+				if (this.summaryReceived) {
+					return;
+				}
+				this.summaryReceived = true;
+				this.stopRinging();
+				h?.onCallEnded?.(msg);
+				this.socket?.close();
+				break;
 			case "state":
 				h?.onState?.(msg.value);
 				break;
@@ -338,10 +406,14 @@ export class VoiceSessionConnection {
 				this.stopPlayback();
 				break;
 			case "error":
+				this.stopRinging();
 				h?.onError?.(msg.code, msg.message);
+				if (this.ending) {
+					this.socket?.close();
+				}
 				break;
 			default:
-				// ready / tts_start / tts_end / pong — no client action needed.
+				// tts_start / tts_end / pong, no client action needed.
 				break;
 		}
 	}
@@ -355,6 +427,9 @@ export class VoiceSessionConnection {
 		// `decodeAudioData` detaches its input, so hand it a private copy.
 		ctx.decodeAudioData(wav.slice(0)).then(
 			(buffer) => {
+				if (this.ending || this.closed) {
+					return;
+				}
 				const src = ctx.createBufferSource();
 				src.buffer = buffer;
 				src.connect(ctx.destination);
@@ -377,14 +452,22 @@ export class VoiceSessionConnection {
 			try {
 				src.stop();
 			} catch {
-				// Already stopped/ended — ignore.
+				// Already stopped/ended: ignore.
 			}
 		}
 		this.playing.clear();
 		this.nextStartTime = 0;
+		if (
+			this.playbackCtx &&
+			this.playbackCtx.state !== "closed" &&
+			(this.ending || this.closed)
+		) {
+			this.playbackCtx.close().catch(() => undefined);
+			this.playbackCtx = null;
+		}
 	}
 
-	private sendJson(payload: unknown): void {
+	private sendJson(payload: VoiceClientMsg): void {
 		if (this.socket?.readyState === WEBSOCKET_OPEN) {
 			this.socket.send(JSON.stringify(payload));
 		}

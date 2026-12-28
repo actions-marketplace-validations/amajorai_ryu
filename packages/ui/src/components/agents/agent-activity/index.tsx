@@ -1,12 +1,26 @@
 "use client";
 
+import {
+	ArrowDown01Icon,
+	CheckListIcon,
+	Globe02Icon,
+	Wrench01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 // beui.dev/components/agents/agent-activity
 
-import { AgentDisclosure } from "@ryu/ui/components/agents/agent-disclosure";
-import { ThinkingShimmer } from "@ryu/ui/components/agents/loading-states/thinking-shimmer";
-import { EASE_OUT, SPRING_LAYOUT, SPRING_SWAP } from "@ryu/ui/lib/ease";
-import { cn } from "@ryu/ui/lib/utils";
-import { ChevronDown, Globe2, ListChecks, Wrench } from "lucide-react";
+import type { CSSProperties } from "react";
+import css from "./index.module.css";
+
+interface Inline1Style extends CSSProperties {
+	"--index-1-height"?: CSSProperties["height"];
+}
+
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { AgentDisclosure } from "@ryu/ui/components/agents/agent-disclosure.tsx";
+import { ThinkingShimmer } from "@ryu/ui/components/agents/loading-states/thinking-shimmer.tsx";
+import { EASE_OUT, SPRING_LAYOUT, SPRING_SWAP } from "@ryu/ui/lib/ease.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
 	type ReactNode,
@@ -17,12 +31,12 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { ActivityRow } from "./activity-row";
+import { ActivityRow } from "./activity-row.tsx";
 import type {
 	AgentActivityContentType,
 	AgentActivityItem,
 	AgentActivityProps,
-} from "./types";
+} from "./types.ts";
 
 export type {
 	AgentActivityContentType,
@@ -37,7 +51,7 @@ export type {
 	AgentSearchResult,
 	AgentStepStatus,
 	AgentTraceKind,
-} from "./types";
+} from "./types.ts";
 
 function formatDuration(duration: number) {
 	const seconds = Math.max(0, Math.round(duration));
@@ -99,15 +113,16 @@ function getActiveLabel(type: AgentActivityContentType) {
 
 function ActivityIcon({ type }: { type: AgentActivityContentType }) {
 	if (type === "search") {
-		return <Globe2 className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={Globe02Icon} />;
 	}
 	if (type === "tool") {
-		return <Wrench className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={Wrench01Icon} />;
 	}
-	return <ListChecks className="size-4" />;
+	return <HugeiconsIcon className="size-4" icon={CheckListIcon} />;
 }
 
 function getSummary(
+	tl: LiteralMessage,
 	type: AgentActivityContentType,
 	items: AgentActivityItem[],
 	duration: number
@@ -124,7 +139,9 @@ function getSummary(
 		return "Searched the web";
 	}
 	if (type === "tool") {
-		return `Ran ${items.length} ${items.length === 1 ? "tool" : "tools"}`;
+		return tl("Ran {count, plural, one {# tool} other {# tools}}", {
+			count: items.length,
+		});
 	}
 	if (type === "trace") {
 		const messages = items.filter(
@@ -133,9 +150,14 @@ function getSummary(
 				(item.kind === "thinking" || item.kind === "message")
 		).length;
 		const tools = items.length - messages;
-		return `${tools} ${tools === 1 ? "tool call" : "tool calls"}, ${messages} ${messages === 1 ? "message" : "messages"}`;
+		return tl(
+			"{tools, plural, one {# tool call} other {# tool calls}}, {messages, plural, one {# message} other {# messages}}",
+			{ messages, tools }
+		);
 	}
-	return `Completed ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+	return tl("Completed {count, plural, one {# step} other {# steps}}", {
+		count: items.length,
+	});
 }
 
 export function AgentActivity({
@@ -154,6 +176,7 @@ export function AgentActivity({
 	contentClassName,
 }: AgentActivityProps) {
 	const reduce = useReducedMotion() ?? false;
+	const tl = useLiteralMessages();
 	const baseId = useId();
 	const triggerId = `${baseId}-trigger`;
 	const contentId = `${baseId}-content`;
@@ -187,7 +210,7 @@ export function AgentActivity({
 		const measure = () => setContentHeight(node.offsetHeight);
 		measure();
 
-		if (typeof ResizeObserver === "undefined") {
+		if (globalThis.ResizeObserver === undefined) {
 			return;
 		}
 		const observer = new ResizeObserver(measure);
@@ -211,13 +234,12 @@ export function AgentActivity({
 	};
 
 	const liveLabel = activeLabel ?? getActiveLabel(contentType);
-	const completedSummary = summary ?? getSummary(contentType, items, duration);
-	const maskImage = capped
-		? working
-			? "linear-gradient(to bottom, transparent, black 12px)"
-			: "linear-gradient(to bottom, transparent, black 12px, black calc(100% - 12px), transparent)"
-		: undefined;
-
+	const completedSummary =
+		summary ?? getSummary(tl, contentType, items, duration);
+	const inline1Style: Inline1Style = {
+		"--index-1-height":
+			viewportHeight === undefined ? undefined : `${viewportHeight}px`,
+	};
 	return (
 		<div
 			aria-busy={working}
@@ -238,7 +260,7 @@ export function AgentActivity({
 				<button
 					aria-controls={contentId}
 					aria-expanded={expanded}
-					className="group flex h-7 min-w-0 items-center gap-1.5 rounded-md text-left font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+					className="group flex h-7 min-w-0 items-center gap-1.5 rounded-md text-start font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
 					id={triggerId}
 					onClick={toggle}
 					type="button"
@@ -251,7 +273,7 @@ export function AgentActivity({
 						className="inline-flex shrink-0 text-muted-foreground/70 group-hover:text-foreground"
 						transition={reduce ? { duration: 0 } : SPRING_SWAP}
 					>
-						<ChevronDown className="size-3.5" />
+						<HugeiconsIcon className="size-3.5" icon={ArrowDown01Icon} />
 					</motion.span>
 				</button>
 			)}
@@ -264,18 +286,18 @@ export function AgentActivity({
 				role="region"
 			>
 				<div
-					className={cn(
-						"scrollbar-hide pr-1",
-						capped && expanded && !working
-							? "scroll-fade overflow-y-auto"
-							: "overflow-y-hidden"
-					)}
+					className={[
+						css.inline1,
+						capped && (working ? css.workingMask : css.completedMask),
+						cn(
+							"scrollbar-hide pe-1",
+							capped && expanded && !working
+								? "scroll-fade overflow-y-auto"
+								: "overflow-y-hidden"
+						),
+					].join(" ")}
 					ref={viewportRef}
-					style={{
-						height: viewportHeight,
-						maskImage,
-						WebkitMaskImage: maskImage,
-					}}
+					style={inline1Style}
 				>
 					<motion.div
 						animate={{ y: streamOffset }}

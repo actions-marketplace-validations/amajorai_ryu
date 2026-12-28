@@ -1,0 +1,208 @@
+/*
+ * Bot card motion, one 9s loop that starts and ends on the still (the thread
+ * waiting on your approval).
+ *   14-22%  you approve; the button turns into "posted"
+ *   34-40%  the thread clears
+ *   42-48%  you ask for the next task
+ *   50-62%  Bot types
+ *   62-66%  it replies with the draft
+ *   70-76%  it asks for approval again, and waits
+ * Base rules are the still; keyframes animate transform and opacity only.
+ */
+
+.mine {
+	opacity: 0.12;
+	fill: currentColor;
+}
+
+.avatar,
+.bubble,
+.frame {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.eye,
+.dot {
+	fill: currentColor;
+}
+
+.typing,
+.posted,
+.press {
+	opacity: 0;
+}
+
+.button {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1.2;
+}
+
+.press {
+	fill: currentColor;
+}
+
+@keyframes user {
+	0%,
+	34%,
+	48%,
+	100% {
+		opacity: 1;
+	}
+	40%,
+	42% {
+		opacity: 0;
+	}
+}
+
+@keyframes thread {
+	0%,
+	34%,
+	52%,
+	100% {
+		opacity: 1;
+	}
+	40%,
+	48% {
+		opacity: 0;
+	}
+}
+
+@keyframes typing {
+	0%,
+	50%,
+	64%,
+	100% {
+		opacity: 0;
+	}
+	52%,
+	62% {
+		opacity: 1;
+	}
+}
+
+@keyframes dot {
+	0%,
+	52%,
+	56%,
+	60%,
+	100% {
+		transform: translateY(0);
+	}
+	54%,
+	58% {
+		transform: translateY(-2.5px);
+	}
+}
+
+@keyframes reply {
+	0%,
+	34%,
+	66%,
+	100% {
+		opacity: 1;
+	}
+	40%,
+	62% {
+		opacity: 0;
+	}
+}
+
+@keyframes card {
+	0%,
+	34%,
+	76%,
+	100% {
+		opacity: 1;
+	}
+	40%,
+	70% {
+		opacity: 0;
+	}
+}
+
+@keyframes press {
+	0%,
+	14%,
+	22%,
+	100% {
+		opacity: 0;
+	}
+	17% {
+		opacity: 0.2;
+	}
+}
+
+@keyframes approve {
+	0%,
+	16%,
+	44%,
+	100% {
+		opacity: 1;
+	}
+	19%,
+	40% {
+		opacity: 0;
+	}
+}
+
+@keyframes posted {
+	0%,
+	17%,
+	40%,
+	100% {
+		opacity: 0;
+	}
+	21%,
+	34% {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] * {
+		animation-duration: 9s;
+		animation-timing-function: ease-in-out;
+		animation-delay: var(--delay, 0s);
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .user {
+		animation-name: user;
+	}
+
+	.root[data-inview] .thread {
+		animation-name: thread;
+	}
+
+	.root[data-inview] .typing {
+		animation-name: typing;
+	}
+
+	.root[data-inview] .dot {
+		animation-name: dot;
+	}
+
+	.root[data-inview] .reply {
+		animation-name: reply;
+	}
+
+	.root[data-inview] .card {
+		animation-name: card;
+	}
+
+	.root[data-inview] .press {
+		animation-name: press;
+	}
+
+	.root[data-inview] .approve {
+		animation-name: approve;
+	}
+
+	.root[data-inview] .posted {
+		animation-name: posted;
+	}
+}

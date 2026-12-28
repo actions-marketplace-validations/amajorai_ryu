@@ -31,11 +31,14 @@ test.describe("node personalization onboarding", () => {
 		await expect(
 			page.getByText("Build shared company knowledge next", { exact: true })
 		).toHaveCount(0);
+		// Since 448d296ed7 (P10) the step is flat: no Card, and its Continue
+		// action row (OnboardingActions) carries no hairline above it.
+		const setup = page.getByTestId("onboarding-node-setup");
+		await expect(setup.locator('[data-slot="card"]')).toHaveCount(0);
+		await expect(setup.locator('[data-slot="card-footer"]')).toHaveCount(0);
 		await expect(
-			page
-				.getByTestId("onboarding-node-setup")
-				.locator('[data-slot="card-footer"]')
-		).not.toHaveClass(/(?:^| )border-t(?: |$)/);
+			page.getByRole("button", { name: "Continue" }).locator("xpath=..")
+		).toHaveCSS("border-top-width", "0px");
 		const personalRadio = await page
 			.getByRole("radio", { name: "Personal use" })
 			.boundingBox();
@@ -68,6 +71,10 @@ test.describe("node personalization onboarding", () => {
 		await expect(page.getByTestId("node-personalization-status")).toHaveText(
 			"saved: team"
 		);
+		// The answer is stored as the declared use for Settings and later work.
+		expect(
+			await page.evaluate(() => localStorage.getItem("ryu_declared_use"))
+		).toBe("work");
 		await page.locator(".scroll-fade").evaluate((element) => {
 			element.scrollTop = 0;
 		});
@@ -77,5 +84,21 @@ test.describe("node personalization onboarding", () => {
 			fullPage: true,
 			path: "e2e/artifacts/node-personalization-proof.png",
 		});
+	});
+
+	test("a personal answer is stored as personal use", async ({ page }) => {
+		await page.setViewportSize({ height: 1000, width: 1280 });
+		await page.goto(STORY_URL);
+		expect(
+			await page.evaluate(() => localStorage.getItem("ryu_declared_use"))
+		).toBeNull();
+		await page.getByRole("radio", { name: "Personal use" }).click();
+		await page.getByRole("button", { name: "Continue" }).click();
+		await expect(page.getByTestId("node-personalization-status")).toHaveText(
+			"saved: personal"
+		);
+		expect(
+			await page.evaluate(() => localStorage.getItem("ryu_declared_use"))
+		).toBe("personal");
 	});
 });

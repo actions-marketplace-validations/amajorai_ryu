@@ -1,9 +1,10 @@
 "use client";
 
+import { useRichLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button";
 import { Input } from "@ryu/ui/components/input";
 import { Send } from "lucide-react";
-import type { ChangeEvent, FormEvent, ReactNode, RefObject } from "react";
+import type { ChangeEvent, ReactNode, RefObject, SubmitEvent } from "react";
 
 export interface AiPlaygroundMessagePart {
 	text?: string;
@@ -26,7 +27,7 @@ export interface AiPlaygroundProps {
 	/** Composer change handler. */
 	onInputChange?: (e: ChangeEvent<HTMLInputElement>) => void;
 	/** Submit handler. */
-	onSubmit?: (e: FormEvent<HTMLFormElement>) => void;
+	onSubmit?: (e: SubmitEvent<HTMLFormElement>) => void;
 	/**
 	 * Renderer for a text part. The live page renders Streamdown here; the
 	 * storyboard passes a plain text renderer.
@@ -55,12 +56,15 @@ export default function AiPlayground({
 	messagesEndRef,
 	renderText = defaultRenderText,
 }: AiPlaygroundProps) {
+	const tlRich = useRichLiteralMessages();
 	return (
 		<div className="mx-auto grid w-full grid-rows-[auto_1fr_auto] overflow-hidden p-4">
 			<div className="mb-3 rounded-lg border border-muted-foreground/30 border-dashed bg-muted/30 px-3 py-2 text-muted-foreground text-xs">
-				Playground shell for lightweight chat demos. Production chat runs
-				through Ryu Core (<code>/api/chat/stream</code>) with agents, tools, and
-				memory.
+				{tlRich(
+					"Playground shell for lightweight chat demos. Production chat runs through Ryu Core (<code>{endpoint}</code>) with agents, tools, and memory.",
+					{ endpoint: "/api/chat/stream" },
+					{ code: (children) => <code>{children}</code> }
+				)}
 			</div>
 			<div className="space-y-4 overflow-y-auto pb-4">
 				{messages.length === 0 ? (
@@ -72,8 +76,8 @@ export default function AiPlayground({
 						<div
 							className={`rounded-lg p-3 ${
 								message.role === "user"
-									? "ml-8 bg-primary/10"
-									: "mr-8 bg-secondary/20"
+									? "ms-8 bg-primary/10"
+									: "me-8 bg-secondary/20"
 							}`}
 							key={message.id}
 						>
@@ -105,15 +109,21 @@ export default function AiPlayground({
 				onSubmit={onSubmit}
 			>
 				<Input
+					aria-label="Message"
 					autoComplete="off"
 					className="flex-1"
 					name="prompt"
 					onChange={onInputChange}
-					placeholder="Type your message..."
+					placeholder="Type your message…"
 					value={input}
 				/>
-				<Button size="icon" type="submit">
-					<Send size={18} />
+				<Button
+					aria-label="Send message"
+					size="icon"
+					type="submit"
+					variant="mono"
+				>
+					<Send aria-hidden="true" className="rtl:-scale-x-100" size={18} />
 				</Button>
 			</form>
 		</div>

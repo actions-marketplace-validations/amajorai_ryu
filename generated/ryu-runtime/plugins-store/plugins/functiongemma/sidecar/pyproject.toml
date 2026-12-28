@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=84.1.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ryu-functiongemma-sidecar"
+version = "0.1.0"
+requires-python = ">=3.11,<3.15"
+dependencies = []
+
+[project.optional-dependencies]
+server = [
+  # FastAPI 0.115.x capped Starlette below 0.47 (PYSEC-2026-161/248/249/1941/1942/2280/2281);
+  # 0.142.2 accepts the patched Starlette 1.x line pinned beside it.
+  "fastapi==0.167.0",
+  "starlette==1.10.0",
+  "uvicorn==0.56.0",
+  "torch==2.15.0",
+  "transformers==5.27.0",
+  "safetensors==0.8.0"
+]
+
+[project.scripts]
+ryu-functiongemma = "ryu_functiongemma.server:run"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ryu_functiongemma*"]

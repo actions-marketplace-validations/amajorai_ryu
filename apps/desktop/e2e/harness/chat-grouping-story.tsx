@@ -1,5 +1,5 @@
 // Standalone browser story for MESSAGING-STYLE SENDER RUNS in the real
-// transcript — consecutive user messages with no reply between them draw one
+// transcript, consecutive user messages with no reply between them draw one
 // avatar, on the row that closes the run, and sit tighter than unrelated turns
 // (`userRunPositions` in `packages/blocks/src/desktop/agent-elements/
 // message-list.tsx`, `groupPosition` in `user-message.tsx`).
@@ -7,17 +7,21 @@
 // This fixture exists because NO other one contains two consecutive user
 // messages. `chat-scroll-story.tsx` and `chat-date-groups-story.tsx` are both
 // strict user/assistant alternations, so every turn there is a run of one and
-// the grouping code is entirely untested by them — a collapsed avatar gutter or
+// the grouping code is entirely untested by them, a collapsed avatar gutter or
 // an inverted first/last would pass both of those suites.
 //
 // Why a real browser: the load-bearing claim is a LAYOUT claim. Omitting the
 // avatar on a non-closing row does not merely hide a picture, it collapses
 // `Message`'s 32px flex gutter and slides the whole bubble sideways, which is
-// only observable as a rect. The run is also not a DOM subtree — it spans
+// only observable as a rect. The run is also not a DOM subtree, it spans
 // sibling `MessageScrollerItem`s, because Content's MutationObserver watches
 // `childList` with no `subtree` and a per-run wrapper would kill
-// scroll-new-turn-to-top — so "these rows are one group" is a claim about
+// scroll-new-turn-to-top, so "these rows are one group" is a claim about
 // attributes and geometry, not about nesting.
+//
+// The runs are a TEAMMATE's (a remote sender in a shared room): your own turn is
+// the right-aligned bubble and draws no avatar at all, so only a remote sender's
+// run has an avatar and a gutter to keep.
 //
 // The fixture, in order:
 //   • a run of THREE consecutive user messages, then THREE assistant replies;
@@ -30,7 +34,12 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentChat } from "../../components/agent-elements/agent-chat.tsx";
 import { ChatDisplayPrefs } from "../../src/components/chat/ChatDisplayPrefsProvider.tsx";
+import type { createMessageDecorator } from "../../src/lib/chat-message-decoration.ts";
 import "../../src/index.css";
+
+type DatedFixtureMessage = ReturnType<
+	ReturnType<typeof createMessageDecorator<UIMessage>>
+>[number];
 
 const MS_PER_DAY = 86_400_000;
 /** How long ChatPage's history fetch is stood in for. */
@@ -45,7 +54,7 @@ try {
 	// Persistence is best-effort; the providers fall back to their defaults.
 }
 
-/** Midday `daysAgo` back, plus `minute` — comfortably inside the day in UTC. */
+/** Midday `daysAgo` back, plus `minute`, comfortably inside the day in UTC. */
 function stampFor(daysAgo: number, minute: number): Date {
 	const midnightToday = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY;
 	return new Date(
@@ -53,22 +62,27 @@ function stampFor(daysAgo: number, minute: number): Date {
 	);
 }
 
-function user(id: string, text: string, at: Date): UIMessage {
+/** The teammate who sends every user message here. */
+const TEAMMATE = { id: "teammate-mei", name: "Mei Lin" };
+
+function user(id: string, text: string, at: Date): DatedFixtureMessage {
 	return {
 		id,
 		role: "user",
 		parts: [{ type: "text", text }],
+		// Core's verified author, as hydration projects it into SDK metadata.
+		metadata: { author: TEAMMATE },
 		createdAt: at,
-	} as unknown as UIMessage;
+	};
 }
 
-function assistant(id: string, text: string, at: Date): UIMessage {
+function assistant(id: string, text: string, at: Date): DatedFixtureMessage {
 	return {
 		id,
 		role: "assistant",
 		parts: [{ type: "text", text }],
 		createdAt: at,
-	} as unknown as UIMessage;
+	};
 }
 
 /**
@@ -85,7 +99,7 @@ const EXPECTED_POSITIONS = [
 	"first",
 	"middle",
 	"last",
-	// A question that was answered — a run of one.
+	// A question that was answered, a run of one.
 	"single",
 ] as const;
 
@@ -149,8 +163,8 @@ function Story() {
 				<ChatDisplayPrefs>
 					<AgentChat
 						conversationKey="conv-grouping"
-						// Without a current user there is no avatar at all, and every
-						// gutter assertion below would pass vacuously.
+						// Someone other than the teammate, so the runs are remote ones
+						// and carry the avatar whose gutter the spec measures.
 						currentUser={{ id: "me", name: "You" }}
 						emptyStatePosition="center"
 						messages={messages}

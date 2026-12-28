@@ -5,7 +5,7 @@
 // This file is a FRAGMENT, not an ES module: Core splices it into an async IIFE
 // (apps/core/src/plugin_host/mod.rs `build_hook_program`) and it `return`s a hook
 // directive. That is why a top-level `return` is correct here, and why
-// plugins-store/*/*/hooks is excluded from Biome — a module parser rejects it.
+// plugins-store/*/*/hooks is excluded from Biome, a module parser rejects it.
 //
 // The editing rules below are the bundled `no-ai-slop` skill, adapted from
 // petergyang/no-ai-slop. They are inlined rather than read from a SKILL.md file
@@ -18,7 +18,7 @@
 // the next `post_assistant_turn` the hook counts how many consecutive user turns
 // since the last real one start with this, and stops once the pass budget is
 // spent. Without it, a `continue` directive would re-trigger the hook that issued
-// it — forever, up to Core's MAX_CONTINUE_TURNS.
+// it, forever, up to Core's MAX_CONTINUE_TURNS.
 const MARKER = "No-AI-slop review (pass";
 
 /** The bundled skill: what counts as slop, and how to fix it. */
@@ -60,7 +60,7 @@ async function pref(key, fallback) {
 	let raw = null;
 	try {
 		raw = await host.getPreference({ key: key });
-	} catch (e) {
+	} catch  {
 		return fallback;
 	}
 	if (raw === null || raw === undefined) {
@@ -72,7 +72,7 @@ async function pref(key, fallback) {
 	return s === "" ? fallback : s;
 }
 
-const rev = ctx.transcript.slice().reverse();
+const rev = (Array.isArray(ctx.transcript) ? ctx.transcript : []).slice().reverse();
 const lastAssistant = rev.find((m) => m.role === "assistant");
 if (!lastAssistant) {
 	return { kind: "none" };
@@ -140,16 +140,17 @@ const report = await host.runAgent({
 		"\n\n## What to return\n\n" +
 		"Report only the slop you can point at. For each one: quote the exact phrase, name the pattern, and give the replacement in a few words. No preamble, no score, no praise, no guess about whether AI wrote it.\n" +
 		"If the draft is clean, reply with exactly: SLOP: none\n" +
-		"Otherwise start your reply with the line: SLOP: found",
+		"Otherwise start your reply with the line: SLOP: found" +
+		reportLanguage(mode),
 	agent_id: ctx.agent_id,
 	// No tools: this is pure text judgement, and a fresh context every pass is the
-	// point — the reviewer never sees the conversation that produced the draft, so
+	// point, the reviewer never sees the conversation that produced the draft, so
 	// it cannot inherit its habits or its self-justification.
 	preset: "summarise",
 });
 
 const findings = (report || "").trim();
-if (!findings || /slop:\s*none/i.test(findings)) {
+if (!findings || /^slop:\s*none\s*$/i.test(findings)) {
 	// Clean answer: say nothing. A note on every clean turn would be its own slop.
 	return { kind: "none" };
 }
@@ -171,3 +172,19 @@ return {
 		findings +
 		"\n\nRewrite that answer to fix them. Keep the substance, the facts, and your own voice; change only what the report names. Reply with the rewritten answer alone — do not describe the edit, do not mention this review, and do not thank the reviewer.",
 };
+
+// Report mode shows the findings to the user, so they are written in the UI
+// language (`ctx.locale`); `runAgent` has no `reply_language` opt-in. Quotes
+// from the draft and the machine-read `SLOP:` lines stay as they are. Revise
+// mode hands the findings back to the agent, so it gets no language line.
+function reportLanguage(currentMode) {
+	const locale = typeof ctx.locale === "string" ? ctx.locale.trim() : "";
+	if (currentMode !== "report" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(locale) || /^en\b/i.test(locale)) {
+		return "";
+	}
+	return (
+		"\nWrite your notes in the language with the BCP 47 tag " +
+		locale +
+		". Quote phrases exactly as they appear in the draft, and keep the SLOP: lines in English."
+	);
+}

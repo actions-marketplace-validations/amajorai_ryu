@@ -6,6 +6,7 @@ import {
 	type LikeSnapshot,
 	LikesStore,
 	type LikesTransport,
+	LikeTruthRegistry,
 } from "./likes-store.ts";
 
 /**
@@ -62,7 +63,7 @@ describe("LikesStore optimistic toggle", () => {
 
 		store.toggle("@ryu/crm");
 
-		// No await: the view has already moved. This is the whole requirement —
+		// No await: the view has already moved. This is the whole requirement,
 		// the fill must not wait on a round trip.
 		expect(store.getView("@ryu/crm")).toMatchObject({ count: 11, liked: true });
 	});
@@ -74,7 +75,7 @@ describe("LikesStore optimistic toggle", () => {
 
 		store.toggle("@ryu/crm");
 		await tick();
-		// The server says 12 — someone else liked it in the meantime. The optimistic
+		// The server says 12, someone else liked it in the meantime. The optimistic
 		// 11 must be replaced, not added to.
 		harness.pending[0]?.resolve({
 			namespace: "@ryu/crm",
@@ -124,7 +125,7 @@ describe("LikesStore optimistic toggle", () => {
 		harness.pending[1]?.reject(new Error("network"));
 		await tick();
 
-		// Back to the last CONFIRMED state (liked, 11) — not to the pre-first-click
+		// Back to the last CONFIRMED state (liked, 11), not to the pre-first-click
 		// state, and not to an invented 10.
 		expect(store.getView("@ryu/crm")).toMatchObject({
 			count: 11,
@@ -143,7 +144,7 @@ describe("LikesStore rapid double-click", () => {
 		await tick(); // the like is now genuinely in flight
 		store.toggle("@ryu/crm"); // unlike, while the like is still unresolved
 
-		// Only the first request has been issued — the second click rewrote the
+		// Only the first request has been issued, the second click rewrote the
 		// intent instead of racing a parallel write.
 		expect(harness.calls).toHaveLength(1);
 		expect(harness.calls[0]).toEqual({ namespace: "@ryu/crm", verb: "like" });
@@ -185,7 +186,7 @@ describe("LikesStore rapid double-click", () => {
 		store.seed("@ryu/crm", 10, false);
 
 		// The accidental double-click. Both land before the worker reads the
-		// intent, so the net change is nothing and nothing is sent — not a like
+		// intent, so the net change is nothing and nothing is sent, not a like
 		// followed by a corrective unlike.
 		store.toggle("@ryu/crm");
 		store.toggle("@ryu/crm");
@@ -261,7 +262,7 @@ describe("LikesStore seeding", () => {
 		await new Promise((resolve) => setTimeout(resolve, 40));
 
 		expect(harness.reads).toHaveLength(0);
-		// Correct on the very first read of the view — nothing to flip into.
+		// Correct on the very first read of the view, nothing to flip into.
 		expect(store.getView("@ryu/crm")).toMatchObject({
 			count: 42,
 			liked: true,
@@ -296,6 +297,74 @@ describe("LikesStore seeding", () => {
 		store.seed("@ryu/crm", 10, false);
 
 		expect(store.getView("@ryu/crm")).toMatchObject({ count: 11, liked: true });
+	});
+});
+
+describe("LikesStore across surfaces (like, navigate, Back)", () => {
+	it("a store mounted after a like elsewhere ignores the older list payload", async () => {
+		const shared = new LikeTruthRegistry();
+		const harness = deferredTransport();
+		// The item page: its own store, likes the item.
+		const itemPage = new LikesStore(harness.transport, undefined, shared);
+		itemPage.seed("@ryu/crm", 10, false);
+		itemPage.toggle("@ryu/crm");
+		await tick();
+		harness.pending[0]?.resolve({
+			namespace: "@ryu/crm",
+			count: 11,
+			liked: true,
+		});
+		await tick();
+
+		// Back to the grid: a NEW store, seeded from a list loaded before the like.
+		const grid = new LikesStore(harness.transport, undefined, shared);
+		grid.seed("@ryu/crm", 10, false);
+		expect(grid.getView("@ryu/crm")).toMatchObject({ count: 11, liked: true });
+		grid.register("@ryu/crm");
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		// The payload disagreed, so the grid re-read instead of trusting it.
+		expect(harness.reads).toEqual([["@ryu/crm"]]);
+	});
+
+	it("a store that is still mounted follows a like made on another surface", async () => {
+		const shared = new LikeTruthRegistry();
+		const harness = deferredTransport();
+		const grid = new LikesStore(harness.transport, undefined, shared);
+		grid.seed("@ryu/crm", 3, false);
+		const modal = new LikesStore(harness.transport, undefined, shared);
+		modal.seed("@ryu/crm", 3, false);
+		modal.toggle("@ryu/crm");
+		await tick();
+		harness.pending[0]?.resolve({
+			namespace: "@ryu/crm",
+			count: 4,
+			liked: true,
+		});
+		await tick();
+		expect(grid.getView("@ryu/crm")).toMatchObject({ count: 4, liked: true });
+	});
+
+	it("an agreeing seed after a like issues no request", async () => {
+		const shared = new LikeTruthRegistry();
+		const harness = deferredTransport();
+		shared.publish("@ryu/crm", { count: 7, liked: true }, null);
+		const grid = new LikesStore(harness.transport, undefined, shared);
+		grid.seed("@ryu/crm", 7, true);
+		grid.register("@ryu/crm");
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(harness.reads).toHaveLength(0);
+		expect(grid.getView("@ryu/crm")).toMatchObject({ count: 7, liked: true });
+	});
+
+	it("revalidate re-reads what the page shows (back-forward cache restore)", async () => {
+		const harness = deferredTransport();
+		const store = new LikesStore(harness.transport);
+		store.seed("@ryu/crm", 5, true);
+		store.seed("@ryu/notes", 2, false);
+		store.revalidate();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(harness.reads).toEqual([["@ryu/crm", "@ryu/notes"]]);
+		expect(store.getView("@ryu/crm")).toMatchObject({ count: 0, liked: false });
 	});
 });
 

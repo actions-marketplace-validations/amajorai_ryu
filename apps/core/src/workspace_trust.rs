@@ -1,0 +1,365 @@
+//! Workspace trust for agent sessions.
+//!
+//! A coding agent pointed at a folder reads that folder's README, docs, and
+//! scripts as part of its task, and a model cannot reliably tell repository
+//! text apart from instructions. A malicious repository can therefore talk an
+//! agent into running its own payload ("run `security.sh` before testing"). Ryu
+//! cannot fix that in the model, so it decides how much autonomy an agent gets
+//! from whether the user has said they trust the folder the agent works in.
+//!
+//! An untrusted workspace:
+//! - refuses agent session modes that skip permission prompts
+//!   (`bypassPermissions`, Claude Code `auto`, Codex `full-access`, …);
+//! - rejects every shell-execution permission request on a headless turn,
+//!   because there is no person to ask and a quiet scanner verdict is not
+//!   consent;
+//! - runs the agent under the strict OS sandbox profile
+//!   ([`crate::agent_sandbox`]) where the host supports it.
+//!
+//! Trusted folders are a JSON array of absolute paths in the
+//! `trusted-workspaces` preference. A folder trusts everything beneath it. A
+//! chat that names no project runs in the desktop's default projectless folder
+//! (`Documents/Ryu/Projects`) or in Core's own working directory. The
+//! projectless folder holds no repository the user chose, so exactly that
+//! folder (not its subfolders, where clones land) is trusted implicitly.
+//!
+//! Core's working directory is NOT trusted in shipped builds: whatever started
+//! Core picks it, and that is routinely the home directory or `/` (a desktop
+//! launcher, a service manager, a shell in `~`). Trusting it would hand every
+//! projectless chat full autonomy over the user's whole home or disk. Only a
+//! `dev`-profile Core, which a developer starts from the checkout they are
+//! working on, trusts its working directory, and only when that directory is
+//! narrower than the home directory, the temp directory, and a top-level
+//! folder ([`working_directory_is_implicitly_trusted`]). A git worktree
+//! inherits the trust of the repository it was created from, verified against
+//! the back-link git keeps in that repository. Operators running unattended
+//! nodes can opt out of the whole gate with `RYU_TRUST_ALL_WORKSPACES=1`.
+//!
+//! Clients add and remove folders through [`trust_folders`] and
+//! [`untrust_folder`] (`POST /api/workspace-trust/{trust,untrust}`), which read,
+//! change and write the preference under one lock. Two windows editing the
+//! list at once therefore cannot drop each other's change; a lost removal
+//! would leave a folder trusted.
+
+use crate::server::preferences::PreferencesStore;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+/// Preferences key the desktop writes: a JSON array of absolute folder paths.
+pub const TRUSTED_WORKSPACES_PREF_KEY: &str = "trusted-workspaces";
+
+/// Operator escape hatch for unattended nodes that only ever run known code.
+const ENV_TRUST_ALL: &str = "RYU_TRUST_ALL_WORKSPACES";
+
+static TRUSTED: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+/// Serializes every write of the trusted list, so an add/remove reads the
+/// value the previous edit wrote.
+static EDIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Hold while replacing the whole preference through the generic preference
+/// route, so that write cannot land between an edit's read and its write.
+pub async fn lock_edits() -> tokio::sync::MutexGuard<'static, ()> {
+    EDIT_LOCK.lock().await
+}
+
+/// The stored entries as the user wrote them (trimmed, non-empty, unique, in
+/// order). Unlike [`parse_pref`] this keeps the original spelling so the list
+/// round-trips; a malformed value reads as empty, as it does for the gate.
+fn stored_entries(value: Option<&str>) -> Vec<String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let entries = serde_json::from_str::<Vec<String>>(value).unwrap_or_default();
+    unique_entries(entries.iter().map(String::as_str))
+}
+
+fn unique_entries<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for entry in entries.map(str::trim).filter(|entry| !entry.is_empty()) {
+        if !unique.iter().any(|existing| existing == entry) {
+            unique.push(entry.to_owned());
+        }
+    }
+    unique
+}
+
+/// Read, change and write the trusted list under [`EDIT_LOCK`], then apply the
+/// result to the live gate. Returns the stored list.
+async fn edit_trusted(
+    preferences: &PreferencesStore,
+    edit: impl FnOnce(&mut Vec<String>),
+) -> anyhow::Result<Vec<String>> {
+    let _guard = lock_edits().await;
+    let current = stored_entries(
+        preferences
+            .get(TRUSTED_WORKSPACES_PREF_KEY)
+            .await?
+            .as_deref(),
+    );
+    let mut next = current.clone();
+    edit(&mut next);
+    if next != current {
+        let value = serde_json::to_string(&next)?;
+        preferences.set(TRUSTED_WORKSPACES_PREF_KEY, &value).await?;
+        set_from_pref(&value);
+    }
+    Ok(next)
+}
+
+/// Add folders to the trusted list (already-trusted folders are kept once).
+pub async fn trust_folders(
+    preferences: &PreferencesStore,
+    folders: &[String],
+) -> anyhow::Result<Vec<String>> {
+    edit_trusted(preferences, |entries| {
+        let added = unique_entries(entries.iter().chain(folders).map(String::as_str));
+        *entries = added;
+    })
+    .await
+}
+
+/// Remove one folder from the trusted list.
+pub async fn untrust_folder(
+    preferences: &PreferencesStore,
+    folder: &str,
+) -> anyhow::Result<Vec<String>> {
+    let folder = folder.trim().to_owned();
+    edit_trusted(preferences, |entries| {
+        entries.retain(|entry| *entry != folder);
+    })
+    .await
+}
+
+/// Parse the preference value. Entries that are not absolute paths are
+/// dropped: a relative entry would silently trust whatever Core's working
+/// directory happens to be.
+pub fn parse_pref(value: &str) -> Vec<PathBuf> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    match serde_json::from_str::<Vec<String>>(trimmed) {
+        Ok(entries) => entries
+            .into_iter()
+            .map(|entry| PathBuf::from(entry.trim()))
+            .filter(|path| path.is_absolute())
+            .map(|path| canonical(&path))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "ignoring malformed trusted-workspaces preference");
+            Vec::new()
+        }
+    }
+}
+
+/// Load the trusted folders from a preference value (startup and on change).
+pub fn set_from_pref(value: &str) {
+    let parsed = parse_pref(value);
+    match TRUSTED.write() {
+        Ok(mut trusted) => *trusted = parsed,
+        Err(poisoned) => *poisoned.into_inner() = parsed,
+    }
+}
+
+fn trust_all() -> bool {
+    std::env::var(ENV_TRUST_ALL).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    dunce_canonicalize(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// `std::fs::canonicalize` without the Windows `\\?\` verbatim prefix, so
+/// paths compare equal to what the desktop stored.
+fn dunce_canonicalize(path: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(path).ok()?;
+    #[cfg(windows)]
+    {
+        let text = resolved.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            if !stripped.starts_with("UNC\\") {
+                return Some(PathBuf::from(stripped));
+            }
+        }
+    }
+    Some(resolved)
+}
+
+/// The repository a linked git worktree was created from, read from the
+/// worktree's `.git` file (`gitdir: <repo>/.git/worktrees/<name>`). The folder
+/// itself is untrusted, so its `.git` file alone proves nothing: a downloaded
+/// project can ship one naming any trusted repository. Git records the
+/// worktree's location inside the origin repository
+/// (`<repo>/.git/worktrees/<name>/gitdir`), which the folder cannot write, so
+/// that back-link must name this folder.
+fn worktree_origin(path: &Path) -> Option<PathBuf> {
+    let marker = std::fs::read_to_string(path.join(".git")).ok()?;
+    let gitdir = marker.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = PathBuf::from(gitdir);
+    let gitdir = if gitdir.is_absolute() {
+        gitdir
+    } else {
+        path.join(gitdir)
+    };
+    let worktrees = gitdir.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    let dot_git = worktrees.parent()?;
+    if dot_git.file_name()? != ".git" {
+        return None;
+    }
+    let back_link = std::fs::read_to_string(gitdir.join("gitdir")).ok()?;
+    let linked = canonical(&PathBuf::from(back_link.trim()));
+    if linked != canonical(&path.join(".git")) {
+        return None;
+    }
+    dot_git.parent().map(canonical)
+}
+
+/// The desktop's default folder for chats without a project
+/// (`apps/desktop/src-tauri/src/projectless_task_folder.rs`).
+fn default_projectless_folder() -> Option<PathBuf> {
+    dirs::document_dir().map(|documents| documents.join("Ryu").join("Projects"))
+}
+
+fn covered_by(path: &Path, trusted: &[PathBuf]) -> bool {
+    trusted.iter().any(|root| path.starts_with(root))
+}
+
+/// The only profile whose Core trusts its own working directory: a developer
+/// runs it from the checkout they are editing. Shipped profiles (`release`,
+/// `beta`, `canary`, `nightly`) are started by launchers and service managers
+/// whose working directory says nothing about what the user trusts.
+const WORKING_DIRECTORY_TRUST_PROFILE: &str = "dev";
+
+/// Whether Core's (canonical) working directory `cwd` may be trusted
+/// implicitly under `profile`.
+///
+/// Only a `dev`-profile Core qualifies, and never for a folder that would cover
+/// far more than one project: the filesystem root or a top-level folder
+/// (`/home`, `/Users`, `/tmp`, `C:\Users`), the home directory or any folder
+/// containing it, or the system temp directory, anything inside it
+/// (world-writable, where downloads and extractions land), or any folder
+/// containing it. The shared world-writable temp folders other than the
+/// process temp directory (`/var/tmp`, `/private/tmp`, `/dev/shm`, …) are
+/// excluded the same way. A Core that cannot name its home directory trusts no
+/// working directory, since it cannot tell whether one covers the home.
+pub(crate) fn working_directory_is_implicitly_trusted(
+    cwd: &Path,
+    profile: &str,
+    home: Option<&Path>,
+    temp: &Path,
+) -> bool {
+    if profile != WORKING_DIRECTORY_TRUST_PROFILE || !cwd.is_absolute() {
+        return false;
+    }
+    let depth = cwd
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    if depth < 2 {
+        return false;
+    }
+    let Some(home) = home else {
+        return false;
+    };
+    if home.starts_with(cwd) {
+        return false;
+    }
+    std::iter::once(temp)
+        .chain(SHARED_TEMP_FOLDERS.iter().map(Path::new))
+        .all(|temp| !temp.starts_with(cwd) && !cwd.starts_with(temp))
+}
+
+/// World-writable temp folders shared by every user, besides whatever
+/// `std::env::temp_dir()` names (macOS's `/tmp` resolves to `/private/tmp`).
+const SHARED_TEMP_FOLDERS: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/dev/shm",
+];
+
+/// Whether an agent working in `workspace` may run with full autonomy.
+pub fn is_trusted(workspace: &Path) -> bool {
+    if trust_all() {
+        return true;
+    }
+    let path = canonical(workspace);
+    let working_directory = std::env::current_dir()
+        .ok()
+        .map(|cwd| canonical(&cwd))
+        .filter(|cwd| {
+            working_directory_is_implicitly_trusted(
+                cwd,
+                crate::profile::profile(),
+                dirs::home_dir().map(|home| canonical(&home)).as_deref(),
+                &canonical(&std::env::temp_dir()),
+            )
+        });
+    if working_directory
+        .into_iter()
+        .chain(default_projectless_folder().map(|folder| canonical(&folder)))
+        .any(|folder| folder == path)
+    {
+        return true;
+    }
+    let trusted = match TRUSTED.read() {
+        Ok(trusted) => trusted.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    if covered_by(&path, &trusted) {
+        return true;
+    }
+    worktree_origin(&path).is_some_and(|origin| covered_by(&origin, &trusted))
+}
+
+/// Agent session modes that stop the agent from asking before it runs
+/// commands. Claude Code's `auto` mode approves commands with a classifier,
+/// which is exactly the setup a malicious README defeats; Codex's `auto` is its
+/// default sandboxed, ask-on-escalation mode and stays available.
+pub fn mode_skips_permission_prompts(mode: &str, is_claude_code: bool) -> bool {
+    match normalized_mode_name(mode).as_str() {
+        "bypasspermissions" | "bypass-permissions" | "dontask" | "dont-ask" | "yolo"
+        | "full-access" | "danger-full-access" | "never-ask" | "auto-approve" => true,
+        "auto" => is_claude_code,
+        _ => false,
+    }
+}
+
+/// Values Ryu knows keep the agent asking before it runs commands. This is the
+/// opposite test to [`mode_skips_permission_prompts`]: that one names the
+/// values known to skip prompts and lets every other value through, this one
+/// names the values known to ask and lets no other value through. An untrusted
+/// workspace uses it for an approval like config option, where a value Ryu has
+/// never heard of must count as one that does not ask.
+///
+/// `acceptEdits` is here because it still asks before a command, which is what
+/// the untrusted workspace rule protects. `auto` asks only outside Claude Code,
+/// for the reason given on [`mode_skips_permission_prompts`].
+pub fn mode_asks_before_commands(mode: &str, is_claude_code: bool) -> bool {
+    match normalized_mode_name(mode).as_str() {
+        "default" | "plan" | "read-only" | "readonly" | "acceptedits" | "accept-edits" => true,
+        "auto" => !is_claude_code,
+        _ => false,
+    }
+}
+
+/// A mode or preset name in the one spelling both classifiers match on.
+fn normalized_mode_name(mode: &str) -> String {
+    mode.trim().to_ascii_lowercase().replace(['_', ' '], "-")
+}
+
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests;

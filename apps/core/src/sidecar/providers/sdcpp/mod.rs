@@ -1,25 +1,36 @@
 //! stable-diffusion.cpp media engine (text-to-image, and text/image-to-video).
 //!
 //! Like the voice engines (whisper.cpp / parakeet), a generative-media engine is
-//! **not** part of the mutually-exclusive `LOCAL_ENGINES` chat-engine swap — you
+//! **not** part of the mutually-exclusive `LOCAL_ENGINES` chat-engine swap, you
 //! run sd-server *alongside* a resident chat engine. It is therefore managed as
 //! an ordinary opt-in sidecar (install / start / stop) and consumed by the Core
 //! `POST /api/images/generate` and `POST /api/video/generate` data paths
 //! (`server::media`), which proxy requests to this server's OpenAI-compatible
 //! `/v1/images/generations` and native `/sdcpp/v1/vid_gen` endpoints.
 //!
-//! Placement (Core vs Gateway, CLAUDE.md §1): this is **Core** — it decides *what
+//! Placement (Core vs Gateway, CLAUDE.md §1): this is **Core**, it decides *what
 //! runs* (which local media engine renders the pixels). Per-attribute Gateway
 //! routing of image/video slots is a separate, future enhancement.
 //!
 //! Lifecycle mirrors [`super::whispercpp::WhisperCppManager`]: adopt an
 //! already-running server on the port rather than spawning a competing process;
-//! otherwise spawn `sd-server` from `~/.ryu/bin` with a diffusion model resolved
-//! from `RYU_SD_MODEL` (or the bundled default).
+//! otherwise spawn `sd-server` from `engines/image/sdcpp/` with a diffusion
+//! model resolved from `RYU_SD_MODEL`, the active diffusion preference, or the
+//! bundled default in `models/image/sdcpp/`, the hardware-tiered Qwen Image 2.1
+//! (Standard) or SDXL base (Lite) stack, see [`downloader::select_image_tier`].
+//! A model whose files would not fit this node's RAM is refused at start rather
+//! than loaded into a machine it would freeze.
 
 pub mod downloader;
+pub mod frame_models;
+mod model;
 
 pub use downloader::StableDiffusionDownloader;
+pub use model::{activation_refusal, active_video_inputs, local_image_unavailable_reason};
+use model::{
+    companion_args, launch_loaded_bytes, memory_device, model_args, resolved_model,
+    unavailable_message, ModelKind,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,11 +40,17 @@ use anyhow::Context;
 use crate::sidecar::{BoxFuture, HealthStatus, ProcessHandle, Sidecar};
 
 /// Canonical (release) loopback port the sd-server media engine binds to.
-/// Distinct from llama.cpp (8080), the embeddings server (8081), and whisper
-/// (8090) so they coexist. The concrete port is profile-aware — see [`sd_port`].
-pub const SD_PORT_BASE: u16 = 8083;
+/// Distinct from every other Core-managed engine (llama.cpp 8080-8083 incl. the
+/// classify tier, mlx-vlm 8084, … audio.cpp 8091) so they coexist, enforced by
+/// `providers::tests::local_engine_default_ports_are_unique_per_profile`. It
+/// moved off 8083 (which the classify tier keeps) because the two clashed; the
+/// port is Core-internal (no setting or saved URL persists it), so only an
+/// sd-server a user launched by hand on the old port stops being adopted. The
+/// readiness identity check ([`SD_SERVER_MODEL_ID`]) still refuses any foreign
+/// listener. The concrete port is profile-aware, see [`sd_port`].
+pub const SD_PORT_BASE: u16 = 8101;
 
-/// Profile-aware media-engine port (release 8083, dev 9083, …). Both the spawn
+/// Profile-aware media-engine port (release 8101, dev 9101, …). Both the spawn
 /// side (`--listen-port`) and every client (`sd_base_url`) resolve the SAME port
 /// through here, so a dev stack never adopts the release stack's sd-server.
 pub fn sd_port() -> u16 {
@@ -51,84 +68,41 @@ pub fn sd_base_url() -> String {
     format!("http://{}", sd_addr())
 }
 
-/// How the active diffusion model was chosen — decides which companion files
-/// (text encoders / VAE) `sd-server` needs, if any.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModelKind {
-    /// `RYU_SD_MODEL` override — a single explicit file, no companions.
-    EnvOverride,
-    /// The bundled default image model (SDXL) — CLIP-L / CLIP-G / VAE.
-    DefaultImage,
-    /// The user-selected default image model (SDXL) — CLIP-L / CLIP-G / VAE.
-    KnownImage,
-    /// The default video model (Wan2.1) — umt5-xxl / VAE, provisioned lazily.
-    KnownVideo,
-    /// Some other installed diffusion GGUF — single `-m`, no companions.
-    Other,
-}
+/// The model id the pinned sd-server (`master-890-74988b2`,
+/// `examples/server/routes_openai.cpp`) always lists on `GET /v1/models`,
+/// whatever weights it loaded. sd-server only starts listening after the model
+/// is loaded, so a `/v1/models` answer naming this id is both readiness and
+/// identity, a llama.cpp server that ended up on the port lists its own GGUF
+/// instead.
+pub const SD_SERVER_MODEL_ID: &str = "sd-cpp-local";
 
-/// Resolve the diffusion model and its kind in priority order:
-/// 1. `RYU_SD_MODEL` environment variable (testing / manual override).
-/// 2. User-selected active diffusion model from preferences
-///    (`local-diffusion-model` pref key → stem → `~/.ryu/models/<stem>.gguf`).
-/// 3. The bundled default from the downloader.
-async fn resolved_model() -> (std::path::PathBuf, ModelKind) {
-    if let Ok(p) = std::env::var("RYU_SD_MODEL") {
-        return (std::path::PathBuf::from(p), ModelKind::EnvOverride);
-    }
-    if let Some(stem) = active_diffusion_model_stem().await {
-        if stem == downloader::LEGACY_IMAGE_DEFAULT_STEM {
-            tracing::warn!(
-                "ignoring legacy incompatible SDXL preference {stem}; using the compatible default"
-            );
-        } else {
-            let path = crate::model_catalog::installed::model_file_path(&stem);
-            if path.exists() {
-                let kind = if stem == downloader::VIDEO_DEFAULT_STEM {
-                    ModelKind::KnownVideo
-                } else if stem == downloader::IMAGE_DEFAULT_STEM {
-                    ModelKind::KnownImage
-                } else {
-                    ModelKind::Other
-                };
-                return (path, kind);
-            }
-        }
-    }
-    (downloader::default_model_path(), ModelKind::DefaultImage)
-}
+/// Diffusion weights take a while to load; allow generous startup time.
+const SD_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Read the user's active diffusion model preference (a local GGUF stem). Returns
-/// `None` when no preference is set or the preferences store cannot be opened.
-async fn active_diffusion_model_stem() -> Option<String> {
-    let prefs = crate::server::preferences::PreferencesStore::open_default().ok()?;
-    let raw = prefs
-        .get(crate::model_catalog::installed::ACTIVE_DIFFUSION_MODEL_PREF)
-        .await
-        .ok()??;
-    let stem = raw.trim();
-    if stem.is_empty() {
-        return None;
-    }
-    Some(stem.to_string())
-}
-
-/// Extra `sd-server` flags to load a multi-file diffusion model. SDXL and Wan
-/// ship as a UNet / diffusion transformer plus separate text encoders and a VAE,
-/// so the spawn must pass them explicitly; a single-file GGUF needs only `-m`.
-fn companion_args(kind: ModelKind) -> Vec<(String, std::path::PathBuf)> {
-    match kind {
-        ModelKind::DefaultImage | ModelKind::KnownImage => vec![
-            ("--clip_l".to_string(), downloader::clip_l_path()),
-            ("--clip_g".to_string(), downloader::clip_g_path()),
-            ("--vae".to_string(), downloader::vae_path()),
-        ],
-        ModelKind::KnownVideo => vec![
-            ("--t5xxl".to_string(), downloader::video_t5xxl_path()),
-            ("--vae".to_string(), downloader::video_vae_path()),
-        ],
-        ModelKind::EnvOverride | ModelKind::Other => Vec::new(),
-    }
+/// Wait until the spawned sd-server on `port` serves `/v1/models` listing
+/// [`SD_SERVER_MODEL_ID`], failing fast (with the stderr tail) if the child
+/// exits first, and on a foreign listener serving some other model.
+async fn wait_for_sd_server(
+    client: &reqwest::Client,
+    port: u16,
+    process: &ProcessHandle,
+    stderr: &super::readiness::StderrTail,
+    timeout: std::time::Duration,
+) -> anyhow::Result<()> {
+    let probe = super::readiness::ReadyProbe {
+        engine: "sd-server",
+        port,
+        health_path: None,
+        expected_model: Some(SD_SERVER_MODEL_ID),
+        timeout,
+    };
+    super::readiness::wait_until_ready(
+        client,
+        &probe,
+        || process.is_running(),
+        || stderr.snapshot(),
+    )
+    .await
 }
 
 /// Lifecycle manager for the stable-diffusion.cpp media sidecar.
@@ -165,18 +139,29 @@ impl StableDiffusionManager {
     }
 
     fn binary_path() -> std::path::PathBuf {
-        let name = if cfg!(target_os = "windows") {
-            "sd-server.exe"
-        } else {
-            "sd-server"
-        };
-        crate::paths::ryu_dir().join("bin").join(name)
+        downloader::server_binary_path()
     }
 
-    /// Returns `true` if an sd-server is already answering on its port. Any HTTP
-    /// response (even a 404 to `/`) means a server is bound and reachable.
+    /// Returns `true` if an sd-server is already serving on its port. Only an
+    /// sd-server identity (`/v1/models` listing [`SD_SERVER_MODEL_ID`]) is
+    /// adopted; any other listener is refused by the busy-port check instead.
     async fn server_reachable(client: &reqwest::Client) -> bool {
-        client.get(sd_base_url()).send().await.is_ok()
+        let Ok(response) = client
+            .get(format!("{}/v1/models", sd_base_url()))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !response.status().is_success() {
+            return false;
+        }
+        response
+            .json::<serde_json::Value>()
+            .await
+            .is_ok_and(|payload| {
+                super::llamacpp::model_identity_matches(SD_SERVER_MODEL_ID, &payload)
+            })
     }
 }
 
@@ -201,6 +186,12 @@ impl Sidecar for StableDiffusionManager {
         let client = self.client.clone();
         let downloads = self.downloads.clone();
         Box::pin(async move {
+            // Our own child is already up: nothing to start. Without this guard the
+            // reachability probe below would record our child as an adopted external
+            // server, and the next stop() would leave it running.
+            if process.is_running() {
+                return Ok(());
+            }
             // Adopt an already-running sd-server rather than spawning a competing
             // process that would fail to bind the port.
             if Self::server_reachable(&client).await {
@@ -217,18 +208,23 @@ impl Sidecar for StableDiffusionManager {
             if !binary_path.exists() {
                 anyhow::bail!(
                     "sd-server binary not found at {}. Install the stable-diffusion.cpp \
-                     media engine from the Store, or place an `sd-server` binary in \
-                     ~/.ryu/bin.",
+                     media engine from the Store, or place an `sd-server` binary there.",
                     binary_path.display()
                 );
             }
 
             let (model, kind) = resolved_model().await;
 
-            // The video default is not bundled at onboarding (~5 GB, GPU-preferred);
+            // Resolve the launch plan before fetching anything: a Wan2.2 A14B
+            // half whose sibling is missing cannot start, so its multi-GB
+            // companions must not download first.
+            let launch_args = model_args(kind, &model)?;
+
+            // The video default is not bundled at onboarding (~6 GB, GPU-preferred);
             // provision it lazily the first time a video model is selected. Files
             // that already exist (e.g. the transformer GGUF installed via the model
-            // catalog) are skipped individually by the downloader.
+            // catalog) are skipped individually by the downloader, which refuses
+            // up front when the stack would not fit this node's RAM or disk.
             if kind == ModelKind::KnownVideo
                 && (!downloader::video_model_path().exists()
                     || !downloader::video_t5xxl_path().exists()
@@ -245,50 +241,100 @@ impl Sidecar for StableDiffusionManager {
                     .context("provisioning default Wan2.1 video model")?;
             }
 
+            // A Wan image-to-video / first-last-frame transformer is the user's
+            // catalog install; its umt5 / VAE / CLIP-vision companions are
+            // fetched here, the first time it is the active model.
+            if let ModelKind::FrameVideo(frame_model) = kind {
+                let missing = frame_model.missing_companions();
+                if !missing.is_empty() {
+                    let dc = downloads.clone().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Wan frame model companions missing and no download center wired"
+                        )
+                    })?;
+                    downloader::StableDiffusionDownloader::new()
+                        .ensure_frame_companions(&dc, &missing)
+                        .await
+                        .context("provisioning Wan frame model encoders")?;
+                }
+            }
+
             if !model.exists() {
+                if matches!(kind, ModelKind::DefaultImage | ModelKind::LiteImage) {
+                    let choice = downloader::select_image_tier(
+                        &memory_device(),
+                        &downloader::ImageTierInputs::from_disk(),
+                    );
+                    if let Some(message) = unavailable_message(&choice) {
+                        anyhow::bail!("{message}");
+                    }
+                }
                 anyhow::bail!(
                     "stable diffusion model not found at {}. Install the media engine from \
-                     the Store (it bundles a default model), download a diffusion GGUF into \
-                     ~/.ryu/models, or set RYU_SD_MODEL to a model path.",
+                     the Store (it bundles the image model that fits this computer), install \
+                     a diffusion GGUF from the model catalog, or set RYU_SD_MODEL to a model \
+                     path.",
                     model.display()
                 );
+            }
+
+            let companions = companion_args(kind);
+            // Never load weights that cannot fit: the bundled sd-server is a CPU
+            // build, so the model and its companions all land in system RAM, and
+            // overcommitting it freezes the machine. RYU_SD_MODEL is the
+            // operator's explicit escape hatch and is not second-guessed.
+            if kind != ModelKind::EnvOverride {
+                let bytes = launch_loaded_bytes(kind, &model, &companions);
+                if let Some(reason) = downloader::media_stack_block_reason(
+                    "This diffusion model",
+                    bytes,
+                    0,
+                    &memory_device(),
+                ) {
+                    anyhow::bail!("{reason}. Pick a smaller model or a cloud provider.");
+                }
             }
 
             tracing::info!("sd-server starting ({})", binary_path.display());
 
             let mut args: Vec<String> = vec![
-                "-m".into(),
-                model.to_string_lossy().to_string(),
                 "--listen-ip".into(),
                 "127.0.0.1".into(),
                 "--listen-port".into(),
                 sd_port().to_string(),
             ];
-            for (flag, path) in companion_args(kind) {
-                args.push(flag);
-                args.push(path.to_string_lossy().to_string());
-            }
+            args.extend(launch_args);
+            // Saved engine settings: catalog options, then raw args. The model,
+            // companion weights and loopback binding Core chose stay
+            // authoritative, so raw args cannot rebind them.
+            let launch = super::engine_launch_config("sdcpp").await;
+            let mut managed: Vec<String> = args
+                .iter()
+                .filter(|arg| arg.starts_with('-'))
+                .cloned()
+                .collect();
+            managed.extend(["-m", "--model", "--diffusion-model"].map(str::to_owned));
+            let managed: Vec<&str> = managed.iter().map(String::as_str).collect();
+            args.extend(crate::inference::native_args("sdcpp", &launch.native));
+            args.extend(super::strip_managed_args(&launch.extra_args, &managed));
 
             let program = binary_path.to_string_lossy().to_string();
+            let port = sd_port();
+            super::readiness::ensure_port_free("sd-server", port).await?;
+            let stderr = super::readiness::StderrTail::default();
             process
-                .start_path_with_args(&program, &args)
+                .start_path_with_args_capturing_stderr(&program, &args, "sdcpp", stderr.clone())
                 .await
                 .context("spawning sd-server process")?;
 
-            // Diffusion weights take a while to load; allow generous startup time.
-            let addr = sd_addr();
-            tokio::time::timeout(std::time::Duration::from_secs(120), async {
-                loop {
-                    if tokio::net::TcpStream::connect(&addr).await.is_ok() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-            })
-            .await
-            .context("sd-server did not start within 120s")?;
+            if let Err(error) =
+                wait_for_sd_server(&client, port, &process, &stderr, SD_READY_TIMEOUT).await
+            {
+                let _ = process.stop().await;
+                return Err(error).context("sd-server readiness check failed");
+            }
 
-            tracing::info!("sd-server started on {addr}");
+            tracing::info!("sd-server started on {}", sd_addr());
             Ok(())
         })
     }
@@ -334,12 +380,14 @@ impl Sidecar for StableDiffusionManager {
 
     fn uninstall(&self, delete_data: bool) -> crate::sidecar::BoxFuture<anyhow::Result<()>> {
         Box::pin(async move {
-            crate::sidecar::remove_ryu_binary("sd-server").await;
-            crate::sidecar::remove_ryu_binary("sd-cli").await;
+            crate::sidecar::remove_dir(&downloader::install_dir()).await;
             crate::sidecar::remove_from_version_store("sdcpp");
 
             if delete_data {
-                tracing::info!("sdcpp delete_data: leaving ~/.ryu/models intact");
+                // Only the weights this engine downloaded itself. Diffusion GGUFs
+                // installed through the model catalog are removed there.
+                crate::sidecar::remove_dir(&downloader::image_models_dir()).await;
+                crate::sidecar::remove_dir(&downloader::video_models_dir()).await;
             }
 
             tracing::info!("sdcpp uninstalled");
@@ -347,3 +395,6 @@ impl Sidecar for StableDiffusionManager {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

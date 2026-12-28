@@ -1,9 +1,10 @@
 // Thin container for the Updates settings tab. Talks to Core's unified updater
 // (version + shared auto-update toggle + manual check) and renders the shared
-// presentational `UpdatesView` (`@ryu/blocks/desktop/updates`) — the same view
+// presentational `UpdatesView` (`@ryu/blocks/desktop/updates`), the same view
 // the storyboard renders with mock data.
 
 import { UpdatesView } from "@ryu/blocks/desktop/updates.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	Select,
 	SelectContent,
@@ -11,6 +12,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@ryu/ui/components/select.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
 import { useEffect, useState } from "react";
 import { sileo } from "sileo";
 import {
@@ -36,7 +38,7 @@ import {
 	updateCheckFailed,
 } from "@/src/lib/api/update.ts";
 import {
-	RELEASE_CHANNELS,
+	AVAILABLE_RELEASE_CHANNELS,
 	type ReleaseChannel,
 	useReleaseChannel,
 } from "@/src/lib/release-channel.ts";
@@ -47,6 +49,7 @@ import {
 } from "./shared/settings-items.tsx";
 
 export function UpdatesSettings() {
+	const tl = useLiteralMessages();
 	const getNode = useActiveNodeGetter();
 	const [version, setVersion] = useState<string | null>(null);
 	const [autoUpdate, setAutoUpdate] = useState<boolean>(true);
@@ -57,6 +60,7 @@ export function UpdatesSettings() {
 		let active = true;
 		void (async () => {
 			const [info, enabled] = await Promise.all([
+				// An unread version only drops the caption; no wrong version is shown.
 				getVersionInfo(target).catch(() => null),
 				getAutoUpdateEnabled(target).catch(() => true),
 			]);
@@ -104,11 +108,11 @@ export function UpdatesSettings() {
 					description: verdict.error ?? "Check your connection and try again.",
 				});
 			} else if (verdict.update_available) {
-				sileo.info({
-					title: `Update available — v${verdict.latest}`,
+				toast.info({
+					title: tl("Update available — v{latest}", { latest: verdict.latest }),
 					// Deliberately NOT gated on the app's own version the way the App
 					// Updates tab is: this tab governs the NODE's Core/Gateway binaries,
-					// so `verdict.current` — the answering Core's version — is exactly
+					// so `verdict.current` (the answering Core's version) is exactly
 					// the right thing to compare, even when this app bundle is newer.
 					description: updateToastBody({
 						notes: verdict.notes,
@@ -131,6 +135,8 @@ export function UpdatesSettings() {
 				autoUpdate={autoUpdate}
 				checking={checking}
 				onCheck={() => {
+					// checkForUpdate settles a failed check to a sentinel that onCheck
+					// toasts, and onToggle toasts its own failure, so neither rejects.
 					onCheck().catch(() => undefined);
 				}}
 				onToggle={(next) => {
@@ -145,7 +151,7 @@ export function UpdatesSettings() {
 }
 
 /**
- * The sentinel for "no override" — clearing the field, not picking a zone.
+ * The sentinel for "no override", clearing the field, not picking a zone.
  *
  * A separate option rather than an empty value because the two are different
  * decisions: "follow whatever the machine reports" is the default a correctly
@@ -160,7 +166,7 @@ const TIME_ZONE_ITEMS = [
 ];
 
 /**
- * The zone a managed node's quiet hour is measured in — the hour a deferred
+ * The zone a managed node's quiet hour is measured in, the hour a deferred
  * update installs and a deferred resize powers the machine off.
  *
  * PER NODE, NOT PER ORG. An org with a node in Frankfurt and another in
@@ -168,12 +174,13 @@ const TIME_ZONE_ITEMS = [
  * restart into one of the two working days every time.
  *
  * Renders NOTHING unless the active node is a managed one carrying both ids.
- * The zone lives on a `ProvisionedServer` row, so a local, LAN, mesh — or
- * adopted/resumed — node has nowhere to store it, and a picker that can never
+ * The zone lives on a `ProvisionedServer` row, so a local, LAN, mesh, or
+ * adopted/resumed, node has nowhere to store it, and a picker that can never
  * save is worse than no picker. `!isLocalNode` would be the wrong predicate
  * here: it admits LAN and mesh nodes too.
  */
 export function NodeTimeZonePicker() {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const orgId = node.orgId ?? null;
 	const serverId = node.serverId ?? null;
@@ -196,7 +203,7 @@ export function NodeTimeZonePicker() {
 				}
 			} catch (err) {
 				// A node whose row cannot be read is not an error worth shouting
-				// about — the section simply does not render. Reading is
+				// about, the section simply does not render. Reading is
 				// member-level, so this is a transport failure, not a permission one.
 				if (active) {
 					setZone(null);
@@ -232,13 +239,13 @@ export function NodeTimeZonePicker() {
 		}
 	};
 
-	// The override governs what the CONTROL PLANE schedules — resizes. It does
+	// The override governs what the CONTROL PLANE schedules, resizes. It does
 	// NOT reach this node's own deferred Core/Gateway update: `set_pending` in
 	// `apps/core/src/update/schedule.rs` computes the hour from the machine's own
 	// clock (TZ, /etc/timezone, /etc/localtime), and the zone travels one way
 	// only, node → control plane, on the resolve handshake. So when the two
 	// disagree, saying "restarts use 03:00 in <override>" would promise a quiet
-	// hour that the update path lands eight hours away from — the exact failure
+	// hour that the update path lands eight hours away from, the exact failure
 	// this whole feature exists to remove, restated as a settings caption.
 	const overrideDiverges =
 		zone.timeZone !== null &&
@@ -248,10 +255,12 @@ export function NodeTimeZonePicker() {
 	return (
 		<SettingsSection
 			caption={
-				// The EFFECTIVE zone, not the override — the override is null on a
+				// The EFFECTIVE zone, not the override, the override is null on a
 				// node that is correctly following its own clock, so rendering it
 				// directly would render a blank.
-				`Scheduled resizes use 03:00 in ${zone.effectiveTimeZone}.`
+				tl("Scheduled resizes use 03:00 in {timeZone}.", {
+					timeZone: zone.effectiveTimeZone,
+				})
 			}
 			title="Quiet hour"
 		>
@@ -262,12 +271,14 @@ export function NodeTimeZonePicker() {
 							disabled={saving}
 							items={TIME_ZONE_ITEMS}
 							onValueChange={(v) => {
+								// save shows its own failure as the "Couldn't save" row.
 								save(String(v)).catch(() => undefined);
 							}}
 							value={zone.timeZone ?? FOLLOW_NODE}
 						>
 							<SelectTrigger
-								className="h-8 w-56 flex-shrink-0 text-sm"
+								appearance="editor-row"
+								className="w-56 shrink-0"
 								id="node-time-zone-select"
 							>
 								<SelectValue />
@@ -275,7 +286,9 @@ export function NodeTimeZonePicker() {
 							<SelectContent>
 								<SelectItem value={FOLLOW_NODE}>
 									{zone.detectedTimeZone
-										? `Follow the node (${zone.detectedTimeZone})`
+										? tl("Follow the node ({timeZone})", {
+												timeZone: zone.detectedTimeZone,
+											})
 										: "Follow the node (not reported yet)"}
 								</SelectItem>
 								{NODE_TIME_ZONES.map((option) => (
@@ -291,7 +304,13 @@ export function NodeTimeZonePicker() {
 				/>
 				{overrideDiverges ? (
 					<SettingsItem
-						description={`Deferred Core and Gateway updates are scheduled by the node itself, from its own clock — those still run at 03:00 ${zone.detectedTimeZone}, not ${zone.timeZone}. Only resizes, which the control plane performs, follow the override.`}
+						description={tl(
+							"Deferred Core and Gateway updates are scheduled by the node itself, from its own clock — those still run at 03:00 {detectedTimeZone}, not {overrideTimeZone}. Only resizes, which the control plane performs, follow the override.",
+							{
+								detectedTimeZone: zone.detectedTimeZone,
+								overrideTimeZone: zone.timeZone,
+							}
+						)}
 						title="Updates keep the node's own night"
 					/>
 				) : null}
@@ -303,10 +322,11 @@ export function NodeTimeZonePicker() {
 	);
 }
 
-/** Chooses the release channel (Canary / Nightly / Beta / Stable). The choice
- *  decides which per-channel updater feed the Tauri updater checks, so switching
- *  it changes which builds this install receives. */
-const RELEASE_CHANNEL_ITEMS = RELEASE_CHANNELS.map((option) => ({
+/** Chooses the release channel (Canary / Nightly / Beta / Stable; Beta / Stable
+ *  in Ryu Bot, which has no nightly or canary builds). The choice decides which
+ *  per-channel updater feed the Tauri updater checks, so switching it changes
+ *  which builds this install receives. */
+const RELEASE_CHANNEL_ITEMS = AVAILABLE_RELEASE_CHANNELS.map((option) => ({
 	value: option.channel,
 	label: option.label,
 }));
@@ -322,19 +342,20 @@ export function ReleaseChannelPicker() {
 			<SettingsGroup>
 				<SettingsItem
 					actions={
-						<Select
+						<Select<ReleaseChannel>
 							items={RELEASE_CHANNEL_ITEMS}
-							onValueChange={(v) => setChannel(v as ReleaseChannel)}
+							onValueChange={(v) => setChannel(v)}
 							value={channel}
 						>
 							<SelectTrigger
-								className="h-8 w-56 flex-shrink-0 text-sm"
+								appearance="editor-row"
+								className="w-56 shrink-0"
 								id="release-channel-select"
 							>
 								<SelectValue />
 							</SelectTrigger>
 							<SelectContent>
-								{RELEASE_CHANNELS.map((option) => (
+								{AVAILABLE_RELEASE_CHANNELS.map((option) => (
 									<SelectItem key={option.channel} value={option.channel}>
 										{option.label}
 									</SelectItem>

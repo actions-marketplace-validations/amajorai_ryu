@@ -1,0 +1,154 @@
+/*
+ * Ryu Core card motion, one 10s loop that starts and ends on the still (two
+ * sub-agents bound to their engines, work flowing to the resources).
+ *   30-34%  a commit lands on git
+ *   40-48%  the sub-agents return into the hub's left face
+ *   52-62%  the next task drops into the hub, which pulses
+ *   62-74%  two sub-agents spawn from the hub's face and bind to engines
+ * Work rides the resource wires on the shared flow loop throughout. Base
+ * rules are the still; keyframes animate transform and opacity only.
+ */
+
+.hub {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-width: 1.2;
+}
+
+.ring {
+	opacity: 0.3;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1;
+	transform-origin: center;
+	transform-box: fill-box;
+}
+
+.bound {
+	opacity: 0.14;
+	fill: currentColor;
+}
+
+.root .sub {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1.6;
+}
+
+.commit,
+.task {
+	opacity: 0;
+}
+
+@keyframes sub {
+	0%,
+	40%,
+	74%,
+	100% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	47% {
+		opacity: 1;
+	}
+	48%,
+	62% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	63% {
+		opacity: 1;
+	}
+}
+
+@keyframes bound {
+	0%,
+	40%,
+	74%,
+	100% {
+		opacity: 0.14;
+	}
+	48%,
+	70% {
+		opacity: 0;
+	}
+}
+
+@keyframes task {
+	0%,
+	52% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	53% {
+		opacity: 1;
+	}
+	61% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	63%,
+	100% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+}
+
+@keyframes ring {
+	0%,
+	60%,
+	72%,
+	100% {
+		opacity: 0.3;
+		transform: scale(1);
+	}
+	64% {
+		opacity: 0.8;
+		transform: scale(1.12);
+	}
+}
+
+@keyframes commit {
+	0%,
+	30%,
+	52%,
+	100% {
+		opacity: 0;
+	}
+	34%,
+	48% {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .sub,
+	.root[data-inview] .bound,
+	.root[data-inview] .task,
+	.root[data-inview] .ring,
+	.root[data-inview] .commit {
+		animation-duration: 10s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .sub {
+		animation-name: sub;
+	}
+
+	.root[data-inview] .bound {
+		animation-name: bound;
+	}
+
+	.root[data-inview] .task {
+		animation-name: task;
+	}
+
+	.root[data-inview] .ring {
+		animation-name: ring;
+	}
+
+	.root[data-inview] .commit {
+		animation-name: commit;
+	}
+}

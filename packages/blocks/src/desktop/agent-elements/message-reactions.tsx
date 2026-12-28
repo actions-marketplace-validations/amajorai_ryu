@@ -1,5 +1,7 @@
-import { BubbleReactions } from "@ryu/ui/components/bubble";
-import { EmojiPicker } from "@ryu/ui/components/emoji-picker";
+import { Add01Icon, SmilePlusIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { LazyEmojiPicker } from "@ryu/ui/components/emoji-picker-lazy.tsx";
 import {
 	Popover,
 	PopoverContent,
@@ -8,7 +10,6 @@ import {
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import { cn } from "@ryu/ui/lib/utils";
 
-import { IconMoodPlus, IconPlus } from "@tabler/icons-react";
 import { useState } from "react";
 
 export { isServerAssignedMessageId } from "./message-reaction-id.ts";
@@ -46,7 +47,7 @@ export const QUICK_REACTIONS = ["👍", "❤️", "😂", "🎉", "😮", "😢"
 export interface MessageReactionsProps {
 	align?: "start" | "end";
 	buckets: readonly MessageReactionBucket[];
-	/** Hidden entirely when false — see `isServerAssignedMessageId`. */
+	/** Hidden entirely when false. See `isServerAssignedMessageId`. */
 	canReact?: boolean;
 	className?: string;
 	onToggle: (emoji: string) => void;
@@ -74,6 +75,7 @@ export function MessageReactionButton({
 	className,
 	onToggle,
 }: MessageReactionButtonProps) {
+	const tl = useLiteralMessages();
 	const [open, setOpen] = useState(false);
 	const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
@@ -100,27 +102,31 @@ export function MessageReactionButton({
 					<button
 						aria-label="Add reaction"
 						className={cn(
-							"flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-60 transition-colors hover:bg-foreground/8 hover:text-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/60",
+							"flex size-6 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
 							className
 						)}
 						data-slot="message-reaction-button"
 						title="Add reaction"
 						type="button"
 					>
-						<IconMoodPlus aria-hidden="true" className="size-3.5" />
+						<HugeiconsIcon
+							aria-hidden="true"
+							className="size-3.5"
+							icon={SmilePlusIcon}
+						/>
 					</button>
 				}
 			/>
-			<PopoverContent className="w-auto p-1">
+			<PopoverContent className="w-auto" spacing="small-inset">
 				<div className="flex items-center gap-0.5">
 					{buckets.map((bucket) => (
 						<button
 							aria-label={`${bucket.emoji} ${formatNumber(bucket.count)}`}
 							aria-pressed={bucket.reactedByMe}
 							className={cn(
-								"flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs leading-none transition-colors hover:bg-foreground/8",
+								"flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs leading-none transition-colors hover:bg-muted",
 								bucket.reactedByMe
-									? "bg-primary/15 text-foreground"
+									? "bg-accent text-foreground"
 									: "text-muted-foreground"
 							)}
 							key={bucket.emoji}
@@ -135,8 +141,8 @@ export function MessageReactionButton({
 						<>
 							{QUICK_REACTIONS.map((emoji) => (
 								<button
-									aria-label={`Add ${emoji} reaction`}
-									className="rounded-md p-1 text-base leading-none transition-colors hover:bg-foreground/8"
+									aria-label={tl("Add {emoji} reaction", { emoji })}
+									className="rounded-lg p-1 text-base leading-none transition-colors hover:bg-muted"
 									key={emoji}
 									onClick={() => handlePick(emoji)}
 									type="button"
@@ -147,12 +153,16 @@ export function MessageReactionButton({
 							<button
 								aria-expanded={showEmojiPicker}
 								aria-label="More emoji"
-								className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-muted-foreground text-xs transition-colors hover:bg-foreground/8 hover:text-foreground"
+								className="flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
 								onClick={() => setShowEmojiPicker(true)}
 								title="More emoji"
 								type="button"
 							>
-								<IconPlus aria-hidden="true" className="size-3.5" />
+								<HugeiconsIcon
+									aria-hidden="true"
+									className="size-3.5"
+									icon={Add01Icon}
+								/>
 								<span>More</span>
 							</button>
 						</>
@@ -160,7 +170,9 @@ export function MessageReactionButton({
 				</div>
 				{showEmojiPicker && canReact ? (
 					<div className="mt-1 overflow-hidden rounded-lg border border-border [&_em-emoji-picker]:w-full!">
-						<EmojiPicker onEmojiSelect={(emoji) => handlePick(emoji.native)} />
+						<LazyEmojiPicker
+							onEmojiSelect={(emoji) => handlePick(emoji.native)}
+						/>
 					</div>
 				) : null}
 			</PopoverContent>
@@ -184,12 +196,18 @@ export function MessageReactions({
 		return null;
 	}
 	return (
-		<BubbleReactions
-			align={align}
+		<div
 			// See the halo note above: `ring-background` replaces the primitive's
 			// `ring-card`, which haloes wherever card ≠ background.
-			className={cn("ring-background", className)}
-			side={side}
+			className={cn(
+				"absolute z-10 flex w-fit shrink-0 items-center justify-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-sm ring-3 ring-background has-[button]:p-0",
+				side === "top" ? "top-0 -translate-y-3/4" : "bottom-0 translate-y-3/4",
+				align === "start" ? "start-3" : "end-3",
+				className
+			)}
+			data-align={align}
+			data-side={side}
+			data-slot="bubble-reactions"
 		>
 			{buckets.map((bucket) => (
 				<button
@@ -197,11 +215,11 @@ export function MessageReactions({
 					aria-pressed={bucket.reactedByMe}
 					className={cn(
 						"flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs leading-none transition-colors",
-						"hover:bg-foreground/8",
+						"hover:bg-muted",
 						// The caller's own reactions are the only ones tinted, so a glance
 						// answers "did I already react" without counting.
 						bucket.reactedByMe
-							? "bg-primary/15 text-foreground"
+							? "bg-accent text-foreground"
 							: "text-muted-foreground"
 					)}
 					key={bucket.emoji}
@@ -213,11 +231,12 @@ export function MessageReactions({
 				</button>
 			))}
 			{canReact && <ReactionPicker onPick={onToggle} />}
-		</BubbleReactions>
+		</div>
 	);
 }
 
 function ReactionPicker({ onPick }: { onPick: (emoji: string) => void }) {
+	const tl = useLiteralMessages();
 	const [open, setOpen] = useState(false);
 	const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
@@ -241,19 +260,19 @@ function ReactionPicker({ onPick }: { onPick: (emoji: string) => void }) {
 				render={
 					<button
 						aria-label="Add reaction"
-						className="flex items-center rounded-full px-1 py-0.5 text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground"
+						className="flex items-center rounded-full px-1 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
 						type="button"
 					>
-						<IconMoodPlus className="size-3.5" />
+						<HugeiconsIcon className="size-3.5" icon={SmilePlusIcon} />
 					</button>
 				}
 			/>
-			<PopoverContent className="w-auto p-1">
+			<PopoverContent className="w-auto" spacing="small-inset">
 				<div className="flex items-center gap-0.5">
 					{QUICK_REACTIONS.map((emoji) => (
 						<button
-							aria-label={`Add ${emoji} reaction`}
-							className="rounded-md p-1 text-base leading-none transition-colors hover:bg-foreground/8"
+							aria-label={tl("Add {emoji} reaction", { emoji })}
+							className="rounded-lg p-1 text-base leading-none transition-colors hover:bg-muted"
 							key={emoji}
 							onClick={() => handlePick(emoji)}
 							type="button"
@@ -264,18 +283,24 @@ function ReactionPicker({ onPick }: { onPick: (emoji: string) => void }) {
 					<button
 						aria-expanded={showEmojiPicker}
 						aria-label="More emoji"
-						className="flex items-center gap-0.5 rounded-md px-1.5 py-1 text-muted-foreground text-xs transition-colors hover:bg-foreground/8 hover:text-foreground"
+						className="flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
 						onClick={() => setShowEmojiPicker(true)}
 						title="More emoji"
 						type="button"
 					>
-						<IconPlus aria-hidden="true" className="size-3.5" />
+						<HugeiconsIcon
+							aria-hidden="true"
+							className="size-3.5"
+							icon={Add01Icon}
+						/>
 						<span>More</span>
 					</button>
 				</div>
 				{showEmojiPicker && (
 					<div className="overflow-hidden rounded-lg border border-border [&_em-emoji-picker]:w-full!">
-						<EmojiPicker onEmojiSelect={(emoji) => handlePick(emoji.native)} />
+						<LazyEmojiPicker
+							onEmojiSelect={(emoji) => handlePick(emoji.native)}
+						/>
 					</div>
 				)}
 			</PopoverContent>

@@ -6,7 +6,7 @@ import {
 	type BrowserContextResult,
 	type BrowserElementContext,
 	type BrowserRect,
-} from "../../src/components/panels/BrowserAnnotationSurface";
+} from "../../src/components/panels/BrowserAnnotationSurface.tsx";
 import "../../src/index.css";
 
 const viewport = { height: 900, scroll_x: 0, scroll_y: 0, width: 1440 };
@@ -69,7 +69,13 @@ const initialContext: BrowserContextResult = {
 	viewport,
 };
 
-const previewImage = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(`
+// `safeMediaUrl` (the surface's src guard) rejects `data:image/svg+xml`, so a
+// data-URL preview never rendered a frame. A blob: URL is an allowed scheme and
+// an <img> never runs SVG script, so the same drawing reaches the surface.
+const previewImage = URL.createObjectURL(
+	new Blob(
+		[
+			`
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
   <rect width="1440" height="900" fill="#f8fafc"/>
   <rect width="1440" height="76" fill="#ffffff"/>
@@ -98,7 +104,11 @@ const previewImage = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(`
   <text x="862" y="496" fill="#475569" font-family="Inter,Arial,sans-serif" font-size="14" font-weight="600">Preview</text>
   <text x="150" y="704" fill="#94a3b8" font-family="Inter,Arial,sans-serif" font-size="14">Live preview · 1440 × 900 · embedded browser context</text>
 </svg>
-`)}`;
+`,
+		],
+		{ type: "image/svg+xml" }
+	)
+);
 
 function nextSelection(
 	selections: BrowserRect[]
@@ -160,19 +170,19 @@ function Story() {
 	};
 
 	return (
-		<main className="min-h-screen bg-slate-100 px-6 py-8 text-slate-950">
-			<div className="mx-auto flex h-[900px] max-w-[1220px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-				<header className="flex shrink-0 items-center justify-between border-slate-200 border-b px-5 py-4">
+		<main className="min-h-screen bg-muted px-6 py-8 text-foreground">
+			<div className="mx-auto flex h-[900px] max-w-[1220px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl">
+				<header className="flex shrink-0 items-center justify-between border-border border-b px-5 py-4">
 					<div>
-						<p className="font-semibold text-slate-950 text-sm">
+						<p className="font-semibold text-foreground text-sm">
 							Embedded browser
 						</p>
-						<p className="text-slate-500 text-xs">
+						<p className="text-muted-foreground text-xs">
 							{context.page.title} · context bridge connected
 						</p>
 					</div>
-					<div className="flex items-center gap-2 text-slate-500 text-xs">
-						<span className="size-2 rounded-full bg-emerald-500" />
+					<div className="flex items-center gap-2 text-muted-foreground text-xs">
+						<span className="size-2 rounded-full bg-success" />
 						Live tab
 					</div>
 				</header>

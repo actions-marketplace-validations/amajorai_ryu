@@ -1,27 +1,27 @@
 import type { ComposerSettingItem } from "@/components/agent-elements/input/composer-settings-menu.tsx";
 
 /** Human labels for Pi provider ids (mirrors Core `pi_config::PROVIDERS`). */
-const PI_PROVIDER_LABELS: Record<string, string> = {
-	anthropic: "Anthropic",
-	openai: "OpenAI",
-	google: "Google Gemini",
-	deepseek: "DeepSeek",
-	groq: "Groq",
-	mistral: "Mistral",
-	xai: "xAI",
-	cerebras: "Cerebras",
-	fireworks: "Fireworks AI",
-	together: "Together AI",
-	nvidia: "NVIDIA NIM",
-	moonshot: "Moonshot AI",
-	openrouter: "OpenRouter",
-	gateway: "Ryu Gateway",
-	"openai-codex": "ChatGPT (Plus/Pro)",
-	chatgpt: "ChatGPT (native)",
-	"claude-pro-max": "Claude (Pro/Max)",
-	"github-copilot": "GitHub Copilot",
-	"ryu-openrouter": "Ryu (managed)",
-};
+const PI_PROVIDER_LABELS = new Map<string, string>([
+	["anthropic", "Anthropic"],
+	["openai", "OpenAI"],
+	["google", "Google Gemini"],
+	["deepseek", "DeepSeek"],
+	["groq", "Groq"],
+	["mistral", "Mistral"],
+	["xai", "xAI"],
+	["cerebras", "Cerebras"],
+	["fireworks", "Fireworks AI"],
+	["together", "Together AI"],
+	["nvidia", "NVIDIA NIM"],
+	["moonshot", "Moonshot AI"],
+	["openrouter", "OpenRouter"],
+	["gateway", "Ryu Gateway"],
+	["openai-codex", "ChatGPT (Plus/Pro)"],
+	["chatgpt", "ChatGPT (native)"],
+	["claude-pro-max", "Claude (Pro/Max)"],
+	["github-copilot", "GitHub Copilot"],
+	["ryu-openrouter", "Ryu Router"],
+]);
 
 export interface ModelMenuOption extends ComposerSettingItem {
 	group: string | null;
@@ -29,7 +29,7 @@ export interface ModelMenuOption extends ComposerSettingItem {
 
 export function providerLabel(providerId: string): string {
 	const key = providerId.trim().toLowerCase();
-	return PI_PROVIDER_LABELS[key] ?? titleCaseProvider(key);
+	return PI_PROVIDER_LABELS.get(key) ?? titleCaseProvider(key);
 }
 
 function titleCaseProvider(id: string): string {
@@ -65,7 +65,7 @@ export function groupModelItems(
  * `/api/models/installed` is the flat inventory of everything the node
  * downloaded, which includes the support models Core installs on its own:
  * the nomic embedder (RAG), the bge reranker, and the STT/TTS weights. None of
- * them can serve a turn — offering one as a chat model produces a model the
+ * them can serve a turn, offering one as a chat model produces a model the
  * engine will refuse to load, so they are filtered wherever the composer offers
  * a local model to CHAT with. Everything else is offered; whether the engine can
  * actually run it stays Core's call (`setActiveModel` rejects and toasts), since
@@ -77,7 +77,7 @@ export function groupModelItems(
  * Every token here is a distinctive family name, because these are substring
  * matches and the cost of a false positive is silent: the model simply is not in
  * the list and nothing says why. `clip` and `vae` were tried and removed for
- * exactly that reason — they swallow `Eclipse-13B` and `Vaelora-7B` — and the
+ * exactly that reason (they swallow `Eclipse-13B` and `Vaelora-7B`) and the
  * image models they were meant to catch are not served through this path at all.
  */
 const NON_CHAT_STEM = /embed|rerank|whisper|parakeet|kokoro|silero/i;

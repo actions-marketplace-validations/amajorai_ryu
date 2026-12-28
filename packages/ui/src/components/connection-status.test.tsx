@@ -62,4 +62,59 @@ describe("ConnectionStatusToast", () => {
 		expect(html).toContain('data-connection-restored="true"');
 		expect(html).toContain("Connection restored");
 	});
+
+	test("uses a borderless glass surface with room after the text", () => {
+		const html = renderToStaticMarkup(
+			<ConnectionStatusToast nodeName="Local" phase="offline" />
+		);
+		expect(html).toContain("bg-connection-toast-surface/65");
+		expect(html).toContain("backdrop-blur-2xl");
+		const surfaceClass = html.match(
+			/<div[^>]*class="([^"]*)"[^>]*data-slot="connection-status-surface"/
+		)?.[1];
+		expect(surfaceClass).toBeDefined();
+		const surfaceClasses = new Set(surfaceClass?.split(/\s+/));
+		expect(surfaceClasses.has("ps-2")).toBe(true);
+		expect(surfaceClasses.has("pe-4")).toBe(true);
+		expect(html).toContain("whitespace-nowrap");
+		expect(html).not.toContain("truncate");
+		expect(html).toContain('data-slot="connection-status-detail"');
+		expect(html).not.toContain("border-white/15");
+		expect(html).not.toContain("ring-white/10 ring-inset");
+		expect(html).not.toContain("ring-1 ring-inset");
+	});
+});
+
+describe("ConnectionStatusToast layout=strip", () => {
+	test("renders nothing while online", () => {
+		expect(
+			renderToStaticMarkup(
+				<ConnectionStatusToast layout="strip" nodeName="Local" phase="online" />
+			)
+		).toBe("");
+	});
+
+	test("renders one inline sentence and one Retry action, with no pill chrome", () => {
+		const html = renderToStaticMarkup(
+			<ConnectionStatusToast
+				layout="strip"
+				nodeName="Design node"
+				onRetry={() => undefined}
+				phase="node-unreachable"
+			/>
+		);
+		expect(html).toContain('data-slot="status-strip"');
+		expect(html).toContain('data-tone="warning"');
+		expect(html).toContain("Node offline.");
+		expect(html).toContain("Can’t reach Design node");
+		expect(html).toContain('data-slot="connection-status-retry"');
+		expect(html).toContain(">Retry<");
+		const stripClass = /class="([^"]*)" data-slot="status-strip"/.exec(
+			html
+		)?.[1];
+		expect(stripClass).toContain("h-8");
+		expect(stripClass).not.toContain("shadow");
+		expect(stripClass).not.toContain("backdrop-blur");
+		expect(stripClass).not.toContain("rounded");
+	});
 });

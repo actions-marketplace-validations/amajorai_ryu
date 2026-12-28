@@ -5,10 +5,12 @@
 // installs the selected model (POST /api/models/catalog/install {id}); 'a' makes it
 // the active served chat model (POST /api/models/active {id}).
 
+import { appResponseValueSchema } from "@ryuhq/core-client/app-request-json";
 import { type ApiTarget, request } from "@ryuhq/core-client/client";
 import { setActiveModel } from "@ryuhq/core-client/models";
 import { featureListLoader, type ListRow } from "../core/featureList.ts";
 import { ListTab } from "../ui/ListTab.tsx";
+import { activeModelNotice, queuedInstallNotice } from "../ui/list-notices.ts";
 import type { TabProps } from "./types.ts";
 
 const loadModels = featureListLoader({
@@ -24,11 +26,16 @@ const installModel = async (
 	row: ListRow,
 	target: ApiTarget
 ): Promise<string> => {
-	await request(target, "/api/models/catalog/install", {
-		method: "POST",
-		body: { id: row.id },
-	});
-	return `install queued: ${row.id}`;
+	await request(
+		target,
+		"/api/models/catalog/install",
+		{
+			method: "POST",
+			body: { id: row.id },
+		},
+		appResponseValueSchema
+	);
+	return queuedInstallNotice(row.id);
 };
 
 const activateModel = async (
@@ -36,7 +43,7 @@ const activateModel = async (
 	target: ApiTarget
 ): Promise<string> => {
 	await setActiveModel(target, row.id);
-	return `active model: ${row.id}`;
+	return activeModelNotice(row.id);
 };
 
 export function ModelsTab({ active }: TabProps) {

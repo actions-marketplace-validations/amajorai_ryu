@@ -6,16 +6,16 @@
 // paths that only exist on one machine. A denylist would sync everything nobody
 // remembered to exclude, and the first mistake would be a credential leaving the
 // device. With an allowlist, the failure mode of forgetting a key is that a
-// setting does not sync — visible, harmless, and fixable.
+// setting does not sync, visible, harmless, and fixable.
 //
 // Three categories are excluded on principle and must stay excluded:
 //
-//   1. CREDENTIALS AND IDENTITY — session token, the account vault, OIDC user,
+//   1. CREDENTIALS AND IDENTITY: session token, the account vault, OIDC user,
 //      provider API keys. These never leave the machine.
-//   2. MACHINE-LOCAL FACTS — workspace folders, audio device ids, open tabs,
+//   2. MACHINE-LOCAL FACTS: workspace folders, audio device ids, open tabs,
 //      install ids. A microphone that exists on the Mac is not on the Windows
 //      box; a path that resolves on one is a broken setting on the other.
-//   3. STATE THAT IS NOT A SETTING — recents, pins, unread markers, onboarding
+//   3. STATE THAT IS NOT A SETTING, recents, pins, unread markers, onboarding
 //      completion, imported-thread bookkeeping. Syncing these makes two machines
 //      fight over transient state that neither user ever chose.
 //
@@ -24,6 +24,10 @@
 // per OS, so they travel under a PLATFORM-QUALIFIED key: a Mac reads and writes
 // `keybindings:darwin` only, and every Mac the user signs into shares that one
 // set while their Windows machines share `keybindings:win32`.
+
+import { translate } from "@ryu/i18n/core";
+import type { LiteralMessage } from "@ryu/i18n/react";
+import { isSealedLocalKey } from "../content-seal.ts";
 
 /** The platforms whose shortcuts are stored separately. */
 export type SyncPlatform = "darwin" | "win32" | "linux";
@@ -67,6 +71,12 @@ export type SyncGroup =
 	| "shortcuts";
 
 export interface SyncableKey {
+	/**
+	 * The value carries content one account authored (names it typed,
+	 * conversation ids, routes), not just a preference. Such a value is never
+	 * handed to an account it cannot be attributed to (see `local-store.ts`).
+	 */
+	accountContent?: true;
 	group: SyncGroup;
 	/** The desktop's own storage key. */
 	key: string;
@@ -78,7 +88,7 @@ export interface SyncableKey {
  * Every desktop-client setting eligible for sync.
  *
  * Adding a row here is the deliberate act that makes a setting travel. Before
- * adding one, check it against the three exclusions above — in particular, that
+ * adding one, check it against the three exclusions above, in particular, that
  * its value means the same thing on another machine.
  */
 export const SYNCABLE_KEYS: SyncableKey[] = [
@@ -88,6 +98,7 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 	{ key: "ryu_dark_preset", label: "Dark theme preset", group: "appearance" },
 	{
 		key: "ryu_custom_themes",
+		accountContent: true,
 		label: "Saved custom themes",
 		group: "appearance",
 	},
@@ -117,6 +128,7 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 		label: "Transparent window",
 		group: "appearance",
 	},
+	{ key: "ryu:liquid-glass", label: "Liquid Glass", group: "appearance" },
 	{ key: "ryu_pointer_cursor", label: "Pointer cursor", group: "appearance" },
 	{
 		key: "ryu:agent-row-style",
@@ -162,6 +174,11 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 	{ key: "ryu:sidebar-mode", label: "Sidebar mode", group: "layout" },
 	{ key: "ryu:sidebar-variant", label: "Sidebar variant", group: "layout" },
 	{
+		key: "ryu:sidebar-project-rail",
+		label: "Project rail",
+		group: "layout",
+	},
+	{
 		key: "ryu:sidebar-section-order",
 		label: "Sidebar section order",
 		group: "layout",
@@ -201,8 +218,29 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 		label: "Group lists by date",
 		group: "layout",
 	},
+	// Sidebar sections (Projects, Chats, and the user's own) follow the account.
+	// Assignments name main-thread conversation ids; a row this node does not have
+	// simply does not render, and its placement is kept for the node that does.
+	{
+		key: "ryu:bot-chat-sections:v1",
+		accountContent: true,
+		label: "Sidebar sections",
+		group: "layout",
+	},
+	{
+		key: "ryu:bot-chat-section-order:v1",
+		accountContent: true,
+		label: "Sidebar section order (Bot mode)",
+		group: "layout",
+	},
+	{
+		key: "ryu:bot-chat-section-collapsed:v1",
+		accountContent: true,
+		label: "Collapsed sidebar sections (Bot mode)",
+		group: "layout",
+	},
 	// Portable: it is a layout preference, not a pointer at anything machine-local.
-	// The picker's SELECTION is not synced for the opposite reason — it is a folder
+	// The picker's SELECTION is not synced for the opposite reason, it is a folder
 	// path or a space id, which name things that exist on one node.
 	{
 		key: "ryu:sidebar-grouped-nav",
@@ -237,6 +275,7 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 	// has to go.
 	{
 		key: "ryu_split_presets",
+		accountContent: true,
 		label: "Split layout presets",
 		group: "layout",
 	},
@@ -287,6 +326,9 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 		group: "behavior",
 	},
 	{ key: "ryu:timezone", label: "Time zone", group: "behavior" },
+	// UI sounds: master switch, pack and per-event toggles. Volume
+	// ("ryu:sound-volume") stays device-local, like the default speaker.
+	{ key: "ryu:sound-prefs", label: "UI sounds", group: "behavior" },
 	{
 		key: "ryu_picker_recents_limit",
 		label: "Picker recents limit",
@@ -355,13 +397,26 @@ export const SYNCABLE_KEYS: SyncableKey[] = [
 
 const SYNCABLE_SET = new Set(SYNCABLE_KEYS.map((k) => k.key));
 
-/** Whether a storage key is eligible for sync. */
+/** Allowlisted keys whose values carry account-authored content. */
+export const ACCOUNT_CONTENT_KEYS: readonly string[] = SYNCABLE_KEYS.filter(
+	(k) => k.accountContent
+).map((k) => k.key);
+
+/**
+ * Whether a storage key is eligible for sync. Keys sealed with this device's
+ * key (`content-seal.ts`: session tabs, workbench layout, signed-in user, bot
+ * feed engagement, Prompt Studio suites) never are: their stored form only
+ * opens on this device, and their content must not leave it.
+ */
 export function isSyncableKey(key: string): boolean {
-	return SYNCABLE_SET.has(key);
+	return SYNCABLE_SET.has(key) && !isSealedLocalKey(key);
 }
 
 /** Human label for a wire key, including the per-OS shortcut slots. */
-export function labelForKey(key: string): string {
+export function labelForKey(
+	key: string,
+	tl: LiteralMessage = translate
+): string {
 	if (isKeybindingsKey(key)) {
 		const platform = platformOfKeybindingsKey(key);
 		const name =
@@ -370,7 +425,7 @@ export function labelForKey(key: string): string {
 				: platform === "win32"
 					? "Windows"
 					: "Linux";
-		return `Keyboard shortcuts (${name})`;
+		return tl("Keyboard shortcuts ({platform})", { platform: name });
 	}
 	return SYNCABLE_KEYS.find((k) => k.key === key)?.label ?? key;
 }
@@ -384,10 +439,10 @@ export function groupForKey(key: string): SyncGroup {
 }
 
 /** Display order + names for the groups. */
-export const SYNC_GROUP_LABELS: Record<SyncGroup, string> = {
+export const SYNC_GROUP_LABELS = {
 	appearance: "Appearance",
 	layout: "Layout",
 	behavior: "Behavior",
 	chat: "Chat",
 	shortcuts: "Keyboard Shortcuts",
-};
+} satisfies Record<SyncGroup, string>;

@@ -1,10 +1,9 @@
 import {
 	CheckmarkCircle02Icon,
-	Download01Icon,
 	ServerStack01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { InstallProgressButton } from "@ryu/blocks/desktop/install-button";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import StoreCatalogCard from "@ryu/marketplace/catalog/chrome/store-catalog-card";
 import StoreCatalogLayout, {
 	StoreCardGrid,
@@ -13,19 +12,8 @@ import StoreItemAction, {
 	StoreItemOverflowMenu,
 	storeItemContextMenu,
 } from "@ryu/marketplace/catalog/chrome/store-item-action";
-import {
-	ListingAsideCard,
-	ListingDetailShell,
-	ListingHero,
-	ListingInfoGrid,
-	ListingSection,
-	type ListingStat,
-	ListingStatStrip,
-} from "@ryu/marketplace/catalog/detail/listing-detail-shell";
 import { useInstalledOnly } from "@ryu/marketplace/catalog/installed-filter";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { DitherAvatar } from "@ryu/ui/components/dither-kit/avatar";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyContent,
@@ -33,29 +21,25 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
+} from "@ryu/ui/components/empty.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { formatCount } from "@ryu/ui/lib/number-format.ts";
+} from "@ryu/ui/components/select.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import InfiniteSentinel from "@/src/components/store/InfiniteSentinel.tsx";
+import { McpDetailPanel } from "@/src/components/store/McpCatalogSection-detail-panel.tsx";
 import { useMcpCatalog } from "@/src/hooks/useMcpCatalog.ts";
 import {
 	type PluginSettingsOpener,
 	usePluginSettingsOpener,
 } from "@/src/hooks/usePluginSettingsOpener.ts";
-import type {
-	McpCatalogCard,
-	McpCatalogDetail,
-	McpCatalogSource,
-} from "@/src/lib/api/mcp.ts";
-import { useInstallProgress } from "@/src/store/useDownloadsStore.ts";
+import { toastActionError } from "@/src/lib/action-error.ts";
+import type { McpCatalogCard, McpCatalogSource } from "@/src/lib/api/mcp.ts";
 
 /**
  * MCP catalog as an embeddable Store section on the shared App-Store layout:
@@ -63,7 +47,7 @@ import { useInstallProgress } from "@/src/store/useDownloadsStore.ts";
  * for the selected server. Browses MCP servers from the active source (the
  * official MCP registry by default), shows each server's launch surface
  * (packages/remotes), and installs a chosen server as a disabled
- * `~/.ryu/mcp.json` entry — Core never auto-launches a registry command.
+ * `~/.ryu/state/mcp.json` entry, Core never auto-launches a registry command.
  * Installed-state is derived from the registered server set, not the payload.
  */
 export default function McpCatalogSection({
@@ -72,10 +56,11 @@ export default function McpCatalogSection({
 }: {
 	/** Seed the search box (e.g. carried over from the store-wide search). */
 	initialQuery?: string;
-	/** Open this item's preview on arrival — the id of a card clicked on the
+	/** Open this item's preview on arrival, the id of a card clicked on the
 	 *  Store's Home shelves. */
 	initialSelectedId?: string;
 } = {}) {
+	const tl = useLiteralMessages();
 	// An MCP server that ships inside a plugin (the plugin declares `mcp_servers`)
 	// is configured through that plugin's settings; a plain registry server has no
 	// settings and resolves to null.
@@ -100,6 +85,7 @@ export default function McpCatalogSection({
 		activeSource,
 		selectSource,
 		selectingSource,
+		retryList,
 	} = useMcpCatalog(initialQuery);
 
 	// The Store shell's "installed only" switch (the retired "Added" tab,
@@ -127,7 +113,7 @@ export default function McpCatalogSection({
 
 	// Per-card install without a per-id hook: the hook's install() acts on the
 	// SELECTED server, so a card's Install selects its row and defers the call
-	// until the selection lands (non-racy — the effect fires only once selectedId
+	// until the selection lands (non-racy, the effect fires only once selectedId
 	// matches). MCP has no enable/disable, so install is the only card action.
 	const [pendingInstallId, setPendingInstallId] = useState<string | null>(null);
 
@@ -135,11 +121,13 @@ export default function McpCatalogSection({
 		if (!pendingInstallId || selectedId !== pendingInstallId) {
 			return;
 		}
-		install().catch(() => {
-			// Errors surface through the hook's error state in the detail panel.
+		install().catch((error: unknown) => {
+			// The hook keeps no install error state, so a card's failed install
+			// would otherwise leave no trace.
+			toastActionError(tl("Couldn't add this MCP server"), error, tl);
 		});
 		setPendingInstallId(null);
-	}, [pendingInstallId, selectedId, install]);
+	}, [pendingInstallId, selectedId, install, tl]);
 
 	const cardInstall = (id: string) => {
 		setPendingInstallId(id);
@@ -192,6 +180,11 @@ export default function McpCatalogSection({
 					loadingMore={loadingMore}
 					onClearSearch={() => setQuery("")}
 					onInstall={cardInstall}
+					onRetry={() => {
+						// refetch() resolves even when the list fails; the failure lands
+						// in the hook's list error, which this list renders.
+						retryList().catch(() => undefined);
+					}}
 					onSelect={select}
 					selectedId={selectedId}
 					servers={visibleServers}
@@ -210,7 +203,7 @@ export default function McpCatalogSection({
 
 /**
  * Source dropdown (the official MCP registry plus any registries behind the
- * seam). List + select only — mirrors the Models catalog source picker. Only
+ * seam). List + select only, mirrors the Models catalog source picker. Only
  * shown when there is a real choice.
  */
 function McpSourcePicker({
@@ -242,7 +235,7 @@ function McpSourcePicker({
 			}}
 			value={activeSource}
 		>
-			<SelectTrigger className="h-8 w-[180px] text-sm" size="sm">
+			<SelectTrigger className="h-8 w-[180px]" size="sm">
 				<SelectValue placeholder="Source" />
 			</SelectTrigger>
 			<SelectContent>
@@ -269,6 +262,7 @@ function McpServerList({
 	hasNextPage,
 	settingsOpener,
 	onClearSearch,
+	onRetry,
 }: {
 	servers: McpCatalogCard[];
 	loading: boolean;
@@ -279,33 +273,40 @@ function McpServerList({
 	onSelect: (id: string) => void;
 	onInstall: (id: string) => void;
 	onClearSearch: () => void;
+	onRetry: () => void;
 	fetchNextPage: () => void;
 	hasNextPage: boolean;
 	/** Resolves a server to the settings of the plugin that provides it, when one
 	 *  does. A registry server that is not a plugin resolves to null. */
 	settingsOpener: PluginSettingsOpener;
 }) {
+	const tl = useLiteralMessages();
 	// The IntersectionObserver root is StoreCatalogLayout's own scroll container,
-	// which wraps this list — so the grid must not add a second scroll region.
+	// which wraps this list, so the grid must not add a second scroll region.
 	const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
 
 	if (loading && servers.length === 0) {
 		return (
-			<div className="flex items-center justify-center p-8 text-muted-foreground">
-				<Spinner className="size-5" />
+			<div className="p-8">
+				<SkeletonRows />
 			</div>
 		);
 	}
 	if (error) {
 		return (
-			<div className="p-4 text-sm text-status-destructive">
-				Couldn't load MCP servers: {error}
+			<div className="flex flex-col items-start gap-3 p-4 text-sm">
+				<p className="text-status-destructive">
+					{tl("Couldn't load MCP servers: {error}", { error })}
+				</p>
+				<Button onClick={onRetry} size="sm" variant="ghost">
+					Try again
+				</Button>
 			</div>
 		);
 	}
 	if (servers.length === 0) {
 		return (
-			<Empty className="h-full p-6">
+			<Empty className="h-full" inset="dense">
 				<EmptyHeader>
 					<EmptyMedia variant="icon">
 						<HugeiconsIcon icon={ServerStack01Icon} />
@@ -402,220 +403,5 @@ function McpCardAction({
 			onInstall={onInstall}
 			onOpenSettings={onOpenSettings ?? undefined}
 		/>
-	);
-}
-
-function McpDetailPanel({
-	selectedId,
-	detail,
-	loading,
-	error,
-	install,
-	installing,
-}: {
-	selectedId: string | null;
-	detail: McpCatalogDetail | null;
-	loading: boolean;
-	error: string | null;
-	install: () => Promise<void>;
-	installing: string | null;
-}) {
-	if (!selectedId) {
-		return (
-			<Empty className="h-full">
-				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<HugeiconsIcon icon={ServerStack01Icon} />
-					</EmptyMedia>
-					<EmptyTitle>No server selected</EmptyTitle>
-					<EmptyDescription>
-						Pick an MCP server on the left to review what it launches before
-						adding it.
-					</EmptyDescription>
-				</EmptyHeader>
-			</Empty>
-		);
-	}
-	if (loading && !detail) {
-		return (
-			<div className="flex h-full items-center justify-center text-muted-foreground">
-				<Spinner className="size-5" />
-			</div>
-		);
-	}
-	if (error) {
-		return (
-			<div className="p-4 text-sm text-status-destructive">
-				Couldn't load this server: {error}
-			</div>
-		);
-	}
-	if (!detail) {
-		return null;
-	}
-
-	const { card, packages, remotes } = detail;
-	const isInstalling = installing === card.id;
-	const { percent } = useInstallProgress(["tool", "other"], card.name);
-
-	const transports = Array.from(
-		new Set(
-			[
-				...packages.map((p) => p.transport),
-				...remotes.map((r) => r.transportType),
-			].filter((t): t is string => Boolean(t))
-		)
-	);
-
-	const statItems: (ListingStat | null)[] = [
-		card.version ? { label: "Version", value: `v${card.version}` } : null,
-		packages.length > 0
-			? { label: "Packages", value: formatCount(packages.length) ?? "—" }
-			: null,
-		remotes.length > 0
-			? { label: "Remotes", value: formatCount(remotes.length) ?? "—" }
-			: null,
-		transports.length > 0
-			? { label: "Transport", value: transports.join(", ") }
-			: null,
-		{ label: "Registry", value: "MCP Registry" },
-	];
-
-	return (
-		<ListingDetailShell
-			actions={
-				<>
-					{card.installed ? (
-						<Badge className="gap-1" variant="secondary">
-							<HugeiconsIcon
-								className="size-3.5 text-status-success"
-								icon={CheckmarkCircle02Icon}
-							/>
-							Added
-						</Badge>
-					) : (
-						<InstallProgressButton
-							installing={isInstalling}
-							onClick={() => {
-								install().catch(() => undefined);
-							}}
-							percent={percent}
-						>
-							<HugeiconsIcon className="size-4" icon={Download01Icon} />
-							Add server
-						</InstallProgressButton>
-					)}
-					{card.installed ? (
-						<span className="ml-auto text-muted-foreground text-xs">
-							Added to your MCP servers (disabled). Enable and start it from the
-							Tools page — Ryu never auto-launches a registry command.
-						</span>
-					) : null}
-				</>
-			}
-			aside={
-				<ListingAsideCard title="Information">
-					<ListingInfoGrid
-						rows={[
-							{ label: "Server ID", value: card.id },
-							{ label: "Version", value: card.version ?? "Unversioned" },
-							{
-								label: "Launchable",
-								value:
-									packages.length + remotes.length > 0 ? "Yes" : "No target",
-							},
-						]}
-					/>
-				</ListingAsideCard>
-			}
-			hero={
-				<ListingHero
-					badges={[card.installed ? "Added" : null, ...transports].filter(
-						(b): b is string => Boolean(b)
-					)}
-					icon={
-						// Registry servers ship no art, so the tile is the generative one
-						// keyed on the server id — the same rule the Apps hero uses for an
-						// artless listing.
-						<DitherAvatar
-							animate={false}
-							className="size-full"
-							name={card.id}
-						/>
-					}
-					name={card.name}
-					tagline={card.description}
-				/>
-			}
-			stats={
-				<ListingStatStrip
-					items={statItems.filter((s): s is ListingStat => s !== null)}
-				/>
-			}
-		>
-			{packages.length > 0 && (
-				<ListingSection
-					title={`Packages (${formatCount(packages.length) ?? "—"})`}
-				>
-					{/* Two-up on a wide dialog: a launch target is a short line, and one
-					    per full-width row was a column of mostly-empty cards. */}
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						{packages.map((p) => (
-							<div
-								className="rounded-lg border border-border/60 px-3 py-2"
-								key={`${p.registryType}:${p.identifier}:${p.version}`}
-							>
-								<div className="flex items-center gap-2">
-									{p.registryType && (
-										<Badge className="text-[10px]" variant="secondary">
-											{p.registryType}
-										</Badge>
-									)}
-									{p.transport && (
-										<Badge className="text-[10px]" variant="outline">
-											{p.transport}
-										</Badge>
-									)}
-								</div>
-								<div className="mt-1 truncate font-mono text-sm">
-									{p.identifier ?? "—"}
-									{p.version ? `@${p.version}` : ""}
-								</div>
-							</div>
-						))}
-					</div>
-				</ListingSection>
-			)}
-
-			{remotes.length > 0 && (
-				<ListingSection
-					title={`Remotes (${formatCount(remotes.length) ?? "—"})`}
-				>
-					<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						{remotes.map((r) => (
-							<div
-								className="rounded-lg border border-border/60 px-3 py-2"
-								key={`${r.transportType}:${r.url}`}
-							>
-								{r.transportType && (
-									<Badge className="text-[10px]" variant="secondary">
-										{r.transportType}
-									</Badge>
-								)}
-								<div className="mt-1 break-all font-mono text-sm">
-									{r.url ?? "—"}
-								</div>
-							</div>
-						))}
-					</div>
-				</ListingSection>
-			)}
-
-			{packages.length === 0 && remotes.length === 0 && (
-				<p className="text-muted-foreground text-sm">
-					This server advertises no launchable package or remote endpoint.
-				</p>
-			)}
-		</ListingDetailShell>
 	);
 }

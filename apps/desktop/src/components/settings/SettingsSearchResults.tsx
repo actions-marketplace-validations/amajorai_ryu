@@ -2,12 +2,13 @@
 // is typed.
 //
 // Both dialogs render this from the same index, so one search box answers "where
-// is X" regardless of which dialog you happened to open — a result that lives in
+// is X" regardless of which dialog you happened to open, a result that lives in
 // the other dialog says so on its row and switches dialogs when clicked. That
 // cross-dialog reach is the whole point: a user does not know (or care) that
 // "Safety filters" is node-scoped and "Animate streaming chat text" is
 // client-scoped; they only know they typed a word.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	SidebarGroup,
 	SidebarGroupLabel,
@@ -17,6 +18,8 @@ import {
 } from "@ryu/ui/components/sidebar.tsx";
 import { useMemo } from "react";
 import { useAppSurface } from "@/src/contexts/app-surface-context.tsx";
+import { isRyuBot } from "@/src/lib/product.ts";
+import { useProductModeStore } from "@/src/lib/product-mode.ts";
 import {
 	type SettingsDialogId,
 	type SettingsEntry,
@@ -26,7 +29,7 @@ import {
 } from "@/src/lib/settings-index.ts";
 
 interface SettingsSearchResultsProps {
-	/** Which dialog is rendering this — a result elsewhere gets a "→" hint. */
+	/** Which dialog is rendering this, a result elsewhere gets a "→" hint. */
 	currentDialog: SettingsDialogId;
 	/** Called with the clicked entry; the host navigates (and may switch dialogs). */
 	onSelect: (entry: SettingsEntry) => void;
@@ -34,7 +37,7 @@ interface SettingsSearchResultsProps {
 	query: string;
 	/**
 	 * Whether to print "no setting matches" when nothing hits. False when the
-	 * host already shows matching SECTIONS above — two empty-state messages under
+	 * host already shows matching SECTIONS above, two empty-state messages under
 	 * a list that clearly has results reads as a bug.
 	 */
 	showEmptyState?: boolean;
@@ -44,6 +47,8 @@ interface SettingsSearchResultsProps {
 interface ResultGroup {
 	entries: SettingsEntry[];
 	key: string;
+	/** Where the section lives when it is in the other dialog, else null. */
+	place: "app" | "node" | null;
 	title: string;
 }
 
@@ -61,10 +66,13 @@ function groupResults(
 				key,
 				// Results from the other dialog are labelled with where they live, so
 				// clicking one is never a surprise jump into a different modal.
-				title:
+				place:
 					entry.dialog === currentDialog
-						? sectionLabel(entry)
-						: `${sectionLabel(entry)} · ${entry.dialog === "gateway" ? "Node" : "App"}`,
+						? null
+						: entry.dialog === "gateway"
+							? "node"
+							: "app",
+				title: sectionLabel(entry),
 				entries: [],
 			};
 			byKey.set(key, group);
@@ -81,14 +89,17 @@ export function SettingsSearchResults({
 	query,
 	showEmptyState = true,
 }: SettingsSearchResultsProps) {
+	const tl = useLiteralMessages();
 	const { isDesktop } = useAppSurface();
+	const osAccess = useProductModeStore((state) => state.osAccess);
+	const workspace = osAccess && !isRyuBot();
 	const groups = useMemo(
 		() =>
 			groupResults(
-				visibleSettingsEntries(searchSettings(query), isDesktop),
+				visibleSettingsEntries(searchSettings(query), isDesktop, workspace),
 				currentDialog
 			),
-		[query, currentDialog, isDesktop]
+		[query, currentDialog, isDesktop, workspace]
 	);
 
 	if (groups.length === 0) {
@@ -96,9 +107,9 @@ export function SettingsSearchResults({
 			return null;
 		}
 		return (
-			<SidebarGroup className="py-1">
+			<SidebarGroup spacing="compact">
 				<p className="px-2 text-muted-foreground text-xs">
-					No setting matches “{query.trim()}”.
+					{tl("No setting matches “{query}”.", { query: query.trim() })}
 				</p>
 			</SidebarGroup>
 		);
@@ -107,19 +118,32 @@ export function SettingsSearchResults({
 	return (
 		<>
 			{groups.map((group) => (
-				<SidebarGroup className="py-1" key={group.key}>
-					<SidebarGroupLabel>{group.title}</SidebarGroupLabel>
+				<SidebarGroup key={group.key} spacing="compact">
+					<SidebarGroupLabel>
+						{group.place === null
+							? group.title
+							: tl("{section} · {place}", {
+									place: group.place === "node" ? tl("Computer") : tl("App"),
+									section: group.title,
+								})}
+					</SidebarGroupLabel>
 					<SidebarMenu>
 						{group.entries.map((entry) => (
 							<SidebarMenuItem key={entry.id}>
 								<SidebarMenuButton
-									className="h-auto py-1.5"
+									className="h-auto"
 									onClick={() => onSelect(entry)}
+									purpose="settings-search"
 								>
 									<span className="flex min-w-0 flex-col items-start gap-0.5">
-										<span className="truncate">{entry.label}</span>
+										<span className="truncate" title={entry.label}>
+											{entry.label}
+										</span>
 										{entry.group ? (
-											<span className="truncate text-[11px] text-muted-foreground">
+											<span
+												className="truncate text-muted-foreground text-xs"
+												title={entry.group}
+											>
 												{entry.group}
 											</span>
 										) : null}

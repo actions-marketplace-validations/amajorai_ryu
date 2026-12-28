@@ -1,3 +1,4 @@
+import { RefundReason } from "@polar-sh/sdk/models/components/refundreason";
 import { WebhookCustomerSeatAssignedPayload$inboundSchema } from "@polar-sh/sdk/models/components/webhookcustomerseatassignedpayload";
 import { WebhookCustomerSeatClaimedPayload$inboundSchema } from "@polar-sh/sdk/models/components/webhookcustomerseatclaimedpayload";
 import { WebhookCustomerSeatRevokedPayload$inboundSchema } from "@polar-sh/sdk/models/components/webhookcustomerseatrevokedpayload";
@@ -19,6 +20,7 @@ import {
 	WebhookVerificationError as StandardWebhookVerificationError,
 	Webhook,
 } from "standardwebhooks";
+import { z } from "zod";
 
 /**
  * The one verification error type the API route handles as HTTP 400.
@@ -42,17 +44,53 @@ export {
 /** The header shape emitted by Polar's Standard Webhooks delivery. */
 export type PolarWebhookHeaders = Record<string, string>;
 
+/** The refund reasons the installed SDK lists, and where an event keeps one. */
+const knownRefundReasons = new Set<string>(Object.values(RefundReason));
+const refundReasonSchema = z.looseObject({
+	type: z.enum(["refund.created", "refund.updated"]),
+	data: z.looseObject({ id: z.string().optional(), reason: z.string() }),
+});
+
+/**
+ * Polar sends refund reasons that the installed SDK's closed list refuses
+ * (`tax_refund`, `vat_reverse_charge_correction`, and any value it adds later).
+ * One such value fails the whole event, the route answers 400 on every retry,
+ * and repeated failures make Polar switch the endpoint off. No reader in the
+ * repo acts on the reason, so a reason the SDK does not list is read as
+ * `other` and the raw value is logged. Every other field and every other event
+ * type stays as strict as before.
+ *
+ * Call this only with a payload whose signature has already been verified.
+ * Returns null when the payload is not a refund event with an unlisted reason.
+ */
+function unknownRefundReasonAsOther(payload: unknown) {
+	const refund = refundReasonSchema.safeParse(payload);
+	if (!refund.success || knownRefundReasons.has(refund.data.data.reason)) {
+		return null;
+	}
+	const { data, type } = refund.data;
+	console.warn("[polar-webhook] unknown refund reason read as other:", {
+		type,
+		refundId: data.id,
+		rawReason: data.reason.slice(0, 80),
+	});
+	return { ...refund.data, data: { ...data, reason: RefundReason.Other } };
+}
+
 /**
  * Parse only event shapes consumed by the current billing handler, using the
  * generated Polar SDK schemas so snake_case wire fields are remapped to the
  * camelCase objects the interpreters already consume. Signed but unsupported
  * event types remain a parse error and are acknowledged by the existing route.
  */
-function parsePolarWebhookPayload(payload: unknown): unknown {
-	const type =
-		typeof payload === "object" && payload !== null && "type" in payload
-			? (payload as { type?: unknown }).type
-			: undefined;
+const eventEnvelopeSchema = z.preprocess(
+	(value) => value,
+	z.object({ type: z.string() })
+);
+function parsePolarWebhookPayload(
+	payload: z.input<typeof eventEnvelopeSchema>
+) {
+	const { type } = eventEnvelopeSchema.parse(payload);
 	switch (type) {
 		case "customer.state_changed":
 			return WebhookCustomerStateChangedPayload$inboundSchema.parse(payload);
@@ -67,9 +105,13 @@ function parsePolarWebhookPayload(payload: unknown): unknown {
 		case "order.refunded":
 			return WebhookOrderRefundedPayload$inboundSchema.parse(payload);
 		case "refund.created":
-			return WebhookRefundCreatedPayload$inboundSchema.parse(payload);
+			return WebhookRefundCreatedPayload$inboundSchema.parse(
+				unknownRefundReasonAsOther(payload) ?? payload
+			);
 		case "refund.updated":
-			return WebhookRefundUpdatedPayload$inboundSchema.parse(payload);
+			return WebhookRefundUpdatedPayload$inboundSchema.parse(
+				unknownRefundReasonAsOther(payload) ?? payload
+			);
 		case "subscription.active":
 			return WebhookSubscriptionActivePayload$inboundSchema.parse(payload);
 		case "subscription.canceled":
@@ -85,45 +127,106 @@ function parsePolarWebhookPayload(payload: unknown): unknown {
 	}
 }
 
-function isVerificationError(error: unknown): error is Error {
-	return (
-		error instanceof StandardWebhookVerificationError ||
-		error instanceof PolarSdkWebhookVerificationError ||
-		(error instanceof Error && error.name === "WebhookVerificationError")
-	);
+const isVerificationError = z
+	.unknown()
+	.transform(
+		(error) =>
+			error instanceof StandardWebhookVerificationError ||
+			error instanceof PolarSdkWebhookVerificationError ||
+			(error instanceof Error && error.name === "WebhookVerificationError")
+	).parse;
+const unifiedVerificationError = z
+	.unknown()
+	.transform(
+		(error) =>
+			new UnifiedPolarWebhookVerificationError(
+				error instanceof Error
+					? error.message
+					: "Polar webhook verification failed"
+			)
+	).parse;
+
+/**
+ * The legacy path below hands verification and parsing to the SDK in one call,
+ * so a refund the SDK refuses never reaches the parser above. That call stays
+ * the first and deciding check, and a verification error from it ends the
+ * request before this function runs. Only when it fails for another reason
+ * does this function verify the same body again with the same key (the base64
+ * of the raw secret, as the SDK builds it), so the object parsed here is one
+ * whose signature this module checked itself. It accepts a refund event with
+ * an unlisted reason and nothing else. For anything else, and on any error,
+ * it returns null and the SDK's error stands.
+ */
+function legacyRefundWithUnknownReason(
+	body: string | Buffer,
+	headers: PolarWebhookHeaders,
+	secret: string
+) {
+	try {
+		const key = Buffer.from(secret, "utf-8").toString("base64");
+		const refund = unknownRefundReasonAsOther(
+			new Webhook(key).verify(body, headers)
+		);
+		return refund ? parsePolarWebhookPayload(refund) : null;
+	} catch {
+		return null;
+	}
 }
 
-function unifiedVerificationError(
-	error: unknown
-): UnifiedPolarWebhookVerificationError {
-	return new UnifiedPolarWebhookVerificationError(
-		error instanceof Error ? error.message : "Polar webhook verification failed"
-	);
+/**
+ * Standard Webhooks check of a `whsec_` secret: the HMAC key is the base64
+ * decoded suffix. Returns the verified payload, or null when the delivery
+ * does not verify with that key or the suffix is not base64 at all. In both
+ * cases the caller goes on to the legacy key. Any other error is thrown: it
+ * comes after the signature matched.
+ */
+function verifiedByStandardKey(
+	body: string | Buffer,
+	headers: PolarWebhookHeaders,
+	secret: string
+): { payload: unknown } | null {
+	let webhook: Webhook;
+	try {
+		webhook = new Webhook(secret);
+	} catch {
+		return null;
+	}
+	try {
+		return { payload: webhook.verify(body, headers) };
+	} catch (error) {
+		if (isVerificationError(error)) {
+			return null;
+		}
+		throw error;
+	}
 }
 
 /**
  * Verify and parse a Polar delivery.
  *
- * New Polar API webhook secrets are `whsec_` keys whose suffix is already the
- * Standard Webhooks base64 key. The SDK's `validateEvent` treats every secret as
- * UTF-8 text and base64-encodes it again, which invalidates non-UTF-8 Polar keys.
- * Keep that SDK path for legacy raw secrets and use the Standard Webhooks
- * verifier directly for the new format.
+ * Polar signs in one of two ways, and the secret's prefix does not say which.
+ * An endpoint whose secret was made on or after 8 September 2026 gets Standard
+ * Webhooks: the HMAC key is the base64 decoded suffix of the `whsec_` secret.
+ * An older endpoint keeps Polar's original scheme even when its secret starts
+ * with `whsec_`: the key is the UTF-8 bytes of the whole secret text, which is
+ * what the SDK's `validateEvent` builds.
+ *
+ * So a `whsec_` secret is tried as a Standard Webhooks key first, and when the
+ * delivery does not verify that way it is checked with the legacy key. A
+ * secret without the prefix only has the legacy key. Both keys come from the
+ * same secret, so a delivery passes only when its sender holds that secret,
+ * and both checks keep the five minute timestamp tolerance. The unified
+ * verification error is raised only when no key verifies the delivery.
  */
 export function validatePolarEvent(
 	body: string | Buffer,
 	headers: PolarWebhookHeaders,
 	secret: string
-): unknown {
+) {
 	if (secret.startsWith("whsec_")) {
-		try {
-			const payload = new Webhook(secret).verify(body, headers);
-			return parsePolarWebhookPayload(payload);
-		} catch (error) {
-			if (isVerificationError(error)) {
-				throw unifiedVerificationError(error);
-			}
-			throw error;
+		const verified = verifiedByStandardKey(body, headers, secret);
+		if (verified) {
+			return parsePolarWebhookPayload(verified.payload);
 		}
 	}
 
@@ -132,6 +235,10 @@ export function validatePolarEvent(
 	} catch (error) {
 		if (isVerificationError(error)) {
 			throw unifiedVerificationError(error);
+		}
+		const refund = legacyRefundWithUnknownReason(body, headers, secret);
+		if (refund) {
+			return refund;
 		}
 		throw error;
 	}

@@ -5,23 +5,25 @@ import {
 	Image01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { formatPercent } from "@ryu/i18n/format-percent";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	ColorPicker,
 	ColorPickerContent,
 	ColorPickerPanel,
 	ColorPickerTrigger,
-} from "@ryu/ui/components/color-picker";
-import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid";
+} from "@ryu/ui/components/color-picker.tsx";
+import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { toast } from "@ryu/ui/components/sileo";
-import { Switch } from "@ryu/ui/components/switch";
+} from "@ryu/ui/components/select.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { useEffect, useRef, useState } from "react";
 import {
 	type BackgroundFit,
@@ -36,6 +38,8 @@ import {
 	setSurfaceBackground,
 	setSurfaceImage,
 } from "@/src/hooks/useBackgroundCustomization.ts";
+import previewStyles from "./settings-preview.module.css";
+import type { PreviewStyle } from "./settings-preview-style.ts";
 import { SettingsCard, SettingsSection } from "./shared/settings-items.tsx";
 
 const FIT_OPTIONS: Array<{ value: BackgroundFit; label: string }> = [
@@ -73,9 +77,10 @@ function ColorSwatch({
 	return (
 		<ColorPicker format="hex" onValueChange={onChange} value={hex}>
 			<ColorPickerTrigger
+				appearance="hex-field"
 				aria-label={ariaLabel}
-				className="flex h-7 w-24 cursor-pointer items-center justify-center rounded border border-border px-2 font-mono text-[11px] uppercase transition-opacity hover:opacity-90"
-				style={{ backgroundColor: hex, color: getContrastColor(hex) }}
+				className="w-24"
+				palette={{ fillHex: hex, foregroundHex: getContrastColor(hex) }}
 			>
 				{hex}
 			</ColorPickerTrigger>
@@ -95,7 +100,7 @@ function FieldRow({
 }) {
 	return (
 		<div className="flex items-center gap-3">
-			<span className="w-28 flex-shrink-0 text-muted-foreground text-xs">
+			<span className="w-28 shrink-0 text-muted-foreground text-xs">
 				{label}
 			</span>
 			<div className="flex flex-1 items-center justify-end gap-2">
@@ -114,6 +119,7 @@ function GradientStopsEditor({
 	stops: GradientStop[];
 	onChange: (stops: GradientStop[]) => void;
 }) {
+	const tl = useLiteralMessages();
 	const setColor = (index: number, color: string) => {
 		onChange(stops.map((s, i) => (i === index ? { ...s, color } : s)));
 	};
@@ -148,33 +154,40 @@ function GradientStopsEditor({
 		]);
 	};
 
+	const gradientStyle: PreviewStyle = {
+		"--settings-preview-image": buildGradientCss(stops, angle),
+	};
 	return (
-		<div className="space-y-2.5">
+		<div className="space-y-3">
 			{/* Live preview of the stops at their current positions. */}
 			<div
 				aria-label="Gradient preview"
-				className="h-6 w-full rounded-md border border-border/60"
+				className={`h-6 w-full rounded-lg border border-border ${previewStyles.gradient}`}
 				role="img"
-				style={{ backgroundImage: buildGradientCss(stops, angle) }}
+				style={gradientStyle}
 			/>
 			{stops.map((stop, i) => (
 				<div
 					className="flex items-center gap-2"
-					// biome-ignore lint/suspicious/noArrayIndexKey: stops have no
+					// stops have no
 					// stable identity and rows keep insertion order.
 					key={i}
 				>
-					<span className="w-5 flex-shrink-0 text-center font-mono text-[11px] text-muted-foreground">
+					<span className="w-5 shrink-0 text-center text-muted-foreground text-xs tabular-nums">
 						{i + 1}
 					</span>
 					<ColorSwatch
-						ariaLabel={`Gradient stop ${i + 1} color`}
+						ariaLabel={tl("Gradient stop {stopNumber} color", {
+							stopNumber: i + 1,
+						})}
 						onChange={(color) => setColor(i, color)}
 						value={stop.color}
 					/>
 					<FluidSlider
-						aria-label={`Gradient stop ${i + 1} position`}
-						format={(v) => `${Math.round(v)}%`}
+						aria-label={tl("Gradient stop {stopNumber} position", {
+							stopNumber: i + 1,
+						})}
+						format={(v) => formatPercent(v / 100)}
 						label=""
 						max={100}
 						min={0}
@@ -183,24 +196,22 @@ function GradientStopsEditor({
 						value={stop.position}
 					/>
 					<Button
-						aria-label={`Remove gradient stop ${i + 1}`}
-						className="size-7 flex-shrink-0 p-0"
+						appearance="recipient-remove"
+						aria-label={tl("Remove gradient stop {stopNumber}", {
+							stopNumber: i + 1,
+						})}
+						className="size-8 shrink-0"
 						disabled={stops.length <= 2}
 						onClick={() => remove(i)}
 						size="sm"
 						variant="ghost"
 					>
-						<HugeiconsIcon icon={Cancel01Icon} size={12} />
+						<HugeiconsIcon icon={Cancel01Icon} size={14} />
 					</Button>
 				</div>
 			))}
-			<Button
-				className="h-7 w-full text-xs"
-				onClick={add}
-				size="sm"
-				variant="secondary"
-			>
-				<HugeiconsIcon className="mr-1" icon={Add01Icon} size={12} />
+			<Button className="w-full" onClick={add} size="sm" variant="outline">
+				<HugeiconsIcon icon={Add01Icon} size={14} />
 				Add stop
 			</Button>
 		</div>
@@ -212,6 +223,8 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 		loadSurfaceBackground(surface)
 	);
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const tl = useLiteralMessages();
+	const surfaceLabel = surface === "sidebar" ? tl("Sidebar") : tl("Page");
 
 	// Reflect external changes (Reset-to-defaults elsewhere in this tab, or
 	// another window) by reloading from the store when one is signaled.
@@ -261,24 +274,32 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 
 	const scaleApplies = bg.imageFit === "center" || bg.imageFit === "tile";
 
+	const imageStyle: PreviewStyle = {
+		"--settings-preview-image": bg.imageSrc
+			? `url("${bg.imageSrc}")`
+			: undefined,
+	};
 	return (
 		<div className="space-y-4">
 			{/* Gradient */}
-			<div className="space-y-2.5">
+			<div className="space-y-3">
 				<div className="flex items-center justify-between">
 					<div>
 						<p className="font-medium text-sm">Gradient</p>
-						<p className="text-muted-foreground text-xs">
+						<p className="text-detail text-muted-foreground">
 							A linear gradient behind the surface.
 						</p>
 					</div>
 					<Switch
+						aria-label={tl("{surfaceLabel} gradient background", {
+							surfaceLabel,
+						})}
 						checked={bg.gradientEnabled}
 						onCheckedChange={(v) => update({ gradientEnabled: v })}
 					/>
 				</div>
 				{bg.gradientEnabled && (
-					<div className="space-y-3 rounded-lg border border-border/60 p-3">
+					<div className="space-y-3">
 						<GradientStopsEditor
 							angle={bg.gradientAngle}
 							onChange={(stops) => update({ gradientStops: stops })}
@@ -298,21 +319,22 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 			</div>
 
 			{/* Image */}
-			<div className="space-y-2.5">
+			<div className="space-y-3">
 				<div className="flex items-center justify-between">
 					<div>
 						<p className="font-medium text-sm">Image</p>
-						<p className="text-muted-foreground text-xs">
+						<p className="text-detail text-muted-foreground">
 							A custom image, layered over the gradient.
 						</p>
 					</div>
 					<Switch
+						aria-label={tl("{surfaceLabel} image background", { surfaceLabel })}
 						checked={bg.imageEnabled}
 						onCheckedChange={(v) => update({ imageEnabled: v })}
 					/>
 				</div>
 				{bg.imageEnabled && (
-					<div className="space-y-3 rounded-lg border border-border/60 p-3">
+					<div className="space-y-3">
 						<input
 							accept="image/*"
 							className="hidden"
@@ -320,37 +342,29 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 								const file = e.target.files?.[0];
 								// Reset so picking the same file again still fires change.
 								e.target.value = "";
-								onPickImage(file).catch(() => undefined);
+								onPickImage(file).catch(() => undefined); // never rejects; toasts a failed save
 							}}
 							ref={fileInputRef}
 							type="file"
 						/>
 						<div className="flex items-center gap-3">
 							<div
-								className="h-12 w-20 flex-shrink-0 overflow-hidden rounded bg-muted"
-								style={
-									bg.imageSrc
-										? {
-												backgroundImage: `url("${bg.imageSrc}")`,
-												backgroundSize: "cover",
-												backgroundPosition: "center",
-											}
-										: undefined
-								}
+								className={`h-12 w-20 shrink-0 overflow-hidden rounded-lg bg-muted ${previewStyles.image}`}
+								style={imageStyle}
 							/>
 							<Button
 								onClick={() => fileInputRef.current?.click()}
 								size="sm"
-								variant="secondary"
+								variant="outline"
 							>
-								<HugeiconsIcon className="mr-1" icon={Image01Icon} size={14} />
+								<HugeiconsIcon icon={Image01Icon} size={14} />
 								{bg.imageSrc ? "Replace" : "Choose image"}
 							</Button>
 							{bg.imageSrc && (
 								<Button
 									aria-label="Remove image"
 									onClick={() => {
-										onRemoveImage().catch(() => undefined);
+										onRemoveImage().catch(() => undefined); // never rejects: cleanup is best-effort
 									}}
 									size="sm"
 									variant="ghost"
@@ -363,14 +377,18 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 						{bg.imageSrc ? (
 							<>
 								<FieldRow label="Fit">
-									<Select
+									<Select<BackgroundFit>
 										items={FIT_OPTIONS}
-										onValueChange={(v) =>
-											v && update({ imageFit: v as BackgroundFit })
-										}
+										onValueChange={(v) => v && update({ imageFit: v })}
 										value={bg.imageFit}
 									>
-										<SelectTrigger className="h-8 w-36 text-sm">
+										<SelectTrigger
+											aria-label={tl("{surfaceLabel} image fit", {
+												surfaceLabel,
+											})}
+											className="w-auto shrink-0"
+											size="sm"
+										>
 											<SelectValue />
 										</SelectTrigger>
 										<SelectContent>
@@ -385,7 +403,7 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 
 								{scaleApplies && (
 									<FluidSlider
-										format={(v) => `${Math.round(v)}%`}
+										format={(v) => formatPercent(v / 100)}
 										label="Scale"
 										max={300}
 										min={25}
@@ -395,7 +413,7 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 									/>
 								)}
 
-								<div className="space-y-2 border-border/50 border-t pt-2">
+								<div className="space-y-2 border-border border-t pt-2">
 									<FieldRow label="Overlay color">
 										<ColorSwatch
 											ariaLabel="Overlay color"
@@ -404,7 +422,7 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 										/>
 									</FieldRow>
 									<FluidSlider
-										format={(v) => `${Math.round(v)}%`}
+										format={(v) => formatPercent(v / 100)}
 										label="Overlay opacity"
 										max={100}
 										min={0}
@@ -414,13 +432,13 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 										step={1}
 										value={bg.overlayOpacity}
 									/>
-									<p className="text-muted-foreground text-xs">
+									<p className="text-detail text-muted-foreground">
 										A tint drawn over the image to keep text readable.
 									</p>
 								</div>
 							</>
 						) : (
-							<p className="text-muted-foreground text-xs">
+							<p className="text-detail text-muted-foreground">
 								Choose an image to set its fit, scale, and overlay.
 							</p>
 						)}
@@ -428,17 +446,17 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 				)}
 			</div>
 
-			{/* Effects — blur / transparency for the whole background layer. */}
-			<div className="space-y-2.5">
+			{/* Effects: blur / transparency for the whole background layer. */}
+			<div className="space-y-3">
 				<div>
 					<p className="font-medium text-sm">Effects</p>
-					<p className="text-muted-foreground text-xs">
+					<p className="text-detail text-muted-foreground">
 						Softens the layer and lets the theme colors show through.
 					</p>
 				</div>
-				<div className="space-y-2.5 rounded-lg border border-border/60 p-3">
+				<div className="space-y-3">
 					<FluidSlider
-						format={(v) => `${Math.round(v)}%`}
+						format={(v) => formatPercent(v / 100)}
 						label="Transparency"
 						max={100}
 						min={0}
@@ -446,10 +464,6 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 						step={1}
 						value={bg.transparency}
 					/>
-					<p className="text-muted-foreground text-xs">
-						Fades the gradient and image so the theme colors (and whatever is
-						behind the surface) show through.
-					</p>
 					<FluidSlider
 						format={(v) => `${Math.round(v)}px`}
 						label="Backdrop blur"
@@ -459,10 +473,6 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 						step={1}
 						value={bg.backdropBlur}
 					/>
-					<p className="text-muted-foreground text-xs">
-						Blurs the gradient or image layer into a soft backdrop. Combine with
-						transparency for a frosted look.
-					</p>
 				</div>
 			</div>
 		</div>
@@ -472,7 +482,7 @@ function SurfaceBackgroundEditor({ surface }: { surface: BackgroundSurface }) {
 export function BackgroundCustomizationSettings() {
 	return (
 		<SettingsSection
-			caption="Layer a gradient or image over the sidebar and page. Off by default, so the theme colors show through any transparency."
+			caption="A gradient or image behind the sidebar and page. Off by default."
 			title="Backgrounds"
 		>
 			<SettingsCard className="grid grid-cols-1 gap-6 md:grid-cols-2">

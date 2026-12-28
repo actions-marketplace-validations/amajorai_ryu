@@ -4,7 +4,7 @@ import { downloadBadge, stripRoleSuffix } from "./downloadBadge.ts";
 
 describe("downloadBadge", () => {
 	it("badges by role, not by the coarse kind", () => {
-		// Both are kind "model" — only the role tells them apart, which is the whole
+		// Both are kind "model", only the role tells them apart, which is the whole
 		// reason the role exists.
 		expect(downloadBadge("chat_model", "model", "gemma")?.label).toBe(
 			"Chat model"
@@ -18,6 +18,9 @@ describe("downloadBadge", () => {
 		expect(
 			downloadBadge("classifier_model", "model", "gemma-270m")?.label
 		).toBe("Classifier");
+		expect(
+			downloadBadge("plugin_model", "model", "Cactus-Compute/needle3")?.label
+		).toBe("Local model");
 	});
 
 	it("distinguishes speech, voice and image weights from their engines", () => {
@@ -88,7 +91,7 @@ describe("stripRoleSuffix", () => {
 
 	it("keeps a parenthetical that is real information", () => {
 		// The filename half of a catalog download is what tells the user WHICH file
-		// is coming — never strip it.
+		// is coming, never strip it.
 		expect(stripRoleSuffix("org/repo (model-Q4_K_M.gguf)")).toBe(
 			"org/repo (model-Q4_K_M.gguf)"
 		);

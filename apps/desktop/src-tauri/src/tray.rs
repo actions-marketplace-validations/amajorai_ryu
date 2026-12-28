@@ -4,8 +4,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, Runtime,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_store::StoreExt;
+
+use crate::native_copy::ids;
 
 /// Stable id so the tray handle can be looked up again after creation to toggle
 /// its visibility at runtime (see `set_hide_tray_icon`).
@@ -28,8 +29,7 @@ const CLOSE_TO_TRAY_KEY: &str = "close-to-tray";
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Prevent repeated native close events from opening multiple confirmation
 /// dialogs while the first active-run check is still in flight.
-static CLOSE_CONFIRMING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static CLOSE_CONFIRMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Mark a real quit as in progress (tray Quit, app-menu Quit, `quit_app`).
 pub(crate) fn begin_quit() {
@@ -42,8 +42,8 @@ pub(crate) fn is_quitting() -> bool {
 }
 
 /// Loopback control server the Electron island exposes (see
-/// `island/src/main/control.ts`). The island has no tray of its own anymore — the
-/// menu-bar presence is unified here — so we drive its window + lifecycle through
+/// `island/src/main/control.ts`). The island has no tray of its own anymore, the
+/// menu-bar presence is unified here, so we drive its window + lifecycle through
 /// this surface. The port is profile-aware (dev variant → 8989) and honours an
 /// explicit `ISLAND_CONTROL_PORT` env override, matching the island side.
 fn island_control_url() -> String {
@@ -57,7 +57,8 @@ fn island_control_url() -> String {
 /// is a Shadow concern, so the desktop tray talks to it directly rather than
 /// proxying through the island. Profile-aware port (release 3030, dev 4030),
 /// matching Core's spawn side; the request carries Shadow's shared-secret
-/// bearer (see `shadow_auth`) because every non-`/health` route is gated.
+/// bearer because every non-`/health` route is gated, and only after the
+/// listener proves it is Shadow (see `shadow_auth::send_verified`).
 fn shadow_capture_url() -> String {
     format!(
         "http://127.0.0.1:{}/capture/control",
@@ -97,7 +98,9 @@ fn running_conversation_count(value: &serde_json::Value) -> u64 {
         .and_then(serde_json::Value::as_array)
         .map(|runs| {
             runs.iter()
-                .filter(|run| run.get("run_status").and_then(serde_json::Value::as_str) == Some("running"))
+                .filter(|run| {
+                    run.get("run_status").and_then(serde_json::Value::as_str) == Some("running")
+                })
                 .count() as u64
         })
         .unwrap_or(0)
@@ -125,10 +128,7 @@ pub(crate) async fn active_local_run_count() -> u64 {
         .as_ref()
         .map(running_conversation_count)
         .unwrap_or(0)
-        + workflows
-            .as_ref()
-            .map(running_workflow_count)
-            .unwrap_or(0)
+        + workflows.as_ref().map(running_workflow_count).unwrap_or(0)
 }
 
 fn complete_quit<R: Runtime>(app: tauri::AppHandle<R>) {
@@ -142,11 +142,16 @@ fn complete_quit<R: Runtime>(app: tauri::AppHandle<R>) {
 }
 
 /// Check local work before a real application quit. Closing to the tray does
-/// not call this path because it deliberately keeps Core alive.
-pub(crate) fn request_quit<R: Runtime>(app: &tauri::AppHandle<R>) {
-    if is_quitting()
-        || CLOSE_CONFIRMING.swap(true, std::sync::atomic::Ordering::SeqCst)
-    {
+/// not call this path because it deliberately keeps Core alive. With nothing
+/// running, a prepared and verified app update is applied on the way out.
+pub(crate) fn request_quit(app: &tauri::AppHandle) {
+    if crate::core::process::preserve_desktop_core_on_exit() {
+        if !is_quitting() {
+            complete_quit(app.clone());
+        }
+        return;
+    }
+    if is_quitting() || CLOSE_CONFIRMING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     let handle = app.clone();
@@ -161,24 +166,23 @@ pub(crate) fn request_quit<R: Runtime>(app: &tauri::AppHandle<R>) {
             }
         };
         if active == 0 {
+            if crate::app_update::install_prepared_on_quit(&handle).await {
+                CLOSE_CONFIRMING.store(false, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
             finish(true);
             return;
         }
 
-        tracing::info!(active_runs = active, "delaying Ryu quit for active local runs");
-        let task_word = if active == 1 { "task is" } else { "tasks are" };
-        handle
-            .dialog()
-            .message(format!(
-                "{active} local {task_word} still running. Quitting Ryu will stop them. Keep the app open until they finish, or quit anyway."
-            ))
-            .title("Quit Ryu?")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Quit anyway".to_owned(),
-                "Keep working".to_owned(),
-            ))
-            .show(finish);
+        tracing::info!(
+            active_runs = active,
+            "delaying Ryu quit for active local runs"
+        );
+        crate::native_copy::show_confirm(
+            &handle,
+            crate::native_copy::quit_confirmation(active),
+            finish,
+        );
     });
 }
 
@@ -238,8 +242,7 @@ pub async fn set_island_visibility(visible: bool) -> Option<bool> {
 async fn toggle_shadow_capture() -> Option<bool> {
     let client = control_client()?;
     let url = shadow_capture_url();
-    let current = crate::shadow_auth::with_auth(client.get(&url))
-        .send()
+    let current = crate::shadow_auth::send_verified(client.get(&url))
         .await
         .ok()?
         .json::<serde_json::Value>()
@@ -250,14 +253,16 @@ async fn toggle_shadow_capture() -> Option<bool> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let next = !paused;
-    let updated = crate::shadow_auth::with_auth(client.post(&url))
-        .json(&serde_json::json!({ "paused": next }))
-        .send()
-        .await
-        .ok()?
-        .json::<serde_json::Value>()
-        .await
-        .ok()?;
+    let updated = crate::shadow_auth::send_verified(
+        client
+            .post(&url)
+            .json(&serde_json::json!({ "paused": next })),
+    )
+    .await
+    .ok()?
+    .json::<serde_json::Value>()
+    .await
+    .ok()?;
     Some(
         updated
             .get("paused")
@@ -277,12 +282,12 @@ pub(crate) fn read_hide_tray<R: Runtime, M: Manager<R>>(app: &M) -> bool {
 }
 
 /// Read the persisted "keep running in the tray when the window is closed"
-/// preference. Defaults to `true` — see [`CLOSE_TO_TRAY_KEY`].
+/// preference. Defaults to `true`, see [`CLOSE_TO_TRAY_KEY`].
 ///
 /// Reported as `false` whenever the tray icon is hidden, no matter what is
 /// stored. Hiding to a tray that is not drawn leaves a running app with no
 /// window and no icon: on Windows and Linux the only way back is the
-/// single-instance path, and on macOS a Dock click (`RunEvent::Reopen`) — which
+/// single-instance path, and on macOS a Dock click (`RunEvent::Reopen`), which
 /// is exactly the trap `lib.rs` already documents. The two settings are
 /// independent controls, so rather than forbid the combination we make the
 /// dangerous half inert while the other is on.
@@ -297,26 +302,69 @@ pub(crate) fn read_close_to_tray<R: Runtime, M: Manager<R>>(app: &M) -> bool {
         .unwrap_or(true)
 }
 
-pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show Ryu", true, None::<&str>)?;
-    // # 0.1.0: Island disabled — uncomment when re-enabling the companion tray item
-    // The island (companion overlay) and its capture pipeline are driven from here
-    // now that the island has no menu-bar icon of its own.
-    // let companion = MenuItem::with_id(app, "companion", "Show/Hide Companion", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "Pause Capture", true, None::<&str>)?;
-    let timeline = MenuItem::with_id(app, "timeline", "Open Timeline", true, None::<&str>)?;
-    let palette = MenuItem::with_id(app, "palette", "Search Everything…", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            // # 0.1.0: Island disabled — restore `&companion,` after `&sep1,`
-            &show, &sep1, /* &companion, */ &capture, &sep2, &timeline, &palette, &sep3, &quit,
-        ],
-    )?;
+/// Tray rows in menu order with their label ids; `None` is a separator. The
+/// companion row is only shown when the `ISLAND_ENABLED` release gate is on:
+/// the island (companion overlay) and its capture pipeline are driven from
+/// here now that it has no menu-bar icon of its own.
+const TRAY_ROWS: &[Option<(&str, &str)>] = &[
+    Some(("show", ids::TRAY_SHOW)),
+    None,
+    Some(("companion", ids::TRAY_COMPANION)),
+    Some(("capture", ids::TRAY_CAPTURE_PAUSE)),
+    None,
+    Some(("timeline", ids::TRAY_TIMELINE)),
+    Some(("palette", ids::TRAY_PALETTE)),
+    // Interface escape hatches that work whatever an interface draws.
+    Some(("switch-interface", ids::TRAY_SWITCH_INTERFACE)),
+    Some(("default-interface", ids::TRAY_DEFAULT_INTERFACE)),
+    None,
+    Some(("quit", ids::TRAY_QUIT)),
+];
+
+/// Whether Shadow capture is paused, so a language change keeps the right verb.
+static CAPTURE_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The tray's text rows and their label ids, for [`relabel_tray`].
+struct TrayLabelItems<R: Runtime>(Vec<(&'static str, MenuItem<R>)>);
+
+fn tray_label(id: &str) -> String {
+    let paused = CAPTURE_PAUSED.load(std::sync::atomic::Ordering::SeqCst);
+    let id = if id == ids::TRAY_CAPTURE_PAUSE && paused {
+        ids::TRAY_CAPTURE_RESUME
+    } else {
+        id
+    };
+    crate::native_copy::label(id)
+}
+
+/// Re-read every tray label after the webview sent new native copy.
+pub(crate) fn relabel_tray<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(items) = app.try_state::<TrayLabelItems<R>>() {
+        for (id, item) in &items.0 {
+            let _ = item.set_text(tray_label(id));
+        }
+    }
+}
+
+pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let mut labelled: Vec<(&'static str, MenuItem<tauri::Wry>)> = Vec::new();
+    let mut rows: Vec<Box<dyn tauri::menu::IsMenuItem<tauri::Wry>>> =
+        Vec::with_capacity(TRAY_ROWS.len());
+    for row in TRAY_ROWS {
+        match row {
+            None => rows.push(Box::new(PredefinedMenuItem::separator(app)?)),
+            Some(("companion", _)) if !crate::ISLAND_ENABLED => {}
+            Some((menu_id, label_id)) => {
+                let item =
+                    MenuItem::with_id(app, *menu_id, tray_label(label_id), true, None::<&str>)?;
+                labelled.push((label_id, item.clone()));
+                rows.push(Box::new(item));
+            }
+        }
+    }
+    let items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        rows.iter().map(|row| row.as_ref()).collect();
+    let menu = Menu::with_items(app, &items)?;
 
     // On macOS the menu bar recolors a "template" image automatically for the
     // active light/dark appearance, using only its alpha channel. We rasterize
@@ -333,7 +381,11 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
 
     // Held so the "capture" item's label can flip between Pause/Resume after a
     // toggle round-trips to Shadow. Cloned into the menu-event closure below.
-    let capture_item = capture.clone();
+    let capture_item = labelled
+        .iter()
+        .find(|(id, _)| *id == ids::TRAY_CAPTURE_PAUSE)
+        .map(|(_, item)| item.clone());
+    app.manage(TrayLabelItems(labelled));
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon)
@@ -343,22 +395,20 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             "show" => {
                 focus_main(app);
             }
-            // # 0.1.0: Island disabled — uncomment when re-enabling Show/Hide Companion
-            // // Toggle the Electron island overlay via its loopback control server.
-            // "companion" => {
-            // 	tauri::async_runtime::spawn(island_control("toggle"));
-            // }
+            // Toggle the Electron island overlay via its loopback control server.
+            // Only reachable when the companion item is in the menu (ISLAND_ENABLED).
+            "companion" => {
+                tauri::async_runtime::spawn(island_control("toggle"));
+            }
             // Pause/resume Shadow capture, then reflect the new state in the label.
             "capture" => {
                 let item = capture_item.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Some(paused) = toggle_shadow_capture().await {
-                        let label = if paused {
-                            "Resume Capture"
-                        } else {
-                            "Pause Capture"
-                        };
-                        let _ = item.set_text(label);
+                        CAPTURE_PAUSED.store(paused, std::sync::atomic::Ordering::SeqCst);
+                        if let Some(item) = item {
+                            let _ = item.set_text(tray_label(ids::TRAY_CAPTURE_PAUSE));
+                        }
                     }
                 });
             }
@@ -372,7 +422,15 @@ pub fn setup_tray<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
                 focus_main(app);
                 let _ = app.emit("tray-open-palette", ());
             }
-            // Stop the companion island too, then exit — the unified tray owns both
+            "switch-interface" => {
+                focus_main(app);
+                let _ = app.emit("tray-switch-interface", ());
+            }
+            "default-interface" => {
+                focus_main(app);
+                let _ = app.emit("tray-default-interface", ());
+            }
+            // Stop the companion island too, then exit, the unified tray owns both
             // lifecycles, and the island has no other quit affordance.
             "quit" => {
                 request_quit(app);
@@ -443,32 +501,4 @@ pub fn set_close_to_tray(app: tauri::AppHandle, enabled: bool) -> Result<(), Str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{running_conversation_count, running_workflow_count};
-
-    #[test]
-    fn quit_guard_counts_only_active_conversations() {
-        let payload = serde_json::json!({
-            "runs": [
-                { "run_status": "running" },
-                { "run_status": "completed" },
-                { "run_status": "awaiting_input" },
-                { "run_status": null }
-            ]
-        });
-
-        assert_eq!(running_conversation_count(&payload), 1);
-    }
-
-    #[test]
-    fn quit_guard_reads_workflow_running_count() {
-        assert_eq!(
-            running_workflow_count(&serde_json::json!({
-                "running": 3,
-                "awaiting_input": 2
-            })),
-            3
-        );
-        assert_eq!(running_workflow_count(&serde_json::json!({})), 0);
-    }
-}
+mod tests;

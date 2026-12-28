@@ -1,23 +1,24 @@
-// Standalone browser story for the REAL `InterfaceLevelMenuItem` — the account
-// menu's inline Interface mode switch — mounted inside a real account-shaped
+import proofStyles from "./interface-level-story.module.css";
+// Standalone browser story for the REAL `InterfaceLevelMenuItem`, the account
+// menu's inline Interface mode switch, mounted inside a real account-shaped
 // `DropdownMenu`.
 //
 // Two things need a browser to be true, and neither is typecheckable:
 //
-//   1. The Google gradient is painted and animated on the checked switch, not
-//      merely present as a class name.
+//   1. The checked switch paints a different track with no animated
+//      decoration (the Ryu Quiet direction keeps one accent).
 //   2. A switch hosted in the account menu stays open after a click, so changing
 //      the mode does not dismiss the menu before the user can inspect it.
 //
 // The story also reads back localStorage, because moving this switch is supposed
 // to WRITE the prefs it implies (Detail level, run stats) rather than shadow
-// them — see `src/lib/interface-level.ts`.
+// them, see `src/lib/interface-level.ts`.
 
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/dropdown-menu";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { InterfaceLevelMenuItem } from "../../src/components/layout/InterfaceLevelMenuItem.tsx";
@@ -41,7 +42,7 @@ const WATCHED = [
 ] as const;
 
 function StoredPrefs() {
-	// Re-read on every mode change — the same store the menu item writes through.
+	// Re-read on every mode change, the same store the menu item writes through.
 	const level = useSyncExternalStore(
 		subscribeInterfaceLevel,
 		getInterfaceLevelSnapshot,
@@ -67,7 +68,7 @@ function StoredPrefs() {
 
 function Story() {
 	return (
-		<div style={{ padding: 40 }}>
+		<div className={proofStyles.fixture1}>
 			<DropdownMenu>
 				<DropdownMenuTrigger>Account</DropdownMenuTrigger>
 				<DropdownMenuContent className="min-w-64">

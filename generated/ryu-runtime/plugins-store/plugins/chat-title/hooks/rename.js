@@ -3,10 +3,16 @@
 // host.sideModel / host.storage / host.log / …).
 //
 // This file is a FRAGMENT, not an ES module: Core splices it into an async IIFE
-// (apps/core/src/plugin_host/mod.rs `build_hook_program`) and it `return`s a hook
+// (apps/core/src/plugin_host/hook_program.rs `build_hook_program`) and it `return`s a hook
 // directive. That is why a top-level `return` is correct here, and why
-// plugins-store/*/*/hooks is excluded from Biome — a module parser rejects it.
+// plugins-store/*/*/hooks is excluded from Biome, a module parser rejects it.
 
+// `host.t` renders a sentence in the user's language through Core's catalog; a
+// host without it (an older Core, a test stub) gets the English source back.
+if (typeof host.t !== "function") {
+	host.t = async (source, values = {}) =>
+		String(source).replace(/\{(\w+)\}/g, (match, name) => (name in values ? String(values[name]) : match));
+}
 const convId = ctx.conversation_id;
 if (!convId) {
 	return { kind: "none" };
@@ -15,7 +21,7 @@ if (!convId) {
 // dispatches `hooks.run` with `event: { force: true }`. The user asked for this
 // rename by name, so it skips every gate that exists to keep the AUTOMATIC pass
 // quiet: the on/off preference, the first-turn rule, and the every-N interval.
-// It also writes the title as `mode: "custom"` further down — a rename the user
+// It also writes the title as `mode: "custom"` further down, a rename the user
 // asked for must not be silently replaced by the next automatic pass.
 const forced = Boolean(ctx.event && ctx.event.force);
 const enabled = await host.getPreference({ key: "auto-title-enabled" });
@@ -60,12 +66,23 @@ const recent = (ctx.transcript || [])
 if (!recent.trim()) {
 	return { kind: "none" };
 }
-const raw = await host.sideModel({
-	system:
-		"You write a short, specific title for a chat conversation based on the recent turns. Reply with ONLY the title: 3 to 6 words, in the same language as the chat, no surrounding quotes, no trailing punctuation, no markdown. Do not answer the chat — only title it.",
-	prompt: recent,
-	model_pref_key: "auto-title-model",
-});
+let raw;
+try {
+	raw = await host.sideModel({
+		system:
+			"You write a short, specific title for a chat conversation based on the recent turns. Reply with ONLY the title: 3 to 6 words, in the same language as the chat, no surrounding quotes, no trailing punctuation, no markdown. Do not answer the chat — only title it.",
+		prompt: recent,
+		model_pref_key: "auto-title-model",
+	});
+} catch (e) {
+	host.log("chat-title: title generation failed", e);
+	// The user asked for this rename by name, so a model failure fails the run
+	// and its reason reaches them; the automatic pass stays silent.
+	if (forced) {
+		throw e;
+	}
+	return { kind: "none" };
+}
 if (!raw || !String(raw).trim()) {
 	return { kind: "none" };
 }
@@ -84,7 +101,7 @@ try {
 }
 // A forced run reports what it did. `host.runHook` turns a `none` directive into
 // an error, so the menu row's toast says "renamed" only when a rename actually
-// happened — every early return above lands on the error copy instead. The
+// happened, every early return above lands on the error copy instead. The
 // automatic pass stays silent: a `note` is surfaced to the user out-of-band, and
 // nobody wants a notification every fifth turn saying their chat was renamed.
-return forced ? { kind: "note", text: 'Renamed to "' + title + '"' } : { kind: "none" };
+return forced ? { kind: "note", text: await host.t('Renamed to "{title}"', { title }) } : { kind: "none" };

@@ -1,12 +1,26 @@
 "use client";
+import { ArrowDown01Icon, CheckListIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import type { MotionStyle } from "motion/react";
+import type { CSSProperties } from "react";
+import css from "./todo-list.module.css";
+
+interface Inline1Style extends MotionStyle {
+	"--todo-list-1-transform-origin"?: MotionStyle["transformOrigin"];
+}
+interface Inline2Style extends CSSProperties {
+	"--todo-list-2-max-height"?: CSSProperties["maxHeight"];
+}
+
+import { isNativeFunction } from "../../lib/native-primitive-observation.ts";
 
 // beui.dev/components/agents/todo-list
 
-import { AgentDisclosure } from "@ryu/ui/components/agents/agent-disclosure";
-import { ActionSwapRollText } from "@ryu/ui/components/motion/action-swap-roll";
-import { EASE_OUT, SPRING_LAYOUT, SPRING_SWAP } from "@ryu/ui/lib/ease";
-import { cn } from "@ryu/ui/lib/utils";
-import { ChevronDown, ListTodo } from "lucide-react";
+import { AgentDisclosure } from "@ryu/ui/components/agents/agent-disclosure.tsx";
+import { ActionSwapRollText } from "@ryu/ui/components/motion/action-swap-roll.tsx";
+import { EASE_OUT, SPRING_LAYOUT, SPRING_SWAP } from "@ryu/ui/lib/ease.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
 	type ReactNode,
@@ -99,7 +113,7 @@ function TodoHeaderIcon({ complete }: { complete: boolean }) {
 						key="todo"
 						transition={reduce ? { duration: 0 } : SPRING_SWAP}
 					>
-						<ListTodo className="size-4" />
+						<HugeiconsIcon className="size-4" icon={CheckListIcon} />
 					</motion.span>
 				)}
 			</AnimatePresence>
@@ -118,6 +132,9 @@ function TodoStatusIcon({
 	const normalizedProgress =
 		progress === undefined ? 0.68 : Math.min(100, Math.max(0, progress)) / 100;
 
+	const inline1Style: Inline1Style = {
+		"--todo-list-1-transform-origin": "12px 12px",
+	};
 	return (
 		<motion.svg
 			animate={false}
@@ -155,6 +172,7 @@ function TodoStatusIcon({
 							? 360
 							: -90,
 				}}
+				className={css.inline1}
 				cx="12"
 				cy="12"
 				fill="none"
@@ -164,7 +182,7 @@ function TodoStatusIcon({
 				stroke="currentColor"
 				strokeLinecap="round"
 				strokeWidth="2"
-				style={{ transformOrigin: "12px 12px" }}
+				style={inline1Style}
 				transition={
 					status === "in-progress" && progress === undefined && !reduce
 						? {
@@ -224,6 +242,7 @@ export function TodoList({
 	maxHeight = 248,
 	className,
 }: TodoListProps) {
+	const tl = useLiteralMessages();
 	const reduce = useReducedMotion() ?? false;
 	const baseId = useId();
 	const triggerId = `${baseId}-trigger`;
@@ -266,7 +285,7 @@ export function TodoList({
 			if (viewport.scrollHeight <= viewport.clientHeight) {
 				return;
 			}
-			if (typeof viewport.scrollTo === "function") {
+			if (isNativeFunction(viewport.scrollTo)) {
 				viewport.scrollTo({
 					top: viewport.scrollHeight,
 					behavior: reduce ? "auto" : "smooth",
@@ -278,24 +297,28 @@ export function TodoList({
 		return () => cancelAnimationFrame(frame);
 	}, [itemCount, reduce]);
 
+	const inline2Style: Inline2Style = {
+		"--todo-list-2-max-height":
+			maxHeight === undefined ? undefined : `${maxHeight}px`,
+	};
 	return (
 		<section
 			aria-label="Agent task list"
 			className={cn(
-				"w-full overflow-hidden rounded-2xl border border-border/70",
+				"w-full overflow-hidden rounded-xl border border-border",
 				className
 			)}
 		>
 			<button
 				aria-controls={contentId}
 				aria-expanded={currentOpen}
-				className="group flex h-11 w-full items-center gap-2.5 rounded-2xl px-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				className="group flex h-10 w-full items-center gap-2 rounded-xl px-3 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				id={triggerId}
 				onClick={() => setOpen(!currentOpen)}
 				type="button"
 			>
 				<TodoHeaderIcon complete={allComplete} />
-				<h3 className="min-w-0 flex-1 truncate font-medium text-foreground/90 text-sm">
+				<h3 className="min-w-0 flex-1 truncate font-medium text-foreground text-sm">
 					{title}
 				</h3>
 				<span
@@ -305,7 +328,10 @@ export function TodoList({
 					)}
 				>
 					<span className="sr-only">
-						{completed} of {items.length} tasks completed
+						{tl("{completed} of {total} tasks completed", {
+							completed,
+							total: items.length,
+						})}
 					</span>
 					<span aria-hidden="true" className="inline-flex">
 						<ActionSwapRollText value={String(completed)}>
@@ -318,10 +344,10 @@ export function TodoList({
 				<motion.span
 					animate={{ rotate: currentOpen ? 180 : 0 }}
 					aria-hidden="true"
-					className="text-muted-foreground/50 transition-colors group-hover:text-muted-foreground"
+					className="text-muted-foreground/70 transition-colors group-hover:text-muted-foreground"
 					transition={reduce ? { duration: 0 } : SPRING_SWAP}
 				>
-					<ChevronDown className="size-3.5" />
+					<HugeiconsIcon className="size-3.5" icon={ArrowDown01Icon} />
 				</motion.span>
 			</button>
 
@@ -332,9 +358,12 @@ export function TodoList({
 				role="region"
 			>
 				<div
-					className="scroll-fade scrollbar-hide overflow-y-auto px-2 pb-2"
+					className={[
+						css.inline2,
+						"scroll-fade scrollbar-hide overflow-y-auto px-2 pb-2",
+					].join(" ")}
 					ref={viewportRef}
-					style={{ maxHeight }}
+					style={inline2Style}
 				>
 					{items.length ? (
 						<ol aria-live="polite" className="space-y-0">
@@ -344,7 +373,7 @@ export function TodoList({
 									return (
 										<motion.li
 											animate={{ opacity: 1, y: 0 }}
-											className="flex min-h-9 items-center gap-2.5 rounded-xl px-1.5 py-1"
+											className="flex min-h-9 items-center gap-2 rounded-lg px-1.5 py-1"
 											exit={reduce ? { opacity: 0 } : { opacity: 0, y: -3 }}
 											initial={reduce ? { opacity: 1 } : { opacity: 0, y: 6 }}
 											key={item.id}
@@ -367,10 +396,10 @@ export function TodoList({
 											<span
 												className={cn(
 													"min-w-0 flex-1 truncate text-sm leading-5",
-													status === "pending" && "text-muted-foreground/65",
+													status === "pending" && "text-muted-foreground",
 													status === "in-progress" && "text-foreground",
-													status === "completed" && "text-muted-foreground/60",
-													status === "cancelled" && "text-muted-foreground/55"
+													status === "completed" && "text-muted-foreground",
+													status === "cancelled" && "text-muted-foreground"
 												)}
 											>
 												<span className="relative inline-block max-w-full">
@@ -381,7 +410,7 @@ export function TodoList({
 															opacity: status === "completed" ? 1 : 0,
 														}}
 														aria-hidden="true"
-														className="absolute inset-x-0 top-1/2 h-px origin-left bg-current"
+														className="absolute inset-x-0 top-1/2 h-px origin-left bg-current rtl:origin-right"
 														initial={false}
 														transition={
 															reduce
@@ -396,7 +425,7 @@ export function TodoList({
 												</span>
 											</span>
 											{item.detail ? (
-												<span className="shrink-0 text-muted-foreground/55 text-sm">
+												<span className="shrink-0 text-muted-foreground text-sm">
 													{item.detail}
 												</span>
 											) : null}

@@ -1,22 +1,24 @@
 //! Process-global app-events broadcast.
 //!
 //! A tiny in-process pub/sub channel for events Core wants to push to a connected
-//! UI but cannot render itself — first consumer is **desktop notifications**: the
+//! UI but cannot render itself, first consumer is **desktop notifications**: the
 //! built-in `notify.desktop` MCP action (an agent tool) publishes here, and the
 //! desktop subscribes via the `/api/events/notifications/stream` SSE endpoint and
 //! renders a native OS notification.
 //!
 //! Kept separate from the monitors alert store (which is durable, queryable
-//! monitoring data) — these are ephemeral fire-and-forget UI signals. The sender
+//! monitoring data), these are ephemeral fire-and-forget UI signals. The sender
 //! self-initialises on first use, so there is nothing to wire at startup.
 //!
 //! Placement note (Core vs Gateway): this is orchestration plumbing for "what
-//! runs" surfacing a result to the user — Core, not Gateway.
+//! runs" surfacing a result to the user, Core, not Gateway.
 
 use std::sync::OnceLock;
 
 use serde::Serialize;
 use tokio::sync::broadcast;
+
+mod system_text;
 
 /// A desktop notification request, fanned out to SSE subscribers.
 #[derive(Clone, Debug, Serialize)]
@@ -41,6 +43,11 @@ pub struct DesktopNotification {
     /// toast's source; `None` for Core-internal producers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_app_id: Option<String>,
+    /// A desktop route the surface opens when the toast is tapped (for
+    /// example `/vault?tab=broker&proposal=<id>`). Surfaces open only routes
+    /// they allowlist; `None` keeps the default (the Inbox for an inbox row).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 static EVENTS: OnceLock<broadcast::Sender<DesktopNotification>> = OnceLock::new();
@@ -50,7 +57,7 @@ fn sender() -> &'static broadcast::Sender<DesktopNotification> {
 }
 
 /// Publish a desktop notification to all live subscribers. A send error just
-/// means no UI is currently connected — never an error for the caller.
+/// means no UI is currently connected, never an error for the caller.
 pub fn publish(notification: DesktopNotification) {
     let _ = sender().send(notification);
 }
@@ -58,20 +65,14 @@ pub fn publish(notification: DesktopNotification) {
 /// Publish a Core-owned system notification to every connected surface.
 ///
 /// This convenience seam keeps server call sites from having to know the
-/// transport-only fields on [`DesktopNotification`].
+/// transport-only fields on [`DesktopNotification`]. Call sites pass English;
+/// a known sentence is rendered in the node's language (see [`system_text`]).
 pub fn publish_system_notification(
     title: impl Into<String>,
     body: impl Into<String>,
     level: impl Into<String>,
 ) {
-    publish(DesktopNotification {
-        title: title.into(),
-        body: Some(body.into()),
-        level: level.into(),
-        target_user_id: None,
-        notification_id: None,
-        source_app_id: None,
-    });
+    publish_system(title.into(), body.into(), level.into(), None);
 }
 
 /// Publish a system notification addressed to one verified user. `None`
@@ -82,13 +83,36 @@ pub fn publish_system_notification_for_user(
     level: impl Into<String>,
     target_user_id: Option<String>,
 ) {
-    publish(DesktopNotification {
-        title: title.into(),
-        body: Some(body.into()),
-        level: level.into(),
-        target_user_id,
+    publish_system(title.into(), body.into(), level.into(), target_user_id);
+}
+
+fn publish_system(title: String, body: String, level: String, target_user_id: Option<String>) {
+    let notification = |title: String, body: String| DesktopNotification {
+        title,
+        body: Some(body),
+        level: level.clone(),
+        target_user_id: target_user_id.clone(),
         notification_id: None,
         source_app_id: None,
+        link: None,
+    };
+    // The locale is a preference read, so rendering needs the runtime; outside
+    // one (or for text that is not a known sentence) the English goes out.
+    let runtime = tokio::runtime::Handle::try_current();
+    let (Some(text), Ok(runtime)) = (system_text::localize(&title, &body), runtime) else {
+        publish(notification(title, body));
+        return;
+    };
+    let english = notification(title, body);
+    runtime.spawn(async move {
+        // The OS banner and toast are drawn by this node's desktop, so they
+        // read the node's language, as policy alerts do.
+        let (title, body) = text.render(crate::i18n::locale::node_locale().await);
+        publish(DesktopNotification {
+            title,
+            body: Some(body),
+            ..english
+        });
     });
 }
 
@@ -97,7 +121,7 @@ pub fn subscribe() -> broadcast::Receiver<DesktopNotification> {
     sender().subscribe()
 }
 
-/// A **navigation request** from a sandboxed app to the host shell — the
+/// A **navigation request** from a sandboxed app to the host shell, the
 /// `host.navigate` primitive. A sandboxed app UI cannot deep-link or navigate the
 /// shell itself; it emits this and the connected surface (desktop/web/…) consumes
 /// the SSE stream and performs the navigation. Fire-and-forget, like a notification.
@@ -111,6 +135,10 @@ pub enum NavigationKind {
     Panel,
     /// Open or focus the embedded Browser app and load the requested URL.
     Browser,
+    /// Switch the shell to the interface whose id is the target (`ryu:channels`,
+    /// `<plugin>:<id>`). The shell applies it only when its own switcher would
+    /// offer that interface to this user.
+    Interface,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -118,7 +146,7 @@ pub struct NavigationRequest {
     /// The plugin that requested the navigation (audit + so the shell can scope the
     /// target to that app's routes).
     pub plugin_id: String,
-    /// The navigation target — a shell route or `ryu://` deep link (e.g.
+    /// The navigation target: a shell route or `ryu://` deep link (e.g.
     /// `"/library/monitors"`). Interpreted by the surface's router.
     pub target: String,
     /// Optional structured params for the target (query/state). Opaque here.

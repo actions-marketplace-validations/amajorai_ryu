@@ -4,12 +4,28 @@
 // This is a FRAGMENT, not an ES module. Core splices it into an async IIFE, so
 // top-level return is intentional.
 
+// `host.t` renders a sentence in the user's language through Core's catalog; a
+// host without it (an older Core, a test stub) gets the English source back.
+if (typeof host.t !== "function") {
+	host.t = async (source, values = {}) =>
+		String(source).replace(/\{(\w+)\}/g, (match, name) => (name in values ? String(values[name]) : match));
+}
+
 const action = ctx.action;
 if (!action || !action.id) {
 	return { kind: "none" };
 }
 
-if ((await host.getPreference({ key: "action-summary-enabled" })) === "false") {
+let enabled = null;
+try {
+	enabled = await host.getPreference({ key: "action-summary-enabled" });
+} catch (error) {
+	// A transient preference-store failure should not abort the action event. The
+	// manifest default is enabled, so preserve that default and let a later event
+	// retry the read instead of caching the failure.
+	host.log("action-summary: enabled preference read failed", error);
+}
+if (enabled === "false") {
 	return { kind: "none" };
 }
 
@@ -36,14 +52,14 @@ try {
 	host.log("action-summary: side model failed", error);
 }
 
-const summary = normalize(raw, budget) || fallback(safeAction, budget);
+const summary = normalize(raw, budget) || (await fallback(safeAction, budget));
 if (!summary) {
 	return { kind: "none" };
 }
 if (safeAction.kind === "tool") {
 	return {
 		kind: "tool_approval",
-		question: `Can I run ${friendlyName(safeAction.name)} now?`,
+		question: await host.t("Can I run {tool} now?", { tool: friendlyName(safeAction.name) }),
 		summary,
 	};
 }
@@ -53,7 +69,7 @@ async function detailLevel() {
 	let value = null;
 	try {
 		value = await host.getPreference({ key: "action-summary-detail" });
-	} catch (error) {
+	} catch  {
 		value = null;
 	}
 	const normalized = String(value || "").trim().toLowerCase();
@@ -73,6 +89,9 @@ function systemPrompt(level, maxChars) {
 			: level === "full"
 				? "Say what happened and the safest useful purpose or result."
 				: "Say what happened and its immediate purpose.") +
+		(ctx.locale && ctx.locale !== "en"
+			? " Write the sentence in the language with the BCP 47 tag " + ctx.locale + "."
+			: "") +
 		" Keep the sentence under " +
 		maxChars +
 		" characters. For a thinking action, explain the high-level intent rather than " +
@@ -80,6 +99,8 @@ function systemPrompt(level, maxChars) {
 	);
 }
 
+// Hook action input is serde_json::Value, embedded by Core before this hook
+// runs. Recursion stays within that JSON domain, which contains no callables.
 function redact(value, key) {
 	if (value === null || value === undefined) {
 		return null;
@@ -87,7 +108,7 @@ function redact(value, key) {
 	if (key && /(token|secret|password|api[_-]?key|authorization|private[_-]?key|cookie|credential)/i.test(key)) {
 		return "[redacted]";
 	}
-	if (typeof value === "string") {
+	if (parsePrimitiveText(value) !== undefined) {
 		return value
 			.slice(0, 8000)
 			.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
@@ -102,7 +123,7 @@ function redact(value, key) {
 	if (Array.isArray(value)) {
 		return value.slice(0, 64).map((item) => redact(item, key));
 	}
-	if (typeof value === "object") {
+	if (Object(value) === value) {
 		const out = {};
 		for (const [childKey, childValue] of Object.entries(value).slice(0, 48)) {
 			out[childKey] = redact(childValue, childKey);
@@ -120,8 +141,8 @@ function normalize(value, maxChars) {
 	if (text.startsWith("{") || text.startsWith("[")) {
 		try {
 			const parsed = JSON.parse(text);
-			text = typeof parsed === "string" ? parsed : parsed.summary || "";
-		} catch (error) {
+			text = parsePrimitiveText(parsed) !== undefined ? parsed : parsed.summary || "";
+		} catch  {
 			text = "";
 		}
 	}
@@ -140,17 +161,17 @@ function normalize(value, maxChars) {
 		: text;
 }
 
-function fallback(item, maxChars) {
+async function fallback(item, maxChars) {
 	const name = friendlyName(item.name);
 	if (item.kind === "thinking") {
 		return clip(
 			item.status === "failed"
-				? "Planning the next step was interrupted."
-				: "Planning the next step.",
+				? await host.t("Planning the next step was interrupted.")
+				: await host.t("Planning the next step."),
 			maxChars
 		);
 	}
-	const input = item.input && typeof item.input === "object" ? item.input : {};
+	const input = item.input && Object(item.input) === item.input ? item.input : {};
 	const subject =
 		input.command ||
 		input.cmd ||
@@ -160,15 +181,23 @@ function fallback(item, maxChars) {
 		input.query ||
 		input.url ||
 		input.description;
-	const action = subject
-		? name + " " + String(subject)
-		: "Used " + name;
-	const sentence =
-		item.status === "failed" || item.status === "error"
-			? action + " failed."
-			: item.status === "interrupted"
-				? action + " was interrupted."
-				: action + ".";
+	const values = { tool: name, subject: String(subject || "") };
+	const failed = item.status === "failed" || item.status === "error";
+	const interrupted = item.status === "interrupted";
+	let sentence;
+	if (subject) {
+		sentence = failed
+			? await host.t("{tool} {subject} failed.", values)
+			: interrupted
+				? await host.t("{tool} {subject} was interrupted.", values)
+				: await host.t("{tool} {subject}.", values);
+	} else {
+		sentence = failed
+			? await host.t("Used {tool} failed.", values)
+			: interrupted
+				? await host.t("Used {tool} was interrupted.", values)
+				: await host.t("Used {tool}.", values);
+	}
 	return clip(sentence, maxChars);
 }
 
@@ -184,4 +213,15 @@ function clip(value, maxChars) {
 	return value.length > maxChars
 		? value.slice(0, Math.max(1, maxChars - 1)).trimEnd() + "…"
 		: value;
+}
+
+// Decode with the native String internal-slot check; boxed strings remain
+// non-text inputs. This flat sandbox fragment needs no module imports.
+function parsePrimitiveText(value) {
+	try {
+		const parsed = String.prototype.valueOf.call(value);
+		return parsed === value ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
 }

@@ -1,8 +1,8 @@
 //! Claude Code gateway-routing toggle (subscription-preserving egress
-//! governance).
+//! governance) and process entrypoint labeling for Ryu-spawned runs.
 //!
 //! Claude Code (`acp:claude`) speaks the Anthropic Messages wire format and, on a
-//! Pro/Max **subscription**, authenticates with the user's own OAuth bearer — not
+//! Pro/Max **subscription**, authenticates with the user's own OAuth bearer, not
 //! an API key. Its LLM egress therefore bypasses the Ryu gateway unless the user
 //! explicitly opts in. This toggle controls routing that egress
 //! through the gateway's **transparent passthrough proxy**
@@ -12,7 +12,7 @@
 //! DLP + audit.
 //!
 //! **Subscription-preservation rule:** we inject ONLY `ANTHROPIC_BASE_URL`. We
-//! must never set `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` — either would take
+//! must never set `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`, either would take
 //! precedence over the subscription OAuth and flip Claude Code onto API-key
 //! billing. The injection is in [`crate::sidecar::adapters::acp::claude_gateway_cmd`].
 //!
@@ -22,6 +22,15 @@
 //! Mirrors [`crate::composio_auth`]: a process-global flag seeded from the
 //! `claude-gateway-routing` preference at startup and on change, read
 //! synchronously on the (sync) spawn path.
+
+mod entrypoint;
+
+#[cfg(test)]
+pub use entrypoint::DEFAULT as DEFAULT_CLAUDE_CODE_ENTRYPOINT;
+pub use entrypoint::{
+    apply_to_provider_cli_command, config_dir_from_env, process_config_dir,
+    resolve as resolve_entrypoint, ENV_VAR as CLAUDE_CODE_ENTRYPOINT_ENV,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

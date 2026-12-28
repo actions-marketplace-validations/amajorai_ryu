@@ -7,20 +7,21 @@
 //! directly, without a live judge or a constructed request context.
 
 use crate::config::FirewallPolicy;
+use crate::firewall::inspector::InspectorOutcome;
 use crate::firewall::DetectionKind;
 
 /// What an enabled inline evaluator does once it has (or has not) flagged the
 /// target text. Derived purely from `(flagged, action)`; the caller maps it to the
-/// EXISTING firewall block/sanitize/warn branches — no new enforcement path.
+/// EXISTING firewall block/sanitize/warn branches, no new enforcement path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InlineOutcome {
-    /// Not flagged (or an unenforceable impl) — let the turn proceed untouched.
+    /// Not flagged (or an unenforceable impl), let the turn proceed untouched.
     Allow,
-    /// Flagged + `Block` — reject the turn (403) via `GatewayError::FirewallBlocked`.
+    /// Flagged + `Block`: reject the turn (403) via `GatewayError::FirewallBlocked`.
     Block,
-    /// Flagged + `Sanitize` — redact the target text in place.
+    /// Flagged + `Sanitize`: redact the target text in place.
     Sanitize,
-    /// Flagged + `WarnAndContinue` — log + emit a policy alert, allow the turn.
+    /// Flagged + `WarnAndContinue`: log + emit a policy alert, allow the turn.
     Warn,
 }
 
@@ -70,8 +71,10 @@ pub(crate) fn llm_judge_backstop_kind(id: &str) -> Option<DetectionKind> {
 
 /// Combine an LLM-judge verdict with its deterministic lexical-seed backstop.
 ///
-/// The seed only counts when the judge did NOT answer (`!available` — no provider /
-/// timeout / unparseable, the common local-only deploy): then it is the sole floor,
+/// The seed only counts when the judge did NOT answer for the whole text
+/// (`!available`, no provider / timeout / refusal / unparseable, the common
+/// local-only deploy, or text past the inspector's window budget): then it is the
+/// sole floor,
 /// closing the "enforced=true but silently no-op" honesty gap. When the judge DID
 /// answer, its context judgment wins outright, so the seed's own false positives
 /// (a quoted/condemned stereotype, casual profanity) never hard-flag. This is the
@@ -81,8 +84,36 @@ pub(crate) fn backstop_flag(available: bool, judge_flagged: bool, seed_hit: bool
     (!available && seed_hit) || judge_flagged
 }
 
+/// Whether an LLM-judge binding's missing verdict counts as a flag, so the
+/// binding's own action applies instead of a silent allow. A refusal is a
+/// signal an attacker produces on purpose (GuardBreaker bait), so it flags
+/// every judge. A judge with a lexical seed keeps that seed over the full text
+/// as its floor for the other gaps; a custom judge has no other floor, so any
+/// gap an attacker can produce (a verdict-shaped non-answer, plain prose, text
+/// past the window budget) flags too. Topic words never flag here. A provider
+/// outage (no judge provider, an error, a timeout) flags only a custom judge
+/// whose binding blocks while `inspector.fail_mode` is closed
+/// (`closed_block`): a payload sized to time the judge out is as
+/// attacker-controlled as refusal bait, and a custom judge has no seed to fall
+/// back on. Everywhere else an outage stays open, so a node with no judge
+/// provider keeps serving.
+pub(crate) fn judge_gap_flags(
+    outcome: InspectorOutcome,
+    has_seed: bool,
+    closed_block: bool,
+) -> bool {
+    match outcome {
+        InspectorOutcome::Refused => true,
+        InspectorOutcome::Malformed
+        | InspectorOutcome::Incomplete
+        | InspectorOutcome::Unparseable => !has_seed,
+        InspectorOutcome::ProviderUnavailable => !has_seed && closed_block,
+        _ => false,
+    }
+}
+
 /// The image [`DetectionKind`] for an image-target evaluator id. These kinds are
-/// **labels only** this phase (image judging is not wired — see the multimodal
+/// **labels only** this phase (image judging is not wired, see the multimodal
 /// hook), used for the honest not-enforced log so the two variants are neither
 /// dead nor faked.
 pub(crate) fn image_detection_kind(id: &str) -> Option<DetectionKind> {
@@ -137,6 +168,34 @@ mod tests {
         assert!(backstop_flag(true, true, false));
         // Nothing fires ⇒ allow.
         assert!(!backstop_flag(false, false, false));
+    }
+
+    #[test]
+    fn judge_gaps_flag_refusals_everywhere_and_other_gaps_without_a_seed() {
+        use InspectorOutcome::*;
+        for closed_block in [true, false] {
+            for has_seed in [true, false] {
+                assert!(judge_gap_flags(Refused, has_seed, closed_block));
+                for open in [Answered, Skipped, OffVocabulary] {
+                    assert!(!judge_gap_flags(open, has_seed, closed_block), "{open:?}");
+                }
+            }
+            for gap in [Malformed, Incomplete, Unparseable] {
+                assert!(
+                    judge_gap_flags(gap, false, closed_block),
+                    "{gap:?} flags a custom judge"
+                );
+                assert!(
+                    !judge_gap_flags(gap, true, closed_block),
+                    "{gap:?} keeps a seeded judge's floor"
+                );
+            }
+        }
+        // An outage flags only a custom judge bound to Block under a closed
+        // fail mode.
+        assert!(judge_gap_flags(ProviderUnavailable, false, true));
+        assert!(!judge_gap_flags(ProviderUnavailable, false, false));
+        assert!(!judge_gap_flags(ProviderUnavailable, true, true));
     }
 
     #[test]

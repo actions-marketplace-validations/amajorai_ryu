@@ -31,6 +31,23 @@ export function isAdminEmail(email: string | null | undefined): boolean {
 }
 
 /**
+ * True when the allowlist names this user's address AND the address is proven.
+ *
+ * An email attribute is only an identifier until its mailbox is verified, so the
+ * allowlist confers platform-admin privilege only alongside Better Auth's
+ * `emailVerified === true`. SSO and SCIM create accounts with an IdP-asserted,
+ * unverified address; without this check, an IdP that asserts an allowlisted
+ * address would yield a platform admin. Fail closed: a missing flag is treated
+ * as unverified.
+ */
+export function isVerifiedAdminEmail(user: {
+	email?: string | null;
+	emailVerified?: boolean | null;
+}): boolean {
+	return user.emailVerified === true && isAdminEmail(user.email);
+}
+
+/**
  * The second, historically-separate admin allowlist:
  * `RYU_MARKETPLACE_ADMIN_EMAILS`, which gates marketplace moderation, staff
  * picks and the affiliate program.
@@ -40,7 +57,7 @@ export function isAdminEmail(email: string | null | undefined): boolean {
  * EXPLICITLY, alongside `isAdmin`, rather than each re-reading `process.env`
  * behind a private helper (which is how the variable came to be unset in
  * production while every page in front of it looked fine). It is deliberately
- * not part of `isAdmin` — see the note there. Same fail-closed shape as
+ * not part of `isAdmin`, see the note there. Same fail-closed shape as
  * `adminEmails()`: unset contributes nobody.
  */
 export function marketplaceAdminEmails(): Set<string> {
@@ -92,7 +109,7 @@ export function waitlistEnabledOverride(): boolean | null {
 }
 
 /**
- * True when the waitlist gate is bypassed — i.e. the waitlist is OFF.
+ * True when the waitlist gate is bypassed, i.e. the waitlist is OFF.
  *
  * `WAITLIST_ENABLED` decides this outright when it is set. When it is not set
  * (the default), the state is derived from `ADMIN_EMAILS` as it always has
@@ -152,7 +169,7 @@ export const APPROVED_ROLE = "user";
 // The Better Auth admin-plugin role (default member of `adminRoles`). Support
 // staff (the `ADMIN_EMAILS` allowlist) get this real role so the admin plugin's
 // impersonation primitive (`auth.api.impersonateUser`, used by support access,
-// #545) accepts them — the plugin gates impersonation on the acting session's
+// #545) accepts them, the plugin gates impersonation on the acting session's
 // role being in `adminRoles` (default ["admin"]). Anything that isn't exactly
 // WAITLIST_ROLE (incl. this) is off the waitlist.
 export const ADMIN_ROLE = "admin";
@@ -166,8 +183,8 @@ export const ADMIN_ROLE = "admin";
  *
  * The env allowlist is server-only, so on the client this resolves to the role
  * check alone. The route guard (`requireAdminSession`) and every client-side
- * admin affordance MUST use this single predicate — otherwise a role-only admin
- * is shown an Admin entry that the guard then bounces back to /dashboard, and
+ * admin affordance MUST use this single predicate, otherwise a role-only admin
+ * is shown an Admin entry that the guard then bounces back to /console, and
  * every API route behind an admin page must use it too, or the page loads and
  * every request on it 403s. That was the bug this predicate exists to prevent.
  *
@@ -181,22 +198,52 @@ export const ADMIN_ROLE = "admin";
  * referral PAYOUT SWEEP, the certification queue that serves answer keys, and
  * waitlist approvals. Folding it in here would hand every future marketplace
  * moderator all of that silently. The marketplace and affiliate routers accept
- * it explicitly alongside this predicate — see `isMarketplaceAdminEmail` — which
+ * it explicitly alongside this predicate (see `isMarketplaceAdminEmail`) which
  * keeps a marketplace-only admin scoped to the marketplace.
  *
  * The other gate deliberately NOT on this predicate is the fleet-global key
- * vault (`packages/api/src/routers/key-vault.ts`) — see the comment there.
+ * vault (`packages/api/src/routers/key-vault.ts`), see the comment there.
  */
 export function isAdmin(user: {
 	role?: string | null;
 	email?: string | null;
+	emailVerified?: boolean | null;
 }): boolean {
-	return user.role === ADMIN_ROLE || isAdminEmail(user.email);
+	// The allowlist counts only for a verified address (`isVerifiedAdminEmail`);
+	// callers that do not pass `emailVerified` fall back to the stored role, which
+	// the auth hooks stamp only once the address is verified.
+	return user.role === ADMIN_ROLE || isVerifiedAdminEmail(user);
 }
 
 /**
- * True when this user is still in the queue. Admins (env allowlist) never are,
- * and nobody is when the waitlist is bypassed (no admins configured — see
+ * The stored role an account should move to so it agrees with the allowlist,
+ * or `null` to leave it. A verified allowlisted address gains `ADMIN_ROLE`; an
+ * allowlisted address that is NOT verified loses an `ADMIN_ROLE` it carries
+ * (stamped before verification was required) and goes back to the signup role.
+ * An unlisted admin (granted through the admin plugin) is never touched.
+ */
+export function reconciledAdminRole(user: {
+	email?: string | null;
+	emailVerified?: boolean | null;
+	role?: string | null;
+}): typeof ADMIN_ROLE | typeof APPROVED_ROLE | typeof WAITLIST_ROLE | null {
+	if (!user.email) {
+		return null;
+	}
+	const verifiedAdmin = isVerifiedAdminEmail(user);
+	if (user.role === ADMIN_ROLE) {
+		if (verifiedAdmin || !isAdminEmail(user.email)) {
+			return null;
+		}
+		return isWaitlistBypassed() ? APPROVED_ROLE : WAITLIST_ROLE;
+	}
+	return verifiedAdmin ? ADMIN_ROLE : null;
+}
+
+/**
+ * True when this user is still in the queue. Admins (env allowlist, verified
+ * address) never are,
+ * and nobody is when the waitlist is bypassed (no admins configured, see
  * `isWaitlistBypassed`), which also unblocks accounts stamped `WAITLIST_ROLE`
  * before `ADMIN_EMAILS` was emptied. Anonymous sessions remain gated while
  * guest mode is disabled because they have no durable account admission to
@@ -206,13 +253,14 @@ export function isWaitlisted(user: {
 	isAnonymous?: boolean | null;
 	role?: string | null;
 	email?: string | null;
+	emailVerified?: boolean | null;
 }): boolean {
 	if (user.isAnonymous && !GUEST_MODE_ENABLED) {
 		return true;
 	}
 	return (
 		user.role === WAITLIST_ROLE &&
-		!isAdminEmail(user.email) &&
+		!isVerifiedAdminEmail(user) &&
 		!isWaitlistBypassed()
 	);
 }
@@ -229,8 +277,8 @@ export function webOrigin(): string {
 }
 
 /**
- * A shareable referral link. Short by design — `/r/CODE` rather than a
- * query-string form — because this is a link people paste to friends, and
+ * A shareable referral link. Short by design, `/r/CODE` rather than a
+ * query-string form, because this is a link people paste to friends, and
  * `?view=signup&ref=` reads as machinery. The web app's `/r/[code]` route
  * handler stores the code and forwards to the SIGN-UP view (not sign-in), so a
  * referred new user still converts in one step and the referrer is credited.
@@ -240,17 +288,17 @@ export function referralUrlFor(code: string): string {
 }
 
 // How many invites we send per week, used only to turn a queue position into a
-// rough wait estimate. A product assumption, NOT a commitment — tune via the
-// `WAITLIST_INVITES_PER_WEEK` env var without a deploy. Defaults to 50/week.
-const DEFAULT_INVITES_PER_WEEK = 50;
+// rough wait estimate when there is not enough approval history to measure the
+// real pace (see `observedInvitesPerWeek`). A product assumption, NOT a
+// commitment. It is a typed constant, not deployment configuration.
+export const DEFAULT_INVITES_PER_WEEK = 50;
 const WEEKS_PER_MONTH = 4.345;
 // Past this many weeks we phrase the estimate in months instead.
 const MONTHS_THRESHOLD_WEEKS = 9;
 
-/** Invites-per-week throughput, from env, clamped to a sane positive number. */
+/** The configured invites-per-week throughput the estimate falls back to. */
 export function invitesPerWeek(): number {
-	const raw = Number.parseInt(process.env.WAITLIST_INVITES_PER_WEEK ?? "", 10);
-	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_INVITES_PER_WEEK;
+	return DEFAULT_INVITES_PER_WEEK;
 }
 
 /**
@@ -265,7 +313,7 @@ export const INVITE_RATE_WINDOW_DAYS = 28;
  * Approvals needed in the window before the measurement is trusted.
  *
  * Below this, one busy afternoon dominates the average and the estimate swings
- * wildly between reads — worse than the configured constant, because it looks
+ * wildly between reads, worse than the configured constant, because it looks
  * derived. Under the threshold we fall back rather than publish noise.
  */
 const MIN_APPROVALS_FOR_RATE = 5;
@@ -275,7 +323,7 @@ const DAYS_PER_WEEK = 7;
  * Invites per week as actually OBSERVED, or null when there is not enough
  * history to say.
  *
- * `invitesPerWeek()` is a configured constant — what someone once intended to
+ * `invitesPerWeek()` is a configured constant, what someone once intended to
  * send, not what is being sent. An estimate built on it drifts from reality the
  * moment the real pace differs, and it never self-corrects. This measures the
  * approvals that actually happened in the trailing window instead, so a queue
@@ -310,9 +358,7 @@ export function waitlistEtaLabel(
 		return null;
 	}
 	const perWeek =
-		typeof ratePerWeek === "number" && ratePerWeek > 0
-			? ratePerWeek
-			: invitesPerWeek();
+		ratePerWeek != null && ratePerWeek > 0 ? ratePerWeek : invitesPerWeek();
 	const weeks = Math.ceil(position / perWeek);
 	if (weeks <= 1) {
 		return "less than a week";

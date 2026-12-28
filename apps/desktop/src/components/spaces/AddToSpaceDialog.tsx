@@ -1,6 +1,6 @@
 // apps/desktop/src/components/spaces/AddToSpaceDialog.tsx
 //
-// "Add to <space>" — the dialog behind the sidebar row's hover "+" and the create
+// "Add to <space>": the dialog behind the sidebar row's hover "+" and the create
 // menu's "Upload files" row. One surface for the three ways something enters a
 // Space: upload a file, start a page, start a database.
 //
@@ -8,7 +8,7 @@
 //
 // `POST /api/spaces/:id/files` stores the bytes AND runs extraction, then reports
 // what extraction managed in `index`. A 200 therefore means "stored", not
-// "searchable" — a scanned PDF on a node with no OCR reader comes back `skipped`,
+// "searchable", a scanned PDF on a node with no OCR reader comes back `skipped`,
 // and a user told "Uploaded ✓" would go on to search for text that was never
 // indexed. Every finished row prints the extraction outcome for that reason.
 //
@@ -19,6 +19,7 @@
 
 import { Database01Icon, StickyNote01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
@@ -40,8 +41,9 @@ import {
 import { toast } from "@ryu/ui/components/sileo.tsx";
 import { useEffect, useMemo, useState } from "react";
 import { useSpacesContext } from "@/src/contexts/SpacesContext.tsx";
-import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
+import { useTabSelector } from "@/src/contexts/TabsContext.tsx";
 import { useSpaceFileUpload } from "@/src/hooks/useSpaceFileUpload.ts";
+import { spaceDisplayName } from "@/src/lib/spaces/system-space-label.ts";
 
 /** The system space every other upload path in the app already writes to, and so
  *  the least surprising default when the dialog is opened without a target. */
@@ -54,11 +56,12 @@ export function AddToSpaceDialog({
 }: {
 	onClose: () => void;
 	open: boolean;
-	/** The Space to add to. `null` opens the dialog with a picker instead — the
+	/** The Space to add to. `null` opens the dialog with a picker instead, the
 	 *  create-menu entry point, which has no row to infer a target from. */
 	spaceId: string | null;
 }) {
-	const { openTab } = useTabsContext();
+	const tl = useLiteralMessages();
+	const openTab = useTabSelector((state) => state.openTab);
 	const { spaces, createPage, createDatabase } = useSpacesContext();
 	const [pickedId, setPickedId] = useState<string | null>(null);
 	const [creating, setCreating] = useState(false);
@@ -92,10 +95,10 @@ export function AddToSpaceDialog({
 		try {
 			const id =
 				kind === "page"
-					? await createPage(targetId, "Untitled")
-					: await createDatabase(targetId, "Untitled");
+					? await createPage(targetId, "")
+					: await createDatabase(targetId, "");
 			openTab(`/spaces/${targetId}/${kind === "page" ? "doc" : "db"}/${id}`, {
-				title: "Untitled",
+				title: tl("Untitled"),
 			});
 			onClose();
 		} catch {
@@ -121,7 +124,11 @@ export function AddToSpaceDialog({
 			<DialogContent>
 				<DialogHeader>
 					<DialogTitle>
-						{target ? `Add to ${target.name}` : "Add to a space"}
+						{target
+							? tl("Add to {spaceName}", {
+									spaceName: spaceDisplayName(target, tl),
+								})
+							: "Add to a space"}
 					</DialogTitle>
 					<DialogDescription>
 						Upload files, or start a new page or database in this space.
@@ -132,7 +139,10 @@ export function AddToSpaceDialog({
 						<div className="flex flex-col gap-1.5">
 							<Label>Space</Label>
 							<Select
-								items={spaces.map((s) => ({ label: s.name, value: s.id }))}
+								items={spaces.map((s) => ({
+									label: spaceDisplayName(s, tl),
+									value: s.id,
+								}))}
 								onValueChange={(value) => {
 									if (value !== null) {
 										setPickedId(value);
@@ -140,13 +150,13 @@ export function AddToSpaceDialog({
 								}}
 								value={targetId ?? ""}
 							>
-								<SelectTrigger className="h-9 w-full text-sm">
+								<SelectTrigger className="h-9 w-full">
 									<SelectValue />
 								</SelectTrigger>
 								<SelectContent>
 									{spaces.map((s) => (
 										<SelectItem key={s.id} value={s.id}>
-											{s.name}
+											{spaceDisplayName(s, tl)}
 										</SelectItem>
 									))}
 								</SelectContent>
@@ -194,7 +204,7 @@ export function AddToSpaceDialog({
 				</div>
 				<DialogFooter>
 					<Button onClick={onClose} type="button" variant="ghost">
-						{/* Closing mid-upload does not cancel it — the transfer is owned by
+						{/* Closing mid-upload does not cancel it, the transfer is owned by
 						    the promise chain, not by this dialog's mount. Say so rather than
 						    implying a cancel this button does not perform. */}
 						{uploading ? "Close (uploads continue)" : "Done"}

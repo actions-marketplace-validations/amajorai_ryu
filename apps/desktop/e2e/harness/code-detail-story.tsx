@@ -1,4 +1,4 @@
-// Standalone browser story for the "Detail level applies to code blocks" knob —
+// Standalone browser story for the "Detail level applies to code blocks" knob,
 // the REAL `Markdown` component rendering a long fenced block, once under each
 // value of `expandCodeBlocks`.
 //
@@ -7,7 +7,7 @@
 // matches on that plugin's `data-streamdown` parts; nothing in the type system or
 // the build says whether those parts are still named that, still nested that way,
 // or whether the element carrying the cap is the one that actually scrolls the
-// code. Only a real render answers it — and the failure mode if the selector
+// code. Only a real render answers it, and the failure mode if the selector
 // misses is silent (the block just renders full height, exactly as before).
 //
 // Both variants mount the same content so a diff between them is attributable to
@@ -16,7 +16,7 @@
 // HARNESS LIMIT: this asserts the box geometry (capped and scrollable vs. not).
 // Syntax highlighting and the copy button are the plugin's, not ours.
 
-import { ChatDisplayPrefsProvider } from "@ryu/blocks/desktop/agent-elements/chat-display-prefs";
+import { ChatDisplayPrefsProvider } from "@ryu/blocks/desktop/agent-elements/chat-display-prefs.tsx";
 import { createRoot } from "react-dom/client";
 import { Markdown } from "../../components/agent-elements/markdown.tsx";
 import "../../src/index.css";

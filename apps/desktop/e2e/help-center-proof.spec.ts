@@ -1,21 +1,17 @@
 import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const REPO_ROOT = path.resolve(HERE, "../../..");
 const FIXTURE_PATH = path.resolve(
 	HERE,
 	"../../core/src/plugin_manifest/fixtures/help-center.ui.html"
 );
-const HOST_PROOF_ARTIFACT = path.resolve(
-	REPO_ROOT,
-	"docs/proof/help-center-host-proof.png"
-);
+const HOST_PROOF_ARTIFACT = proofEvidencePath("help-center-host-proof.png");
 
 declare global {
 	interface Window {
-		__ryuCompanion?: { mount: (options: unknown) => void };
 		__ryuHelpCenterCompanion?: {
 			connected: () => boolean;
 			mount: (
@@ -50,17 +46,17 @@ test("Help Center companion completes the support workflow in Chromium", async (
 	await page.waitForLoadState("networkidle");
 	await page.waitForSelector("body[data-harness-ready='1']");
 	await page.locator("main").evaluate((element) => {
-		const main = element as HTMLElement;
+		const main = element;
 		main.style.maxWidth = "1320px";
 	});
 	await page.locator("#host-root").evaluate((element) => {
-		const hostRoot = element as HTMLElement;
+		const hostRoot = element;
 		hostRoot.style.height = "720px";
 		hostRoot.style.width = "1280px";
 	});
-	await page.evaluate(async () => {
-		await import("/help-center-host-story.tsx");
-	});
+	await page.evaluate(async (hostEntry) => {
+		await import(hostEntry);
+	}, "/help-center-host-story.tsx");
 	await page.waitForFunction(() =>
 		Boolean(window.__ryuHelpCenterCompanion?.mount)
 	);
@@ -80,7 +76,9 @@ test("Help Center companion completes the support workflow in Chromium", async (
 				{ timeout: 15_000 }
 			)
 			.toBe(true);
-		const mountedApp = page.frameLocator("#host-root iframe");
+		const mountedApp = page
+			.frameLocator("#host-root iframe")
+			.frameLocator("#ryu-app-frame");
 		await expect(mountedApp.getByTestId("help-center-app")).toBeVisible({
 			timeout: 15_000,
 		});
@@ -100,7 +98,9 @@ test("Help Center companion completes the support workflow in Chromium", async (
 		)
 		.toBe(true);
 
-	let app = page.frameLocator("#host-root iframe");
+	let app = page
+		.frameLocator("#host-root iframe")
+		.frameLocator("#ryu-app-frame");
 	await expect(app.getByTestId("help-center-app")).toBeVisible({
 		timeout: 15_000,
 	});

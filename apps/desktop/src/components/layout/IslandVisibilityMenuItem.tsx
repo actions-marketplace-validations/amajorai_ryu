@@ -1,18 +1,22 @@
-// Future User Nav control for the desktop-owned Island companion.
+// User Nav control for the desktop-owned Island companion.
 //
-// NavUser keeps the import/render commented while Island is disabled. Keeping
-// the stateful item as a normal component means the later enablement is one
-// small UI toggle, not a new visibility implementation.
+// NavUser renders this only when the `ISLAND_ENABLED` release gate
+// (`@/src/lib/island-availability.ts`) is on, so enabling Island is one flag
+// flip, not a new visibility implementation.
 
-import { DropdownMenuItem } from "@ryu/ui/components/dropdown-menu";
-import { Laptop } from "lucide-react";
+import { LaptopIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { DropdownMenuItem } from "@ryu/ui/components/dropdown-menu.tsx";
 import { useEffect, useState } from "react";
+import { toastActionError } from "@/src/lib/action-error.ts";
 import {
 	getIslandVisibility,
 	setIslandVisibility,
 } from "@/src/lib/api/island.ts";
 
 export function IslandVisibilityMenuItem() {
+	const tl = useLiteralMessages();
 	const [visible, setVisible] = useState<boolean | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -25,6 +29,8 @@ export function IslandVisibilityMenuItem() {
 				}
 			})
 			.catch(() => {
+				// Feature detection: no reachable companion hides the menu item, the
+				// same as the command's own null answer.
 				if (active) {
 					setVisible(null);
 				}
@@ -53,9 +59,13 @@ export function IslandVisibilityMenuItem() {
 	return (
 		<DropdownMenuItem
 			disabled={busy}
-			onClick={() => toggle().catch(() => undefined)}
+			onClick={() =>
+				toggle().catch((error: unknown) => {
+					toastActionError(tl("Couldn't show or hide Island"), error, tl);
+				})
+			}
 		>
-			<Laptop className="mr-2 size-4" />
+			<HugeiconsIcon className="size-4" icon={LaptopIcon} />
 			{visible ? "Hide Island" : "Show Island"}
 		</DropdownMenuItem>
 	);

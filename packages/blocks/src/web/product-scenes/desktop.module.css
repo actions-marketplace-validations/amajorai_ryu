@@ -1,0 +1,176 @@
+/*
+ * Ryu Desktop card motion, one 9s loop of three 3s beats that starts and ends
+ * on the still (Claude Code selected on your own key, its reply written).
+ *   0-33%    claude code, your key
+ *   33-66%   codex, plan
+ *   66-100%  ryu, local; back to claude code at the seam
+ * At each beat the selection moves, the model source changes and the reply is
+ * written again. Base rules are the still; keyframes animate transform and
+ * opacity only.
+ */
+
+.window {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.light {
+	opacity: 0.35;
+	fill: currentColor;
+}
+
+.rule {
+	stroke: currentColor;
+	stroke-opacity: 0.22;
+	stroke-width: 1;
+}
+
+.selection {
+	opacity: 0.14;
+	fill: currentColor;
+}
+
+.bubble {
+	opacity: 0.12;
+	fill: currentColor;
+}
+
+.ask {
+	opacity: 0.5;
+	fill: currentColor;
+}
+
+.reply {
+	opacity: 0.55;
+	fill: currentColor;
+}
+
+.composer {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.pill {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1;
+}
+
+.sourceB,
+.sourceC {
+	opacity: 0;
+}
+
+/* Claude Code (the still) -> Codex -> Ryu -> Claude Code. */
+@keyframes selection {
+	0%,
+	30%,
+	100% {
+		transform: translateY(0);
+	}
+	34%,
+	63% {
+		transform: translateY(22px);
+	}
+	67%,
+	96% {
+		transform: translateY(-22px);
+	}
+}
+
+/* One source at a time: each fades out before the next fades in. */
+@keyframes source-a {
+	0%,
+	30%,
+	98%,
+	100% {
+		opacity: 1;
+	}
+	32%,
+	96% {
+		opacity: 0;
+	}
+}
+
+@keyframes source-b {
+	0%,
+	32%,
+	64%,
+	100% {
+		opacity: 0;
+	}
+	34%,
+	62% {
+		opacity: 1;
+	}
+}
+
+@keyframes source-c {
+	0%,
+	64%,
+	96%,
+	100% {
+		opacity: 0;
+	}
+	66%,
+	94% {
+		opacity: 1;
+	}
+}
+
+/* Each beat the thread clears and the selected agent writes its reply. */
+@keyframes reply {
+	0%,
+	29%,
+	40%,
+	62%,
+	73%,
+	95%,
+	100% {
+		opacity: 0.55;
+	}
+	32%,
+	36%,
+	65%,
+	69%,
+	98% {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .selection,
+	.root[data-inview] .sourceA,
+	.root[data-inview] .sourceB,
+	.root[data-inview] .sourceC,
+	.root[data-inview] .reply {
+		animation-duration: 9s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .selection {
+		animation-name: selection;
+	}
+
+	.root[data-inview] .sourceA {
+		animation-name: source-a;
+	}
+
+	.root[data-inview] .sourceB {
+		animation-name: source-b;
+	}
+
+	.root[data-inview] .sourceC {
+		animation-name: source-c;
+	}
+
+	.root[data-inview] .reply {
+		animation-name: reply;
+		animation-delay: var(--delay, 0s);
+	}
+}

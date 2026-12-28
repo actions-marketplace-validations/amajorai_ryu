@@ -3,14 +3,14 @@
 // Catalog icons come from two manifest fields: `icon` (an Icon-primitive id like
 // `lucide:brain` or a bare Hugeicons name) and `icon_url` (a raster logo). A
 // publisher naturally reaches for the `icon` field and pastes an image URL there
-// too — so we accept a URL in EITHER field, but only when it is served from the
+// too, so we accept a URL in EITHER field, but only when it is served from the
 // GitHub image CDN. That keeps the surface useful (GitHub is where plugin repos
 // already host their art) without turning an icon field into an arbitrary remote
 // fetch that could phone home or track an install via the image load.
 //
 // A third shape, `svgl:<slug>`, names a brand mark on svgl.app's public CDN (see
-// `@ryu/ui/components/svgl.ts`). It is a fixed, keyless asset host — the same
-// posture as the Iconify host the Icon primitive already fetches from — so a
+// `@ryu/ui/components/svgl.ts`). It is a fixed, keyless asset host, the same
+// posture as the Iconify host the Icon primitive already fetches from, so a
 // branded listing (Brave, Firecrawl, Notion, …) can carry its real logo without
 // every publisher pasting a raw URL.
 
@@ -19,6 +19,15 @@ import {
 	resolveSvglIcon,
 	type SvglRoute,
 } from "@ryu/ui/components/svgl.ts";
+
+/** Artwork slots resolved from publisher icon fields and the current brand index. */
+export interface ResolvedCardIcon {
+	/** Brand marks retain their colours and are letterboxed rather than cropped. */
+	brand?: boolean;
+	iconId?: string | null;
+	iconUrl?: string | null;
+	iconUrlDark?: string | null;
+}
 
 /** GitHub image CDN hosts. Every `*.githubusercontent.com` subdomain
  *  (`raw`, `user-images`, `avatars`, `camo`, `objects`, `private-user-images`)
@@ -32,6 +41,7 @@ export function isGithubImageUrl(value: string | null | undefined): boolean {
 	try {
 		url = new URL(value);
 	} catch {
+		// Not a URL at all, so not a GitHub image either.
 		return false;
 	}
 	if (url.protocol !== "https:") {
@@ -69,7 +79,7 @@ export function isHttpUrl(value: string | null | undefined): boolean {
  *  See {@link resolveSvglIcon}; the caller passes the loaded svgl index so a brand
  *  with a dark-theme variant gets one.
  *
- *  `icon_url` is the dedicated raster slot — publisher-declared logo art, already
+ *  `icon_url` is the dedicated raster slot, publisher-declared logo art, already
  *  rendered for any `https:` host (the app CSP permits `img-src https:`), so it is
  *  passed through unchanged; that keeps first-party integration logos (Composio,
  *  integrations.sh CDNs) working. The GitHub-image allowlist applies ONLY to a URL
@@ -83,18 +93,11 @@ export function resolveCardIcon({
 }: {
 	icon?: string | null;
 	iconUrl?: string | null;
-	/** svgl's loaded brand index, or null before it lands — see {@link useSvglIndex}. */
+	/** svgl's loaded brand index, or null before it lands, see {@link useSvglIndex}. */
 	svglIndex?: Map<string, SvglRoute> | null;
-}): {
-	/** True when the raster slot holds a BRAND mark, which must be letterboxed
-	 *  (`object-contain`) rather than cropped to fill the tile like a cover image. */
-	brand?: boolean;
-	iconId?: string | null;
-	iconUrl?: string | null;
-	iconUrlDark?: string | null;
-} {
+}): ResolvedCardIcon {
 	// A brand id resolves to the raster slot in the brand's own colours. The
-	// publisher-declared `icon_url` still wins — it is the more specific claim.
+	// publisher-declared `icon_url` still wins, it is the more specific claim.
 	const svgl = resolveSvglIcon(icon, svglIndex);
 	if (svgl && !iconUrl) {
 		return {

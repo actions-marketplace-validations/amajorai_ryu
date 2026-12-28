@@ -1,14 +1,18 @@
 import { YjsPlugin } from "@platejs/yjs/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	type CollabCursor,
 	createCollabEditorKit,
 	EditorKit,
 	type MyEditor,
-} from "@ryu/ui/components/editor/editor-kit";
-import { discussionPlugin } from "@ryu/ui/components/editor/plugins/discussion-kit";
-import { Editor, EditorContainer } from "@ryu/ui/components/editor/ui/editor";
-import { FixedToolbar } from "@ryu/ui/components/editor/ui/fixed-toolbar";
-import { FixedToolbarButtons } from "@ryu/ui/components/editor/ui/fixed-toolbar-buttons";
+} from "@ryu/ui/components/editor/editor-kit.tsx";
+import { discussionPlugin } from "@ryu/ui/components/editor/plugins/discussion-kit.tsx";
+import {
+	Editor,
+	EditorContainer,
+} from "@ryu/ui/components/editor/ui/editor.tsx";
+import { FixedToolbar } from "@ryu/ui/components/editor/ui/fixed-toolbar.tsx";
+import { FixedToolbarButtons } from "@ryu/ui/components/editor/ui/fixed-toolbar-buttons.tsx";
 import { Plate, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { XmlText } from "yjs";
@@ -58,7 +62,7 @@ export interface MarkdownCollab {
  *  - NON-collaborative (no `collab` prop): the page's canonical form is Markdown
  *    (what Core stores + embeds). We deserialize it into Plate on mount and
  *    serialize back on every change; the parent debounces the save. Unchanged
- *    from before — all existing callers keep this behaviour.
+ *    from before, all existing callers keep this behaviour.
  *
  *  - COLLABORATIVE (`collab` given): the editor is bound to a Yjs CRDT through a
  *    {@link RyuYjsProvider} and `YjsPlugin`. The CRDT is the source of truth;
@@ -75,6 +79,7 @@ export function MarkdownEditor({
 	collab,
 	compact = false,
 	toolbar = "fixed",
+	readOnly: readOnlyOverride = false,
 }: {
 	collab?: MarkdownCollab;
 	/**
@@ -84,18 +89,22 @@ export function MarkdownEditor({
 	compact?: boolean;
 	initialMarkdown: string;
 	onChangeMarkdown: (markdown: string) => void;
-	toolbar?: "fixed" | "inline";
+	/** Compact quick actions with the full Space-page toolbar in a two-row grid. */
+	toolbar?: "fixed" | "inline" | "two-row";
+	/** Host-owned access can also lock a non-collaborative editor. */
+	readOnly?: boolean;
 }) {
 	// Keep the page's sync callback fresh without rebuilding the provider/editor.
+	const tl = useLiteralMessages();
 	const onSyncedChangeRef = useRef(collab?.onSyncedChange);
 	onSyncedChangeRef.current = collab?.onSyncedChange;
 
 	// The resolved access from join_ack. A read-only collaborator's edits are
 	// dropped server-side (Core's write-ACL), so the editor must refuse edits
-	// locally too — otherwise an edit would appear to apply, broadcast, get dropped,
+	// locally too, otherwise an edit would appear to apply, broadcast, get dropped,
 	// and vanish on reload (silent data loss). Mirrors the grid's `readOnly` gate.
 	const [access, setAccess] = useState<"read" | "write" | null>(null);
-	const readOnly = access === "read";
+	const readOnly = readOnlyOverride || access === "read";
 
 	// Whether the server granted THIS client the one-shot seed claim. Captured from
 	// join_ack (which always precedes the first sync) and read inside the init
@@ -133,21 +142,35 @@ export function MarkdownEditor({
 		// `collab` is memoized by the caller, so this rebuilds only when the room
 		// identity / node / token actually changes.
 	}, [collab]);
+	const omitFixedToolbarPlugin = toolbar !== "fixed";
+	const collabPlugins = useMemo(() => {
+		if (!(provider && collab)) {
+			return null;
+		}
+		const plugins = createCollabEditorKit({
+			cursor: collab.user,
+			provider,
+		});
+		return omitFixedToolbarPlugin
+			? plugins.filter((plugin) => plugin.key !== "fixed-toolbar")
+			: plugins;
+	}, [collab, omitFixedToolbarPlugin, provider]);
+	const standalonePlugins = useMemo(
+		() =>
+			omitFixedToolbarPlugin
+				? EditorKit.filter((plugin) => plugin.key !== "fixed-toolbar")
+				: EditorKit,
+		[omitFixedToolbarPlugin]
+	);
 
 	const editor = usePlateEditor(
-		provider && collab
+		provider && collab && collabPlugins
 			? {
-					plugins: createCollabEditorKit({
-						cursor: collab.user,
-						provider,
-					}),
+					plugins: collabPlugins,
 					skipInitialization: true,
 				}
 			: {
-					plugins:
-						toolbar === "inline"
-							? EditorKit.filter((plugin) => plugin.key !== "fixed-toolbar")
-							: EditorKit,
+					plugins: standalonePlugins,
 					// `value` may be a function of the editor, which is how we reach the
 					// MarkdownPlugin's deserializer to turn stored Markdown into nodes.
 					value: (ed) =>
@@ -199,7 +222,7 @@ export function MarkdownEditor({
 		let seeded = false;
 		const yjs = editor.getApi(YjsPlugin).yjs;
 
-		// Seed AFTER the first sync, and only when Core's copy is empty — never from
+		// Seed AFTER the first sync, and only when Core's copy is empty, never from
 		// `initialMarkdown` unconditionally. Core never decodes the CRDT back into
 		// the document `source`, so `source` (hence `initialMarkdown`) drifts from
 		// the CRDT the moment the body is edited (e.g. a title save snapshots the
@@ -229,7 +252,7 @@ export function MarkdownEditor({
 		};
 
 		// `value:null` binds the editor to the (empty) shared root without seeding;
-		// `autoConnect:false` keeps `init` from blocking on a round-trip — we open
+		// `autoConnect:false` keeps `init` from blocking on a round-trip, we open
 		// the socket ourselves right after.
 		yjs
 			.init({ id: provider.roomId, value: null, autoConnect: false })
@@ -270,13 +293,17 @@ export function MarkdownEditor({
 						<FixedToolbarButtons placement="inline" />
 					</FixedToolbar>
 				</div>
+			) : toolbar === "two-row" ? (
+				<FixedToolbar>
+					<FixedToolbarButtons expandedLayout="grid" />
+				</FixedToolbar>
 			) : null}
 			<EditorContainer
 				className={compact ? "max-h-[min(50vh,360px)] min-h-48" : undefined}
 				variant={compact ? "select" : "default"}
 			>
 				<Editor
-					placeholder="Start writing, or press / for commands…"
+					placeholder={tl("Start writing, or press / for commands…")}
 					readOnly={readOnly}
 					variant={compact ? "select" : "default"}
 				/>

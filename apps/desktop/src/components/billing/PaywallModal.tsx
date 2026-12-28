@@ -1,20 +1,15 @@
 // apps/desktop/src/components/billing/PaywallModal.tsx
 //
-// The desktop paywall (epic #496, Unit C1). Shown after the 7-day trial expires
-// with no active Pro/Max/Teams/Business subscription AND no valid desktop license key.
+// The plans dialog. Personal use is free, so it never opens by itself: a call
+// site that needs a paid managed service (Ryu-managed inference, hosting)
+// opens it on demand.
 //
-// Open-core: this gates Pro features + managed inference, NOT the app shell. It
-// is DISMISSIBLE — closing it drops the user into free local chat (which stays
-// usable forever). The user can: enter a license key (validated via the control
-// plane → Polar), or open the web pricing page to subscribe / buy a license.
+// It is DISMISSIBLE and gates nothing local. The user can open the web pricing
+// page to subscribe (the primary action), or reveal the license field and
+// enter a key (validated via the control plane, then Polar).
 
-import {
-	CheckmarkCircle02Icon,
-	SparklesIcon,
-} from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { DESKTOP_TRIAL_LABEL } from "@ryu/auth/lib/plans";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -22,10 +17,10 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Input } from "@ryu/ui/components/input";
-import { TextSwap } from "@ryu/ui/components/text-swap";
-import { useState } from "react";
+} from "@ryu/ui/components/dialog.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { TextSwap } from "@ryu/ui/components/text-swap.tsx";
+import { useEffect, useRef, useState } from "react";
 import { sileo } from "sileo";
 import { FRONTEND_URL } from "@/lib/auth-client.ts";
 import { openExternal } from "@/lib/tauri-bridge.ts";
@@ -44,8 +39,18 @@ export function PaywallModal({
 	onOpenChange,
 	onApplyLicenseKey,
 }: PaywallModalProps) {
+	const tl = useLiteralMessages();
 	const [key, setKey] = useState("");
 	const [validating, setValidating] = useState(false);
+	const [showLicense, setShowLicense] = useState(false);
+	// Revealing the field replaces the button that had focus, so focus follows
+	// into the field instead of dropping to the page.
+	const licenseInputRef = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		if (showLicense) {
+			licenseInputRef.current?.focus();
+		}
+	}, [showLicense]);
 
 	const handleValidate = async () => {
 		const trimmed = key.trim();
@@ -56,7 +61,9 @@ export function PaywallModal({
 		try {
 			const result = await onApplyLicenseKey(trimmed);
 			if (result.active) {
-				sileo.success({ title: "License activated. Pro features unlocked." });
+				sileo.success({
+					title: "Desktop license activated.",
+				});
 				onOpenChange(false);
 			} else {
 				sileo.error({
@@ -82,7 +89,7 @@ export function PaywallModal({
 
 	// Bring-your-own-subscription: reuse the Claude Code / ChatGPT subscription
 	// you already pay for instead of Ryu-managed credits. Only Claude and ChatGPT
-	// have real subscription passthrough — do NOT widen this copy to other
+	// have real subscription passthrough, do NOT widen this copy to other
 	// providers. Learn more on the marketing /subscriptions page.
 	const handleByos = () => {
 		openExternal(`${FRONTEND_URL.replace(/\/$/, "")}/subscriptions`).catch(
@@ -92,28 +99,46 @@ export function PaywallModal({
 		);
 	};
 
+	// handleValidate toasts its own failure and never rejects, so the catches on
+	// Enter and Activate drop nothing.
 	return (
 		<Dialog onOpenChange={onOpenChange} open={open}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
-					<div className="flex items-center gap-2">
-						<HugeiconsIcon
-							className="text-status-warning"
-							icon={SparklesIcon}
-							strokeWidth={2}
-						/>
-						<DialogTitle>Your {DESKTOP_TRIAL_LABEL} has ended</DialogTitle>
-					</div>
+					<DialogTitle>Choose a plan</DialogTitle>
 					<DialogDescription>
-						Basic local chat stays free. Unlock Pro features and Ryu-managed
-						inference with a subscription or a desktop license key.
+						{tl(
+							"Local desktop features stay free. A subscription covers Ryu-managed inference."
+						)}
 					</DialogDescription>
 				</DialogHeader>
 
-				<div className="flex flex-col gap-2">
-					<span className="font-medium text-sm">Have a license key?</span>
+				<ul className="flex list-disc flex-col gap-1 ps-4 text-muted-foreground text-sm">
+					{[
+						tl("Ryu-managed inference with a subscription"),
+						tl("Choose the plan that fits where your work runs"),
+					].map((feature) => (
+						<li key={feature}>{feature}</li>
+					))}
+				</ul>
+
+				<p className="text-muted-foreground text-sm">
+					Already pay for ChatGPT or Claude?{" "}
+					<Button
+						className="h-auto p-0"
+						onClick={handleByos}
+						type="button"
+						variant="link"
+					>
+						Bring your own subscription
+					</Button>
+				</p>
+
+				{/* Most people subscribe; the license field opens on request. */}
+				{showLicense ? (
 					<div className="flex items-center gap-2">
 						<Input
+							aria-label="License key"
 							autoComplete="off"
 							className="flex-1"
 							disabled={validating}
@@ -124,6 +149,7 @@ export function PaywallModal({
 								}
 							}}
 							placeholder="RYU-XXXX-XXXX-XXXX"
+							ref={licenseInputRef}
 							value={key}
 						/>
 						<Button
@@ -131,38 +157,22 @@ export function PaywallModal({
 							onClick={() => {
 								handleValidate().catch(() => undefined);
 							}}
+							variant="outline"
 						>
-							<TextSwap>{validating ? "Checking..." : "Activate"}</TextSwap>
+							<TextSwap>{validating ? "Checking…" : "Activate"}</TextSwap>
 						</Button>
 					</div>
-				</div>
-
-				<ul className="flex flex-col gap-1.5 text-muted-foreground text-sm">
-					{[
-						"Ryu-managed inference (no API keys needed)",
-						"Cloud sync across devices",
-						"Pro agents, teams, and gateway controls",
-					].map((feature) => (
-						<li className="flex items-center gap-2" key={feature}>
-							<HugeiconsIcon
-								className="text-status-success"
-								icon={CheckmarkCircle02Icon}
-								strokeWidth={2}
-							/>
-							{feature}
-						</li>
-					))}
-				</ul>
-
-				<button
-					className="rounded-lg border border-dashed px-3 py-2 text-left text-muted-foreground text-xs transition-colors hover:text-foreground"
-					onClick={handleByos}
-					type="button"
-				>
-					Already pay for ChatGPT or Claude? Bring your own subscription — no
-					extra API keys needed.{" "}
-					<span className="text-foreground underline">Learn more</span>
-				</button>
+				) : (
+					<Button
+						className="self-start"
+						onClick={() => setShowLicense(true)}
+						size="sm"
+						type="button"
+						variant="ghost-muted"
+					>
+						Have a license key?
+					</Button>
+				)}
 
 				<DialogFooter>
 					<Button
@@ -170,9 +180,9 @@ export function PaywallModal({
 						type="button"
 						variant="ghost"
 					>
-						Continue with free chat
+						Not now
 					</Button>
-					<Button onClick={handleSubscribe} type="button">
+					<Button onClick={handleSubscribe} type="button" variant="mono">
 						See plans
 					</Button>
 				</DialogFooter>

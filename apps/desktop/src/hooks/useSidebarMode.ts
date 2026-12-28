@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { z } from "zod";
 
 /**
  * How the left sidebar lays out its content sections.
@@ -7,9 +8,11 @@ import { useCallback, useSyncExternalStore } from "react";
  *   Workflows, Chats, …), all visible at once.
  * - "tabbed": the section labels become a row of buttons at the top; clicking a
  *   button reveals just that one section's list below, like browser tabs.
- * - "agent": BOT MODE — a focused stacked view with messaging-style agent rows
+ * - "agent": BOT MODE: a focused stacked view with messaging-style agent rows
  *   and each bot's direct threads inline. Other chats remain available below the
  *   roster without a second tab strip.
+ * - "computers": ALL COMPUTERS: one group per configured computer, the default
+ *   one first with its regular sections, the others as read-only thread lists.
  *
  * - `plugin:<pluginId>:<modeId>`: an app-registered mode from a manifest's
  *   `contributes.sidebar_modes`.
@@ -18,12 +21,16 @@ import { useCallback, useSyncExternalStore } from "react";
  * machinery "tabbed" already owns (`tabbedKeys`, `activeTabbedKey`, the section
  * renderer's `forceExpanded` path), so nothing downstream needs a new branch.
  *
- * The descriptors behind all four live in `layout/sidebar-modes.ts` — including
+ * The descriptors behind all four live in `layout/sidebar-modes.ts`, including
  * the built-ins, which are ordinary entries there rather than branches in the
  * renderer, so a contributed mode can do anything Bot mode does. This module
  * only owns the stored KEY.
  */
-export type SidebarMode = "sections" | "tabbed" | "agent" | `plugin:${string}`;
+export const sidebarModeSchema = z.union([
+	z.enum(["sections", "tabbed", "agent", "computers"]),
+	z.templateLiteral(["plugin:", z.string()]),
+]);
+export type SidebarMode = z.output<typeof sidebarModeSchema>;
 
 export const SIDEBAR_MODE_KEY = "ryu:sidebar-mode";
 /** The persisted key stays `agent` so existing Agent mode choices keep working. */
@@ -43,16 +50,13 @@ const listeners = new Set<() => void>();
 function read(): SidebarMode {
 	try {
 		const stored = localStorage.getItem(SIDEBAR_MODE_KEY);
-		if (
-			stored === "sections" ||
-			stored === "tabbed" ||
-			stored === "agent" ||
-			(stored?.startsWith("plugin:") ?? false)
-		) {
-			return stored as SidebarMode;
+		const parsed = sidebarModeSchema.safeParse(stored);
+		if (parsed.success) {
+			return parsed.data;
 		}
 		return DEFAULT_SIDEBAR_MODE;
 	} catch {
+		// Storage blocked (private mode, policy): the default mode.
 		return DEFAULT_SIDEBAR_MODE;
 	}
 }
@@ -76,7 +80,8 @@ export function setSidebarMode(next: SidebarMode): void {
 	try {
 		localStorage.setItem(SIDEBAR_MODE_KEY, next);
 	} catch {
-		// best-effort
+		// Storage quota or private mode: nothing to recover; the layout is a
+		// local preference and the default still works.
 	}
 	for (const cb of listeners) {
 		cb();

@@ -9,13 +9,15 @@
 // into the index would make the search list worse, not better.
 
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	SETTINGS_ENTRIES,
+	SETTINGS_SECTION_LABELS,
 	searchSettings,
 	sectionLabel,
+	subpageFor,
 	visibleSettingsEntries,
 } from "./settings-index.ts";
 
@@ -28,21 +30,61 @@ const GATEWAY_DIALOG = join(
 	"gateway",
 	"GatewayDialog.tsx"
 );
+/**
+ * The gateway dialog's source: `GatewayDialog.tsx` plus the section modules it
+ * was split into under `gateway-dialog/`, read as one text.
+ */
+const readGatewayDialog = (): string => {
+	const dir = join(dirname(GATEWAY_DIALOG), "gateway-dialog");
+	const parts = readdirSync(dir)
+		.filter((f) => /\.tsx?$/.test(f))
+		.sort()
+		.map((f) => readFileSync(join(dir, f), "utf8"));
+	return [readWithSplits(GATEWAY_DIALOG), ...parts].join("\n");
+};
+const SETTINGS_DIALOG = join(
+	HERE,
+	"..",
+	"components",
+	"settings",
+	// The static nav groups (value + label pairs) live beside the dialog.
+	"settings-dialog-nav.tsx"
+);
 
 /**
  * Every file that can legitimately own a row for a given section. A section can
  * have several (Voice is five sub-panels; Gateway sections live either in their
  * own component file or inline in GatewayDialog.tsx).
  */
-const SECTION_SOURCES: Record<string, string[]> = {
+const SECTION_LABELS_BY_KEY = new Map(Object.entries(SETTINGS_SECTION_LABELS));
+
+const SECTION_SOURCES = {
 	// The Tabs settings, plus the pane-layout preset manager rendered beside
 	// them from its own file (same pattern as Voice's sub-panels).
 	general: [
 		"GeneralTab.tsx",
 		"AvailabilitySettings.tsx",
+		"ResumeInterruptedChatsSetting.tsx",
 		"SplitPresetSettings.tsx",
 	],
-	appearance: ["AppearanceTab.tsx", "../../lib/appearance-settings.ts"],
+	appearance: [
+		"AppearanceTab.tsx",
+		"appearance-theme-intro.tsx",
+		"appearance-theme-panel.tsx",
+		"appearance-layout-page.tsx",
+		"appearance-interface-page.tsx",
+		"appearance-chat-page.tsx",
+		"appearance-diff-page.tsx",
+		"appearance-files-page.tsx",
+		"appearance-seasonal-effects.tsx",
+		"appearance-level-sliders.tsx",
+		"appearance-preset-fields.tsx",
+		"InterfaceSettingsPanel.tsx",
+		"WallpaperSetting.tsx",
+		"../../lib/appearance-settings.ts",
+		"../../lib/appearance-settings-theme.ts",
+		"../../lib/appearance-settings-display.ts",
+	],
 	developer: ["DeveloperTab.tsx", "DevMetricsPanel.tsx"],
 	account: ["AccountTab.tsx"],
 	sessions: ["SessionsTab.tsx"],
@@ -54,22 +96,30 @@ const SECTION_SOURCES: Record<string, string[]> = {
 		"VoiceReadbackSettings.tsx",
 		"TtsEngineSettings.tsx",
 	],
-	privacy: ["PrivacySettings.tsx"],
+	// The event rows live in the `SoundSettings-events.tsx` split.
+	sounds: ["SoundSettings.tsx"],
+	privacy: [
+		"PrivacySettings.tsx",
+		"DevicePermissionsSettings.tsx",
+		"CustomAppSecuritySettings.tsx",
+	],
 	storage: ["StorageSettings.tsx", "BackupSettings.tsx"],
 	encryption: ["EncryptionSettings.tsx"],
 	danger: ["DangerZoneSettings.tsx"],
-	network: ["NetworkSettings.tsx"],
+	network: ["NetworkSettings.tsx", "DesktopRouteSettings.tsx"],
 	integrations: ["IntegrationsTab.tsx"],
-	connections: ["ConnectionsTab.tsx"],
+	connections: ["ConnectionsTab.tsx", "CloudSyncSection.tsx"],
 	hooks: ["../gateway/HooksSection.tsx"],
 	git: ["../gateway/GitSettingsSection.tsx"],
 	worktrees: ["../gateway/WorktreesSection.tsx"],
 	environments: ["../gateway/EnvironmentsSection.tsx"],
+	"cloud-environments": ["../gateway/CloudEnvironmentsSettings.tsx"],
 	runtime: ["../gateway/AcpRuntimeSection.tsx"],
 };
+const SECTION_SOURCES_BY_KEY = new Map(Object.entries(SECTION_SOURCES));
 
 /**
- * Entries whose label is deliberately NOT a verbatim row title — the
+ * Entries whose label is deliberately NOT a verbatim row title, the
  * group-level entries for bespoke panes, and the sections that render from a
  * registry rather than from `SettingsItem` rows (keyboard shortcuts, updates).
  * Listed explicitly so "not checked" is a decision on the page, not an accident.
@@ -79,6 +129,10 @@ const UNANCHORED_SECTIONS = new Set([
 	"updates",
 	"keys",
 	"guardrails",
+	// Rendered by the shared policy workspace in @ryu/blocks.
+	"policies",
+	// Rendered by the shared gateway canvas in @ryu/blocks.
+	"traffic-map",
 	"providers",
 	"defaults",
 	"access",
@@ -97,14 +151,61 @@ const UNANCHORED_SECTIONS = new Set([
 	"environments",
 ]);
 
+/**
+ * A component file plus the `<Name>-*.ts(x)` siblings it was split into, so a
+ * row that moved into a sibling still counts as rendered by that component.
+ */
+const readWithSplits = (path: string): string => {
+	const directory = dirname(path);
+	const stem = basename(path).replace(/\.tsx?$/, "");
+	const siblings = readdirSync(directory)
+		.filter(
+			(name) =>
+				name.startsWith(`${stem}-`) &&
+				/\.tsx?$/.test(name) &&
+				!name.includes(".test.")
+		)
+		.sort();
+	return [path, ...siblings.map((name) => join(directory, name))]
+		.map((file) => readFileSync(file, "utf8"))
+		.join("\n");
+};
+
+const escapeRegExp = (value: string): string =>
+	value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+describe("settings index navigation integrity", () => {
+	it("uses the visible label for each destination section", () => {
+		const sources = {
+			app: readWithSplits(SETTINGS_DIALOG),
+			gateway: readGatewayDialog(),
+		};
+		const stale: string[] = [];
+
+		for (const entry of SETTINGS_ENTRIES) {
+			const sectionLabel =
+				SECTION_LABELS_BY_KEY.get(entry.section) ?? entry.section;
+			const navItem = new RegExp(
+				`\\{[^{}]*\\bvalue:\\s*"${escapeRegExp(entry.section)}"[^{}]*\\blabel:\\s*"${escapeRegExp(sectionLabel)}"[^{}]*\\}`,
+				"s"
+			);
+			if (!navItem.test(sources[entry.dialog])) {
+				stale.push(
+					`${entry.id} → ${entry.dialog}/${entry.section}: ${sectionLabel}`
+				);
+			}
+		}
+
+		expect(stale).toEqual([]);
+	});
+});
+
 const readSection = (section: string): string | null => {
-	const files = SECTION_SOURCES[section];
+	const files = SECTION_SOURCES_BY_KEY.get(section);
 	if (!files) {
 		return null;
 	}
-	return files
-		.map((f) => readFileSync(join(SETTINGS_DIR, f), "utf8"))
-		.join("\n");
+	return files.map((f) => readWithSplits(join(SETTINGS_DIR, f))).join("\n");
 };
 
 describe("settings index integrity", () => {
@@ -115,7 +216,7 @@ describe("settings index integrity", () => {
 
 	it("names a section label for every entry", () => {
 		for (const entry of SETTINGS_ENTRIES) {
-			// Falls back to the raw value when unmapped — that fallback is the bug
+			// Falls back to the raw value when unmapped, that fallback is the bug
 			// this asserts against, not a feature.
 			expect(sectionLabel(entry)).not.toBe(entry.section);
 		}
@@ -127,8 +228,7 @@ describe("settings index integrity", () => {
 			if (UNANCHORED_SECTIONS.has(entry.section)) {
 				continue;
 			}
-			const source =
-				readSection(entry.section) ?? readFileSync(GATEWAY_DIALOG, "utf8");
+			const source = readSection(entry.section) ?? readGatewayDialog();
 			if (!source.includes(`"${entry.label}"`)) {
 				stale.push(`${entry.id} → "${entry.label}"`);
 			}
@@ -138,6 +238,61 @@ describe("settings index integrity", () => {
 });
 
 describe("searchSettings", () => {
+	it.each(
+		SETTINGS_ENTRIES.map((entry) => [entry.id, entry] as const)
+	)("finds %s by its displayed label and applies the correct host scope", (_id, entry) => {
+		// Exercise the user query, including case and whitespace normalization,
+		// for every current setting rather than checking a source declaration.
+		const query = `  ${entry.label.toUpperCase().replace(/\s+/g, "   ")}  `;
+		const results = searchSettings(query);
+		expect(results.map((result) => result.id)).toContain(entry.id);
+		expect(
+			visibleSettingsEntries(results, true).map((result) => result.id)
+		).toContain(entry.id);
+		const browserIds = visibleSettingsEntries(results, false).map(
+			(result) => result.id
+		);
+		if (entry.desktopOnly) {
+			expect(browserIds).not.toContain(entry.id);
+		} else {
+			expect(browserIds).toContain(entry.id);
+		}
+	});
+	it("hides the Interfaces entries when no workspace interface can be opened", () => {
+		const interfaceEntries = SETTINGS_ENTRIES.filter((entry) =>
+			entry.id.startsWith("appearance.interfaces.")
+		);
+		expect(interfaceEntries).toHaveLength(4);
+		const results = interfaceEntries.flatMap((entry) =>
+			searchSettings(entry.label)
+		);
+		for (const entry of interfaceEntries) {
+			expect(entry.requiresWorkspace).toBe(true);
+			expect(
+				visibleSettingsEntries(results, true, true).map((result) => result.id)
+			).toContain(entry.id);
+			expect(
+				visibleSettingsEntries(results, true, false).map((result) => result.id)
+			).not.toContain(entry.id);
+		}
+	});
+	it("finds the Sounds tab by the words people type for it", () => {
+		const ids = (query: string) => searchSettings(query).map((e) => e.id);
+		expect(ids("chime")).toContain("sounds.general.play-sounds");
+		expect(ids("ringtone")).toContain("sounds.events.calling");
+		expect(ids("mute sounds")).toContain("sounds.general.play-sounds");
+		const pack = searchSettings("retro").find(
+			(entry) => entry.id === "sounds.general.sound-pack"
+		);
+		expect(pack && sectionLabel(pack)).toBe("Sounds");
+		expect(pack && subpageFor(pack)).toBeNull();
+	});
+
+	it("finds the interface colour theme switch", () => {
+		expect(searchSettings("colour theme").map((result) => result.id)).toContain(
+			"appearance.interfaces.use-interface-color-themes"
+		);
+	});
 	it("returns nothing for an empty query", () => {
 		expect(searchSettings("")).toEqual([]);
 		expect(searchSettings("   ")).toEqual([]);
@@ -152,11 +307,6 @@ describe("searchSettings", () => {
 		// "dark mode" is what people type; the row is called "Color theme".
 		const ids = searchSettings("dark mode").map((e) => e.id);
 		expect(ids).toContain("appearance.theme.color-theme");
-	});
-
-	it("finds the send shortcut setting from its visible title", () => {
-		const ids = searchSettings("send shortcut").map((entry) => entry.id);
-		expect(ids).toContain("general.chats.send-shortcut");
 	});
 
 	it("ANDs the tokens instead of ORing them", () => {
@@ -228,5 +378,90 @@ describe("searchSettings", () => {
 			"appearance.interface.transparent-window"
 		);
 		expect(browserResults).toEqual([]);
+	});
+});
+
+describe("settings subpage ownership", () => {
+	it("uses the known grouping and keeps explicit subpages authoritative", () => {
+		expect(
+			subpageFor({
+				dialog: "app",
+				group: "Motion",
+				id: "motion",
+				label: "Motion",
+				level: "app",
+				section: "appearance",
+			})
+		).toBe("motion");
+		expect(
+			subpageFor({
+				dialog: "app",
+				group: "constructor",
+				id: "custom",
+				label: "Custom",
+				level: "app",
+				section: "constructor",
+				subpage: "owned-page",
+			})
+		).toBe("owned-page");
+	});
+
+	it("keeps missing and inherited-name groups on the section index", () => {
+		for (const section of [
+			"appearance",
+			"general",
+			"missing",
+			"constructor",
+			"__proto__",
+		]) {
+			for (const group of ["missing", "constructor", "toString", "__proto__"]) {
+				expect(
+					subpageFor({
+						dialog: "app",
+						group,
+						id: "custom",
+						label: "Custom",
+						level: "app",
+						section,
+					})
+				).toBeNull();
+			}
+		}
+	});
+});
+
+describe("OTLP diagnostics export entries", () => {
+	const CONTENT_MODE = "gw.privacy.diagnostics-export.content-mode";
+	const TEST_DESTINATION = "gw.privacy.diagnostics-export.test-destination";
+	it("finds the content mode by what people type for it", () => {
+		for (const query of [
+			"content mode",
+			"full content",
+			"prompts responses",
+			"opentelemetry",
+		]) {
+			expect(searchSettings(query).map((entry) => entry.id)).toContain(
+				CONTENT_MODE
+			);
+		}
+	});
+
+	it("finds the test destination by what people type for it", () => {
+		for (const query of [
+			"test destination",
+			"test span",
+			"verify endpoint",
+			"collector",
+		]) {
+			expect(searchSettings(query).map((entry) => entry.id)).toContain(
+				TEST_DESTINATION
+			);
+		}
+	});
+
+	it("keeps the two rows out of unrelated queries", () => {
+		const ids = searchSettings("send shortcut").map((entry) => entry.id);
+		expect(ids).not.toContain(CONTENT_MODE);
+		expect(ids).not.toContain(TEST_DESTINATION);
 	});
 });

@@ -1,3 +1,10 @@
+import {
+	Alert02Icon,
+	Folder01Icon,
+	Video01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
 // apps/desktop/src/components/clips/AttachVideoControl.tsx
 //
 // The "Attach video (URL or file)" entry for the composer toolbar, sitting
@@ -10,27 +17,22 @@
 // (download + transcode + keyframe extraction + transcript), so the popover shows
 // a spinner and disables submit until it resolves.
 
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
-} from "@ryu/ui/components/popover";
+} from "@ryu/ui/components/popover.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { cn } from "@ryu/ui/lib/utils";
-import {
-	IconAlertTriangle,
-	IconFolder,
-	IconVideoPlus,
-} from "@tabler/icons-react";
+} from "@ryu/ui/components/select.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useId, useState } from "react";
 import { useAppSurface } from "@/src/contexts/app-surface-context.tsx";
@@ -40,6 +42,7 @@ import {
 	type ClipDetailMode,
 	ingestClip,
 } from "@/src/lib/api/clips.ts";
+import { localizeNativeCopy } from "@/src/lib/native-copy.ts";
 import { useNodeStore } from "@/src/store/useNodeStore.ts";
 
 /** The selectable detail modes, in ascending frame-density order. `balanced` is
@@ -86,9 +89,14 @@ export function AttachVideoControl({
 		setError(null);
 		const chosen = await open({
 			multiple: false,
-			filters: [{ name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] }],
+			filters: [
+				{
+					name: localizeNativeCopy("Video"),
+					extensions: ["mp4", "mov", "mkv", "webm"],
+				},
+			],
 		});
-		if (typeof chosen === "string") {
+		if (isNativeText(chosen)) {
 			setFilePath(chosen);
 			// A picked file supersedes a stale URL so `source` is unambiguous.
 			setUrl("");
@@ -112,7 +120,7 @@ export function AttachVideoControl({
 				reset();
 				setIsOpen(false);
 			})
-			.catch((err: unknown) => {
+			.catch((err) => {
 				setError(err instanceof Error ? err.message : "Failed to ingest video");
 			})
 			.finally(() => setBusy(false));
@@ -137,7 +145,8 @@ export function AttachVideoControl({
 								? "Attach video (URL or file)"
 								: "Attach video URL"
 						}
-						className={cn("size-7 rounded-full", className)}
+						className={cn("size-7", className)}
+						radius="pill"
 						size="icon"
 						title={
 							canUseNativeShell
@@ -149,9 +158,17 @@ export function AttachVideoControl({
 					/>
 				}
 			>
-				<IconVideoPlus className="size-4 text-muted-foreground" />
+				<HugeiconsIcon
+					className="size-4 text-muted-foreground"
+					icon={Video01Icon}
+				/>
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-80 gap-3" sideOffset={6}>
+			<PopoverContent
+				align="start"
+				className="w-80"
+				sideOffset={6}
+				spacing="form"
+			>
 				<div className="flex flex-col gap-1.5">
 					<Label htmlFor={urlFieldId}>Video URL</Label>
 					<Input
@@ -179,14 +196,14 @@ export function AttachVideoControl({
 					<div className="flex items-center gap-2">
 						<span className="text-muted-foreground text-xs">or</span>
 						<Button
-							className="gap-1.5"
 							disabled={busy}
 							onClick={handleChooseFile}
 							size="sm"
+							spacing="regular"
 							type="button"
 							variant="ghost"
 						>
-							<IconFolder className="size-4" />
+							<HugeiconsIcon className="size-4" icon={Folder01Icon} />
 							Choose file
 						</Button>
 					</div>
@@ -202,9 +219,9 @@ export function AttachVideoControl({
 
 				<div className="flex flex-col gap-1.5">
 					<Label>Detail</Label>
-					<Select
+					<Select<ClipDetailMode>
 						items={DETAIL_OPTIONS}
-						onValueChange={(value) => setDetail(value as ClipDetailMode)}
+						onValueChange={(value) => setDetail(value)}
 						value={detail}
 					>
 						<SelectTrigger className="w-full" disabled={busy}>
@@ -222,13 +239,15 @@ export function AttachVideoControl({
 
 				{error ? (
 					<p className="flex items-start gap-1.5 text-status-destructive text-xs">
-						<IconAlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+						<HugeiconsIcon
+							className="mt-0.5 size-3.5 shrink-0"
+							icon={Alert02Icon}
+						/>
 						<span>{error}</span>
 					</p>
 				) : null}
 
 				<Button
-					className="gap-1.5"
 					disabled={!source}
 					loading={busy}
 					onClick={handleSubmit}

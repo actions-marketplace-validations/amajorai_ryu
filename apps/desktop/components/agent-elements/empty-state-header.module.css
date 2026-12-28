@@ -1,0 +1,148 @@
+.heading,
+.folderTrigger {
+	font-family: var(--font-sans);
+	font-size: var(--text-2xl);
+	font-weight: 500;
+	line-height: var(--text-2xl--line-height);
+	color: var(--foreground);
+	letter-spacing: -0.025em;
+}
+
+/* This project-folder link belongs to the empty-state heading, rather than the
+   compact typography and filled hover surface of a composer action. */
+.folderTrigger {
+	display: inline-flex;
+	gap: 0;
+	align-items: center;
+	height: auto;
+	padding: 0;
+	text-decoration: underline dotted;
+	text-underline-offset: 4px;
+	cursor: pointer;
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+}
+
+.folderTrigger:hover,
+.folderTrigger[data-open="true"] {
+	color: var(--muted-foreground);
+	background: transparent;
+}
+
+.folderTrigger:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 4px;
+}
+
+/* The mark's box is reserved at its final size, so the greeting below never
+   shifts while a logo image loads. */
+.markHost {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: calc(var(--spacing) * 8);
+	height: calc(var(--spacing) * 8);
+}
+
+.logoTrigger {
+	padding: 0;
+	cursor: pointer;
+	background: transparent;
+	border: 0;
+	border-radius: var(--radius-lg);
+	transition: opacity var(--duration-fast, 150ms) ease;
+}
+
+.logoTrigger:hover {
+	opacity: 0.8;
+	transition-duration: 0ms;
+}
+
+.logoTrigger:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 4px;
+}
+
+.fan {
+	--spread: 24px;
+	--tilt: 4deg;
+	--rise: -2px;
+	position: relative;
+	width: calc(var(--spacing) * 40);
+	height: calc(var(--spacing) * 8);
+}
+
+.markHost:hover .fan {
+	--spread: 30px;
+	--tilt: 8deg;
+	--rise: -3px;
+}
+
+.fanMark {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	z-index: var(--layer);
+	transform: translate(
+			calc(-50% + var(--offset) * var(--spread)),
+			calc(-50% + var(--distance) * var(--rise))
+		)
+		rotate(calc(var(--offset) * var(--tilt)));
+	transition: transform var(--duration-base, 200ms)
+		var(--ease-move, cubic-bezier(0.65, 0, 0.35, 1));
+}
+
+.fanMark[data-offset="-2"] {
+	--offset: -2;
+	--distance: 2;
+	--layer: 8;
+}
+
+.fanMark[data-offset="-1.5"] {
+	--offset: -1.5;
+	--distance: 1.5;
+	--layer: 8;
+}
+
+.fanMark[data-offset="-1"] {
+	--offset: -1;
+	--distance: 1;
+	--layer: 9;
+}
+
+.fanMark[data-offset="-0.5"] {
+	--offset: -0.5;
+	--distance: 0.5;
+	--layer: 9;
+}
+
+.fanMark[data-offset="0"] {
+	--offset: 0;
+	--distance: 0;
+	--layer: 10;
+}
+
+.fanMark[data-offset="0.5"] {
+	--offset: 0.5;
+	--distance: 0.5;
+	--layer: 9;
+}
+
+.fanMark[data-offset="1"] {
+	--offset: 1;
+	--distance: 1;
+	--layer: 9;
+}
+
+.fanMark[data-offset="1.5"] {
+	--offset: 1.5;
+	--distance: 1.5;
+	--layer: 8;
+}
+
+.fanMark[data-offset="2"] {
+	--offset: 2;
+	--distance: 2;
+	--layer: 8;
+}

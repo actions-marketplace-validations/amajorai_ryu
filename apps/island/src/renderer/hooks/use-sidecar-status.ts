@@ -25,7 +25,7 @@ const EMPTY: SidecarSnapshot = {
 
 /**
  * Poll Core + Shadow reachability and capture state. Shadow's *running* state is
- * read from Core's sidecar status (`GET /api/sidecar/status`) — the same source
+ * read from Core's sidecar status (`GET /api/sidecar/status`), the same source
  * the desktop uses, and consent-free, since it only reports process liveness and
  * never touches :3030 or reads any context. So the Shadow dot matches the desktop
  * even before the user grants context-read consent.
@@ -35,12 +35,7 @@ const EMPTY: SidecarSnapshot = {
  * and `recording` stay false (we just don't know Shadow's capture state, and we
  * are not allowed to ask). Exposes `startShadow` and a manual `refresh`.
  */
-export function useSidecarStatus(contextReadAllowed: boolean): {
-	refresh: () => Promise<void>;
-	snapshot: SidecarSnapshot;
-	startShadow: () => Promise<void>;
-	starting: boolean;
-} {
+export function useSidecarStatus(contextReadAllowed: boolean) {
 	const [state, setState] = useState({
 		allowed: contextReadAllowed,
 		snapshot: EMPTY,

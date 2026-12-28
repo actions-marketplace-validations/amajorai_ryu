@@ -1,6 +1,6 @@
 // packages/marketplace/src/catalog/stability.ts
 //
-// How finished a listing is — "alpha", "beta", "rc", … — as the store renders it.
+// How finished a listing is ("alpha", "beta", "rc", …) as the store renders it.
 //
 // Shared because the card and the detail header both show it, and a listing that
 // reads "Beta" in one place and "beta" in the other looks like a bug.
@@ -12,17 +12,19 @@
  *  published index precisely so a new tier can ship without a client release, and
  *  dropping an unrecognised value would defeat that. Same tolerance the surface
  *  labels settled on. */
-const KNOWN: Record<string, string> = {
-	alpha: "Alpha",
-	beta: "Beta",
-	canary: "Canary",
-	experimental: "Experimental",
-	nightly: "Nightly",
-	prerelease: "Pre-release",
-	rc: "Release candidate",
-};
+const KNOWN = new Map(
+	Object.entries({
+		alpha: "Alpha",
+		beta: "Beta",
+		canary: "Canary",
+		experimental: "Experimental",
+		nightly: "Nightly",
+		prerelease: "Pre-release",
+		rc: "Release candidate",
+	})
+);
 
-/** `null` when the listing is finished — absent, empty, or explicitly stable.
+/** `null` when the listing is finished, absent, empty, or explicitly stable.
  *  Callers render nothing for `null`, so a stable listing never sprouts a badge. */
 export function stabilityLabel(
 	stability: string | null | undefined
@@ -31,7 +33,7 @@ export function stabilityLabel(
 	if (!raw || raw === "stable") {
 		return null;
 	}
-	return KNOWN[raw] ?? raw.charAt(0).toUpperCase() + raw.slice(1);
+	return KNOWN.get(raw) ?? raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
 /** Whether a listing should be hidden by the default stable-only catalog view.

@@ -3,7 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 /**
  * How sidebars sit against the main content.
  *
- * - "floating": the default — sidebars are rounded, bordered cards that float
+ * - "floating": the default: sidebars are rounded, bordered cards that float
  *   over the window, and the main content fills the rest flush.
  * - "inset": sidebars sit flush (no card chrome) and the main content is pulled
  *   in as its own rounded, shadowed card (an "inset" canvas).
@@ -18,7 +18,8 @@ export type SidebarVariant = "floating" | "inset";
 /**
  * Card chrome matching shadcn's `group-data-[variant=floating]` sidebar-inner
  * treatment (`rounded-3xl` tracks the Appearance roundness token). Apply only
- * when the variant is `"floating"`; inset mode is flush.
+ * when the variant is `"floating"`; inset mode is flush. The drop shadow is
+ * marked `ryu-chrome-shadow`, so the Appearance "Chrome shadows" toggle strips it.
  */
 export const sidebarFloatingChrome =
 	"ryu-chrome-shadow inset-shadow-sm rounded-3xl border border-background drop-shadow-2xl";
@@ -28,12 +29,15 @@ export const DEFAULT_SIDEBAR_VARIANT: SidebarVariant = "floating";
 
 const listeners = new Set<() => void>();
 
-function read(): SidebarVariant {
+/** The stored sidebar variant, falling back to the floating default. */
+export function readSidebarVariant(): SidebarVariant {
 	try {
+		// A stored "inset" choice is kept; anything else is the floating default.
 		return localStorage.getItem(SIDEBAR_VARIANT_KEY) === "inset"
 			? "inset"
 			: "floating";
 	} catch {
+		// Storage blocked (private mode, policy): the default variant.
 		return DEFAULT_SIDEBAR_VARIANT;
 	}
 }
@@ -57,7 +61,8 @@ export function setSidebarVariant(next: SidebarVariant): void {
 	try {
 		localStorage.setItem(SIDEBAR_VARIANT_KEY, next);
 	} catch {
-		// best-effort
+		// Storage quota or private mode: nothing to recover; the variant is a
+		// local look preference and the default still works.
 	}
 	for (const cb of listeners) {
 		cb();
@@ -75,7 +80,7 @@ export function useSidebarVariant(): [
 ] {
 	const variant = useSyncExternalStore(
 		subscribe,
-		read,
+		readSidebarVariant,
 		() => DEFAULT_SIDEBAR_VARIANT
 	);
 

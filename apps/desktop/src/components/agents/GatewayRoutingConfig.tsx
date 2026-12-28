@@ -3,12 +3,12 @@
 // The agent editor's per-agent view of the TWO independent gates Core keeps for
 // a generic ACP agent:
 //
-//   * MODEL EGRESS — `agent-gateway-routing`. Core injects OPENAI_BASE_URL +
+//   * MODEL EGRESS: `agent-gateway-routing`. Core injects OPENAI_BASE_URL +
 //     OPENAI_API_KEY into the agent's spawn command, so an agent whose client
 //     honours the OpenAI base URL sends its model calls through the gateway.
 //     Default ON for newly created/installed ACP agents; turning it off is the
 //     explicit opt-out to keep model egress direct.
-//   * RYU TOOLS — `agent-tool-bridge`. Core injects its own in-process MCP server
+//   * RYU TOOLS: `agent-tool-bridge`. Core injects its own in-process MCP server
 //     into the ACP session, so the agent can call the tools its allowlist already
 //     permits. Default ON, because it grants nothing the user has not configured.
 //
@@ -23,7 +23,7 @@
 // `AgentEditPage` mounts this ONLY when `chatModel === ACP_CUSTOM_ENGINE`, i.e.
 // for a BYO `acp-exec:<command>` agent. Pi, Claude Code and Codex have their own
 // dedicated egress controls and never reach this component. That render gate is
-// why the flagship's story is NOT told here — it would render nowhere. The
+// why the flagship's story is NOT told here, it would render nowhere. The
 // surface that lists every installed agent, flagship included, is
 // `components/gateway/AgentEgressSection.tsx`.
 //
@@ -31,12 +31,12 @@
 // Core's decision is `acp_bridge_supported(spawn_cmd) && is_tool_bridge_enabled(id)`,
 // and the first term is `!spawn_cmd.contains("pi-acp")`. A BYO command may well BE
 // pi-acp, in which case no preference value can give it the bridge. Rendering a
-// switch there would be a settable control that cannot take effect — the same
+// switch there would be a settable control that cannot take effect, the same
 // defect the egress column already refuses for `gateway_bypass` agents. So this
 // reuses `classifyToolBridge`, the one function that mirrors both of Core's terms,
 // instead of reading the preference directly and hoping.
 
-import { GatewayRoutingConfigView } from "@ryu/blocks/desktop/agent-edit";
+import { GatewayRoutingConfigView } from "@ryu/blocks/desktop/agent-edit.tsx";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { Switch } from "@ryu/ui/components/switch.tsx";
 import { useEffect, useState } from "react";
@@ -58,9 +58,17 @@ import {
 	setAgentGatewayRouting,
 	setAgentToolBridge,
 } from "@/src/lib/api/preferences.ts";
+import { reportError } from "@/src/lib/crash.ts";
 import { useNodeStore } from "@/src/store/useNodeStore.ts";
 
-export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
+export function GatewayRoutingConfig({
+	agentId,
+	limitedNotice = null,
+}: {
+	agentId: string;
+	/** Shown when the agent's account access is limited. */
+	limitedNotice?: string | null;
+}) {
 	const [enabled, setEnabled] = useState(true);
 	const [loaded, setLoaded] = useState(false);
 	const [tools, setTools] = useState<AgentToolBridge | null>(null);
@@ -82,13 +90,19 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 			// The engine carries the `acp-exec:<command>` text Core's transport guard
 			// matches on, so the tools half cannot be classified without it. A record
 			// we cannot read leaves `tools` null and renders nothing, rather than
-			// guessing a control into existence.
-			fetchAgent(target, agentId).catch(() => null),
-			getAgentToolBridgeMap(target).catch(
-				() => ({}) as Record<string, boolean>
-			),
+			// guessing a control into existence. Both failed reads are reported.
+			fetchAgent(target, agentId).catch((error: unknown) => {
+				reportError(error, { tags: { area: "agent-tool-bridge" } });
+				return null;
+			}),
+			// An unreadable map would show the default (on) for an agent whose
+			// owner turned it off, so it hides the control like an unreadable record.
+			getAgentToolBridgeMap(target).catch((error: unknown) => {
+				reportError(error, { tags: { area: "agent-tool-bridge" } });
+				return null;
+			}),
 		]).then(([record, toolMap]) => {
-			if (cancelled || !record) {
+			if (cancelled || !record || !toolMap) {
 				return;
 			}
 			setTools(
@@ -99,7 +113,7 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 						engine: record.engine,
 						flagship: false,
 					},
-					// A BYO `acp-exec:` engine resolves to no catalog entry — the same
+					// A BYO `acp-exec:` engine resolves to no catalog entry, the same
 					// `null` `classifyAgentEgress` threads through for that branch.
 					null,
 					{ tools: toolMap },
@@ -115,7 +129,7 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 
 	// Both writes below `.catch(() => false)` rather than awaiting bare. The
 	// setters go through `getPreference`, which THROWS on a network failure
-	// instead of returning false — and the JSX call sites swallow rejections, so
+	// instead of returning false, and the JSX call sites swallow rejections, so
 	// an unguarded await would leave the switch showing the new value with no
 	// toast and no rollback: a control displaying a state the node does not hold,
 	// which is the one thing this whole surface exists not to do.
@@ -168,7 +182,7 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 			    credential-moving switch would put the riskier control on top. */}
 			{tools ? (
 				<SettingsSection
-					caption="Whether this agent can call Ryu's tools. Separate from gateway routing below, and on by default — the bridge offers exactly the tools this agent's own allowlist permits and re-checks that allowlist on every call, so it grants nothing you have not already configured. Turning gateway routing off does not take these away."
+					caption="Whether this agent can call Ryu's tools, limited to its own allowlist on every call."
 					title="Ryu tools"
 				>
 					<SettingsGroup>
@@ -182,6 +196,7 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 										checked={toolsChecked}
 										id="agent-tool-bridge"
 										onCheckedChange={(next) => {
+											// handleToolsToggle toasts its own failure and never rejects.
 											handleToolsToggle(next).catch(() => undefined);
 										}}
 									/>
@@ -199,6 +214,7 @@ export function GatewayRoutingConfig({ agentId }: { agentId: string }) {
 			) : null}
 			<GatewayRoutingConfigView
 				enabled={enabled}
+				limitedNotice={limitedNotice}
 				loaded={loaded}
 				onToggle={handleToggle}
 			/>

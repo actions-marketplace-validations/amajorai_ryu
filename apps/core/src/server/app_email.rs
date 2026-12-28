@@ -150,7 +150,7 @@ fn validate_send_body(body: &SendBody) -> Result<(), String> {
     Ok(())
 }
 
-/// `POST /api/host/capability/email.send` — send through the node's configured
+/// `POST /api/host/capability/email.send`: send through the node's configured
 /// Ryu SMTP transport. The sidecar supplies message facts; Core owns the relay
 /// config and password resolver.
 pub(crate) async fn host_email_send(
@@ -161,7 +161,7 @@ pub(crate) async fn host_email_send(
     let (plugin_id, _) = match authenticate_sidecar(&state, &headers).await {
         Ok(value) => value,
         Err((status, message)) => {
-            return (status, Json(json!({ "error": message }))).into_response()
+            return (status, Json(json!({ "error": message }))).into_response();
         }
     };
     if plugin_id != "@ryu/mail" {
@@ -199,7 +199,7 @@ pub(crate) async fn host_email_send(
     let attachments = match attachments {
         Ok(value) => value,
         Err(error) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
         }
     };
     let message = ryu_email_send::OutboundEmail {
@@ -228,7 +228,7 @@ pub(crate) async fn host_email_send(
     }
 }
 
-/// `POST /api/host/capability/email.status` — return only whether Ryu has a
+/// `POST /api/host/capability/email.status`: return only whether Ryu has a
 /// usable SMTP transport. The password never crosses the callback.
 pub(crate) async fn host_email_status(
     State(state): State<ServerState>,
@@ -237,7 +237,7 @@ pub(crate) async fn host_email_status(
     let (plugin_id, _) = match authenticate_sidecar(&state, &headers).await {
         Ok(value) => value,
         Err((status, message)) => {
-            return (status, Json(json!({ "error": message }))).into_response()
+            return (status, Json(json!({ "error": message }))).into_response();
         }
     };
     if plugin_id != "@ryu/mail" {

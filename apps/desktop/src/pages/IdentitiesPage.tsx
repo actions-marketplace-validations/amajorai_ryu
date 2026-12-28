@@ -1,57 +1,25 @@
-import {
-	Add01Icon,
-	Delete02Icon,
-	Key01Icon,
-	Link01Icon,
-	RefreshIcon,
-	SquareLock01Icon,
-} from "@hugeicons/core-free-icons";
+import { Add01Icon, Link01Icon, RefreshIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-	AlertDialog,
-	AlertDialogAction,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@ryu/ui/components/alert-dialog";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
+
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Textarea } from "@ryu/ui/components/textarea";
+} from "@ryu/ui/components/empty.tsx";
+
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+
 import { useCallback, useEffect, useState } from "react";
 import { sileo } from "sileo";
 import { openExternal } from "@/lib/tauri-bridge.ts";
 import { useIdentities } from "@/src/hooks/useIdentities.ts";
-import type { Connection, ConnectionStatus } from "@/src/lib/api/identities.ts";
-
-/** Status badge for a connection's durable authentication state. */
-function StatusBadge({ status }: { status: ConnectionStatus }) {
-	if (status === "AUTHENTICATED") {
-		return (
-			<Badge className="gap-1" variant="secondary">
-				<HugeiconsIcon className="size-3" icon={SquareLock01Icon} />
-				Authenticated
-			</Badge>
-		);
-	}
-	return (
-		<Badge className="gap-1" variant="outline">
-			<HugeiconsIcon className="size-3" icon={Key01Icon} />
-			Needs auth
-		</Badge>
-	);
-}
+import {
+	ConnectionDetail,
+	CreateConnectionForm,
+} from "./IdentitiesPage.parts.tsx";
 
 export default function IdentitiesPage({
 	initialNew = false,
@@ -78,9 +46,10 @@ export default function IdentitiesPage({
 		poll,
 		polling,
 	} = useIdentities();
+	const tl = useLiteralMessages();
 
 	// Detail pane: create form or a selected connection. The Identities sidebar
-	// section is the profile picker — this page no longer ships a left list.
+	// section is the profile picker, this page no longer ships a left list.
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [showCreate, setShowCreate] = useState(initialNew);
 	const [profileFocusApplied, setProfileFocusApplied] = useState(false);
@@ -118,7 +87,6 @@ export default function IdentitiesPage({
 	}, [initialNew, initialProfileId]);
 
 	const openCreate = useCallback(() => {
-		setSelectedId(null);
 		setShowCreate(true);
 	}, []);
 
@@ -139,11 +107,7 @@ export default function IdentitiesPage({
 	);
 
 	if (loading) {
-		return (
-			<div className="flex h-full items-center justify-center">
-				<Spinner />
-			</div>
-		);
+		return <SkeletonRows rows={6} spacing="library" />;
 	}
 
 	return (
@@ -163,7 +127,9 @@ export default function IdentitiesPage({
 								setShowCreate(false);
 								setSelectedId(conn.id);
 								sileo.success({
-									title: `Connection for ${conn.domain} created`,
+									title: tl("Connection for {domain} created", {
+										domain: conn.domain,
+									}),
 								});
 							} catch (e) {
 								sileo.error({
@@ -209,6 +175,7 @@ export default function IdentitiesPage({
 									</Button>
 								))}
 								<Button
+									aria-label="New connection"
 									onClick={openCreate}
 									size="sm"
 									title="New connection"
@@ -228,6 +195,7 @@ export default function IdentitiesPage({
 									<HugeiconsIcon className="size-4" icon={RefreshIcon} />
 								</Button>
 								<Button
+									aria-label="New connection"
 									onClick={openCreate}
 									size="sm"
 									title="New connection"
@@ -247,11 +215,13 @@ export default function IdentitiesPage({
 								try {
 									await importState(selected.id, state);
 									sileo.success({ title: "Credentials imported" });
+									return true;
 								} catch (e) {
 									sileo.error({
 										title:
 											e instanceof Error ? e.message : "Could not import state",
 									});
+									return false;
 								}
 							}}
 							onLogin={async () => {
@@ -309,200 +279,12 @@ export default function IdentitiesPage({
 									: "Pick an identity from the sidebar to manage its connections, or create a new one."}
 							</EmptyDescription>
 						</EmptyHeader>
-						<Button onClick={openCreate}>
+						<Button onClick={openCreate} size="sm" variant="outline">
 							<HugeiconsIcon className="size-4" icon={Add01Icon} />
 							New connection
 						</Button>
 					</Empty>
 				)}
-			</div>
-		</div>
-	);
-}
-
-/** The create form: profile id (grouping key) + domain. */
-function CreateConnectionForm({
-	creating,
-	existingProfileIds,
-	onCreate,
-	onCancel,
-}: {
-	creating: boolean;
-	existingProfileIds: string[];
-	onCreate: (input: { profile_id: string; domain: string }) => Promise<void>;
-	onCancel: () => void;
-}) {
-	const [profileId, setProfileId] = useState("");
-	const [domain, setDomain] = useState("");
-
-	const canSubmit = profileId.trim() !== "" && domain.trim() !== "";
-
-	return (
-		<div className="mx-auto max-w-xl space-y-4">
-			<h2 className="font-medium text-lg">New connection</h2>
-			<p className="text-muted-foreground text-sm">
-				A profile groups every domain an agent should be logged in to. Reuse an
-				existing profile name or create a new one.
-			</p>
-			<div className="space-y-1.5">
-				<Label htmlFor="conn-profile">Profile</Label>
-				<Input
-					id="conn-profile"
-					list="identity-profile-ids"
-					onChange={(e) => setProfileId(e.target.value)}
-					placeholder="personal"
-					value={profileId}
-				/>
-				<datalist id="identity-profile-ids">
-					{existingProfileIds.map((id) => (
-						<option key={id} value={id} />
-					))}
-				</datalist>
-			</div>
-			<div className="space-y-1.5">
-				<Label htmlFor="conn-domain">Domain</Label>
-				<Input
-					id="conn-domain"
-					onChange={(e) => setDomain(e.target.value)}
-					placeholder="app.example.com"
-					value={domain}
-				/>
-			</div>
-			<div className="flex gap-2">
-				<Button
-					disabled={!canSubmit}
-					loading={creating}
-					onClick={() => {
-						onCreate({
-							profile_id: profileId.trim(),
-							domain: domain.trim(),
-						});
-					}}
-				>
-					Create
-				</Button>
-				<Button onClick={onCancel} variant="ghost">
-					Cancel
-				</Button>
-			</div>
-		</div>
-	);
-}
-
-/** The detail pane for one connection: status, start-login, manual import, delete. */
-function ConnectionDetail({
-	connection,
-	deleting,
-	importing,
-	loggingIn,
-	onDelete,
-	onImport,
-	onLogin,
-	onRefresh,
-	polling,
-}: {
-	connection: Connection;
-	deleting: boolean;
-	importing: boolean;
-	loggingIn: boolean;
-	onDelete: () => void;
-	onImport: (state: string) => Promise<void>;
-	onLogin: () => Promise<void>;
-	onRefresh: () => void;
-	polling: boolean;
-}) {
-	const [manualState, setManualState] = useState("");
-	const [confirmDelete, setConfirmDelete] = useState(false);
-
-	return (
-		<div className="mx-auto max-w-xl space-y-5">
-			<div className="flex items-start justify-between gap-3">
-				<div className="min-w-0 space-y-1">
-					<h2 className="truncate font-medium text-lg">{connection.domain}</h2>
-					<p className="text-muted-foreground text-sm">
-						Profile{" "}
-						<span className="font-medium text-foreground">
-							{connection.profile_id}
-						</span>
-					</p>
-				</div>
-				<StatusBadge status={connection.status} />
-			</div>
-
-			<div className="flex flex-wrap gap-2">
-				<Button loading={loggingIn} onClick={onLogin}>
-					Start login
-				</Button>
-				<Button loading={polling} onClick={onRefresh} variant="ghost">
-					{!polling && <HugeiconsIcon className="size-4" icon={RefreshIcon} />}
-					Check status
-				</Button>
-				<Button
-					loading={deleting}
-					onClick={() => setConfirmDelete(true)}
-					variant="destructive"
-				>
-					{!deleting && (
-						<HugeiconsIcon className="size-4" icon={Delete02Icon} />
-					)}
-					Delete
-				</Button>
-				<AlertDialog onOpenChange={setConfirmDelete} open={confirmDelete}>
-					<AlertDialogContent>
-						<AlertDialogHeader>
-							<AlertDialogTitle>Delete this connection?</AlertDialogTitle>
-							<AlertDialogDescription>
-								This permanently deletes the connection to{" "}
-								<span className="font-medium text-foreground">
-									{connection.domain}
-								</span>{" "}
-								and its saved sign-in. This cannot be undone.
-							</AlertDialogDescription>
-						</AlertDialogHeader>
-						<AlertDialogFooter>
-							<AlertDialogCancel>Cancel</AlertDialogCancel>
-							<AlertDialogAction
-								disabled={deleting}
-								onClick={(e) => {
-									// Keep the dialog open while the request runs.
-									e.preventDefault();
-									onDelete();
-									setConfirmDelete(false);
-								}}
-								variant="destructive"
-							>
-								{deleting ? "Deleting…" : "Delete"}
-							</AlertDialogAction>
-						</AlertDialogFooter>
-					</AlertDialogContent>
-				</AlertDialog>
-			</div>
-
-			<div className="space-y-2 rounded-lg bg-card p-4">
-				<Label htmlFor="manual-state">Manual import</Label>
-				<p className="text-muted-foreground text-xs">
-					Paste a cookie, token, or session blob to authenticate this connection
-					directly. It is sealed before it touches disk and is never returned or
-					shown to the model.
-				</p>
-				<Textarea
-					className="min-h-28 font-mono text-xs"
-					id="manual-state"
-					onChange={(e) => setManualState(e.target.value)}
-					placeholder="session=…; token=…"
-					value={manualState}
-				/>
-				<Button
-					disabled={manualState.trim() === ""}
-					loading={importing}
-					onClick={async () => {
-						await onImport(manualState.trim());
-						setManualState("");
-					}}
-					size="sm"
-				>
-					Import credentials
-				</Button>
 			</div>
 		</div>
 	);

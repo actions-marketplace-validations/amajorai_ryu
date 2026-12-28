@@ -1,16 +1,19 @@
-import { cn } from "@ryu/ui/lib/utils.ts";
 import {
-	IconBrandGithub,
-	IconCircleCheck,
-	IconCircleX,
-	IconGitMerge,
-	IconGitPullRequest,
-	IconGitPullRequestClosed,
-	IconGitPullRequestDraft,
-	IconLoader2,
-	IconMessageCircle,
-	IconMinus,
-} from "@tabler/icons-react";
+	CancelCircleIcon,
+	CheckmarkCircle02Icon,
+	Comment01Icon,
+	GithubIcon,
+	GitMergeIcon,
+	GitPullRequestClosedIcon,
+	GitPullRequestDraftIcon,
+	GitPullRequestIcon,
+	Loading03Icon,
+	MinusSignIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { safeHttpUrl } from "@ryu/marketplace/catalog/safe-url";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import {
 	checkBucket,
 	failingPullRequestChecks,
@@ -27,10 +30,11 @@ export function GitPullRequestStatusIcon({
 }: {
 	pullRequest: GitPullRequest;
 }) {
+	const tl = useLiteralMessages();
 	const status = gitPullRequestStatus(pullRequest);
-	const label = gitPullRequestStatusLabel(status);
+	const label = gitPullRequestStatusLabel(status, tl);
 	const className = cn("size-4 shrink-0", statusColorClass(status));
-	const Icon = statusIcon(status);
+	const icon = statusIcon(status);
 	return (
 		<span
 			aria-label={label}
@@ -40,69 +44,80 @@ export function GitPullRequestStatusIcon({
 			role="img"
 			title={label}
 		>
-			<Icon aria-hidden className={className} />
+			<HugeiconsIcon aria-hidden className={className} icon={icon} />
 		</span>
 	);
 }
 
 function statusIcon(status: GitPullRequestStatus) {
 	if (status === "merged") {
-		return IconGitMerge;
+		return GitMergeIcon;
 	}
 	if (status === "closed") {
-		return IconGitPullRequestClosed;
+		return GitPullRequestClosedIcon;
 	}
 	if (status === "draft") {
-		return IconGitPullRequestDraft;
+		return GitPullRequestDraftIcon;
 	}
-	return IconGitPullRequest;
+	return GitPullRequestIcon;
 }
 
 function statusColorClass(status: GitPullRequestStatus): string {
 	if (status === "merged") {
-		return "text-[#8250df] dark:text-[#a371f7]";
+		return "text-status-info";
 	}
 	if (status === "closed") {
-		return "text-[#cf222e] dark:text-[#f85149]";
+		return "text-status-destructive";
 	}
 	if (status === "draft") {
-		return "text-[#656d76] dark:text-[#8b949e]";
+		return "text-muted-foreground";
 	}
-	return "text-[#1f883d] dark:text-[#3fb950]";
+	return "text-status-success";
 }
 
 function CheckIcon({ check }: { check: PullRequestCheck }) {
 	const bucket = checkBucket(check);
 	if (bucket === "pass") {
 		return (
-			<IconCircleCheck aria-hidden className="size-3.5 text-status-success" />
+			<HugeiconsIcon
+				aria-hidden
+				className="size-3.5 text-status-success"
+				icon={CheckmarkCircle02Icon}
+			/>
 		);
 	}
 	if (bucket === "fail") {
 		return (
-			<IconCircleX aria-hidden className="size-3.5 text-status-destructive" />
+			<HugeiconsIcon
+				aria-hidden
+				className="size-3.5 text-status-destructive"
+				icon={CancelCircleIcon}
+			/>
 		);
 	}
 	if (bucket === "pending") {
 		return (
-			<IconLoader2
+			<HugeiconsIcon
 				aria-hidden
 				className="size-3.5 animate-spin text-status-warning"
+				icon={Loading03Icon}
 			/>
 		);
 	}
-	return <IconMinus aria-hidden className="size-3.5 text-muted-foreground" />;
+	return (
+		<HugeiconsIcon
+			aria-hidden
+			className="size-3.5 text-muted-foreground"
+			icon={MinusSignIcon}
+		/>
+	);
 }
 
 function checkLabel(check: PullRequestCheck): string {
 	return check.name ?? check.workflowName ?? "Unnamed check";
 }
 
-function checkSummary(pullRequest: GitPullRequest): {
-	failed: PullRequestCheck[];
-	passed: number;
-	pending: number;
-} {
+function checkSummary(pullRequest: GitPullRequest) {
 	let passed = 0;
 	let pending = 0;
 	for (const check of pullRequest.statusCheckRollup) {
@@ -135,16 +150,26 @@ export function GitPullRequestSummary({
 	pullRequest: GitPullRequest;
 	showStatusIcon?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const { failed, passed, pending } = checkSummary(pullRequest);
 	const checkCount = pullRequest.statusCheckRollup.length;
 	const hasMergeConflicts = pullRequestHasMergeConflicts(pullRequest);
 	const ciLabel =
 		failed.length > 0
-			? `${failed.length} failing check${failed.length === 1 ? "" : "s"}`
+			? tl(
+					"{failedCount, plural, one {# failing check} other {# failing checks}}",
+					{ failedCount: failed.length }
+				)
 			: pending > 0
-				? `${pending} check${pending === 1 ? "" : "s"} running`
+				? tl(
+						"{pendingCount, plural, one {# check running} other {# checks running}}",
+						{ pendingCount: pending }
+					)
 				: checkCount > 0
-					? `${passed} check${passed === 1 ? "" : "s"} passed`
+					? tl(
+							"{passedCount, plural, one {# check passed} other {# checks passed}}",
+							{ passedCount: passed }
+						)
 					: "No checks yet";
 	const ciTone =
 		failed.length > 0
@@ -161,18 +186,27 @@ export function GitPullRequestSummary({
 			data-testid={`pull-request-summary-${pullRequest.number}`}
 		>
 			<a
-				aria-label={`Open pull request: ${pullRequest.title}`}
+				aria-label={tl("Open pull request: {title}", {
+					title: pullRequest.title,
+				})}
 				className="flex min-w-0 items-center gap-1.5 text-foreground transition-colors hover:text-primary"
-				href={pullRequest.url}
+				href={safeHttpUrl(pullRequest.url) ?? undefined}
 				rel="noopener noreferrer"
 				target="_blank"
 			>
 				{showStatusIcon ? (
 					<GitPullRequestStatusIcon pullRequest={pullRequest} />
 				) : (
-					<IconBrandGithub aria-hidden className="size-4 shrink-0" />
+					<HugeiconsIcon
+						aria-hidden
+						className="size-4 shrink-0"
+						icon={GithubIcon}
+					/>
 				)}
-				<span className="min-w-0 truncate font-medium">
+				<span
+					className="min-w-0 truncate font-medium"
+					title={pullRequest.title}
+				>
 					{pullRequest.title}
 				</span>
 				<span className="shrink-0 text-muted-foreground text-xs">
@@ -181,10 +215,12 @@ export function GitPullRequestSummary({
 			</a>
 			<div className="flex min-w-0 items-center gap-1.5 text-xs">
 				<span className="shrink-0 text-muted-foreground">CI</span>
-				<span className={cn("min-w-0 truncate", ciTone)}>{ciLabel}</span>
+				<span className={cn("min-w-0 truncate", ciTone)} title={ciLabel}>
+					{ciLabel}
+				</span>
 				{onFix && failed.length > 0 ? (
 					<button
-						className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-medium text-status-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						className="ms-auto shrink-0 rounded-lg px-1.5 py-0.5 font-medium text-status-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						onClick={(event) => {
 							event.preventDefault();
 							event.stopPropagation();
@@ -201,17 +237,20 @@ export function GitPullRequestSummary({
 					className="flex min-w-0 items-center gap-1.5 text-xs"
 					data-testid={`pull-request-merge-conflicts-${pullRequest.number}`}
 				>
-					<IconCircleX
+					<HugeiconsIcon
 						aria-hidden
 						className="size-3.5 shrink-0 text-status-destructive"
+						icon={CancelCircleIcon}
 					/>
 					<span className="min-w-0 truncate text-muted-foreground">
 						Merge conflicts
 					</span>
 					{onFixMergeConflicts ? (
 						<button
-							aria-label={`Fix merge conflicts in pull request #${pullRequest.number}`}
-							className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 font-medium text-status-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							aria-label={tl("Fix merge conflicts in pull request #{number}", {
+								number: String(pullRequest.number),
+							})}
+							className="ms-auto shrink-0 rounded-lg px-1.5 py-0.5 font-medium text-status-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 							onClick={(event) => {
 								event.preventDefault();
 								event.stopPropagation();
@@ -226,35 +265,51 @@ export function GitPullRequestSummary({
 			) : null}
 			{pullRequest.commentsCount === null ? null : (
 				<a
-					aria-label={`Open ${pullRequest.commentsCount} comments on pull request`}
+					aria-label={tl("Open {commentsCount} comments on pull request", {
+						commentsCount: String(pullRequest.commentsCount),
+					})}
 					className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs transition-colors hover:text-foreground"
-					href={pullRequest.url}
+					href={safeHttpUrl(pullRequest.url) ?? undefined}
 					rel="noopener noreferrer"
 					target="_blank"
 				>
-					<IconMessageCircle aria-hidden className="size-3.5 shrink-0" />
+					<HugeiconsIcon
+						aria-hidden
+						className="size-3.5 shrink-0"
+						icon={Comment01Icon}
+					/>
 					<span>
-						{pullRequest.commentsCount} comment
-						{pullRequest.commentsCount === 1 ? "" : "s"}
+						{tl(
+							"{commentsCount, plural, one {{commentsLabel} comment} other {{commentsLabel} comments}}",
+							{
+								commentsCount: pullRequest.commentsCount,
+								commentsLabel: String(pullRequest.commentsCount),
+							}
+						)}
 					</span>
 				</a>
 			)}
 			{!compact && checkCount > 0 ? (
-				<div className="flex flex-col gap-1 border-border/60 border-t pt-1.5">
+				<div className="flex flex-col gap-1 border-border border-t pt-1.5">
 					{pullRequest.statusCheckRollup.slice(0, 6).map((check, index) => (
 						<div
-							className="flex min-w-0 items-center gap-1.5 text-[11px]"
+							className="flex min-w-0 items-center gap-1.5 text-xs"
 							key={`${checkLabel(check)}-${index}`}
 						>
 							<CheckIcon check={check} />
-							<span className="min-w-0 truncate text-muted-foreground">
+							<span
+								className="min-w-0 truncate text-muted-foreground"
+								title={checkLabel(check)}
+							>
 								{checkLabel(check)}
 							</span>
 						</div>
 					))}
 					{checkCount > 6 ? (
-						<span className="text-[10px] text-muted-foreground">
-							+{checkCount - 6} more checks
+						<span className="text-muted-foreground text-xs">
+							{tl("+{extraCount} more checks", {
+								extraCount: String(checkCount - 6),
+							})}
 						</span>
 					) : null}
 				</div>

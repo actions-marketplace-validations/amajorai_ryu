@@ -1,11 +1,11 @@
-// Interface mode — how much of the app is on screen at all.
+// Interface mode: how much of the app is on screen at all.
 //
 // Ryu ships two audiences in one binary: someone who wants a chat box, and
 // someone who wants the model, the approval mode, the thinking budget and the
 // raw tool transcript. Every one of those controls used to be unconditionally
 // present, so the first audience met the second audience's cockpit on install.
 // This is the one knob that decides which app they get, and it defaults to
-// Ryu Work — the everyday, non-technical reading — because that is the larger
+// Ryu Work (the everyday, non-technical reading) because that is the larger
 // audience and the one that cannot recover from a wrong default on their own.
 //
 // It is a binary PRESET over prefs that already exist: switching it WRITES the
@@ -21,14 +21,12 @@
 //     survives the upgrade. The Ryu Work vocabulary is the one intentional
 //     exception: it remains forced on whenever Ryu Work is already selected.
 //
-// What the level itself gates live (no write involved) is two surfaces:
-//
-//   - The composer: at Ryu Work the chat bar offers the agent picker and nothing
-//     else — no model, no approval mode, no thinking budget, no profile picker.
-//     See `composer-agent-controls.tsx`.
-//   - The node dropdown: at Ryu Work the Engines, Voice & Sandbox and Toolkits
-//     blocks start folded behind their own headings rather than listing flat.
-//     See `NodeSelector.tsx`.
+// What the level itself gates live (no write involved) is the composer: at Ryu
+// Work the chat bar offers the agent picker and nothing else, no model, no
+// approval mode, no thinking budget, no profile picker. See
+// `composer-agent-controls.tsx`. (The node dropdown no longer needs a gate: its
+// Engines, Voice & Sandbox and Toolkits blocks moved to the expanded computer
+// dialog at every level. See `NodeSelector.tsx`.)
 
 import { setBotTerminology } from "@ryu/ui/hooks/use-bot-terminology.ts";
 import { setPersistedToggle } from "@/src/hooks/usePersistedToggle.ts";
@@ -66,19 +64,19 @@ export const INTERFACE_LEVELS = [
 
 export type InterfaceLevel = (typeof INTERFACE_LEVELS)[number]["id"];
 
-/** Focused everyday work, not the full developer cockpit — see the header. */
+/** Focused everyday work, not the full developer cockpit, see the header. */
 export const DEFAULT_INTERFACE_LEVEL: InterfaceLevel = "simple";
 
 /** The transcript density each level implies, applied when the level moves. */
-const LEVEL_TOOL_DETAIL: Record<
-	InterfaceLevel,
-	{ hidden: boolean; preset: keyof typeof TOOL_DETAIL_PRESETS }
-> = {
+const LEVEL_TOOL_DETAIL = {
 	// `preset` is still carried at Ryu Work even though nothing is shown: switching
 	// back up must land somewhere sane rather than on whatever was last stored.
 	simple: { hidden: true, preset: "compact" },
 	expert: { hidden: false, preset: "detailed" },
-};
+} satisfies Record<
+	InterfaceLevel,
+	{ hidden: boolean; preset: keyof typeof TOOL_DETAIL_PRESETS }
+>;
 
 function normalizeStoredLevel(value: string | null): InterfaceLevel | null {
 	if (value === "simple" || value === "expert") {
@@ -102,6 +100,7 @@ function readFromStorage(): InterfaceLevel {
 		const raw = localStorage.getItem(INTERFACE_LEVEL_KEY);
 		return normalizeStoredLevel(raw) ?? DEFAULT_INTERFACE_LEVEL;
 	} catch {
+		// Storage blocked: the documented default level.
 		return DEFAULT_INTERFACE_LEVEL;
 	}
 }
@@ -164,7 +163,7 @@ function applyLevelPrefs(level: InterfaceLevel): void {
  *
  * `applyPrefs: false` writes the level alone. Exactly one caller wants that:
  * Appearance's "Reset to defaults", where every downstream pref already has its
- * own registered reset — writing them from here too would make the outcome
+ * own registered reset, writing them from here too would make the outcome
  * depend on which entry ran last.
  */
 export function setInterfaceLevel(
@@ -190,7 +189,7 @@ export function setInterfaceLevel(
  * First-run seeding: give a fresh install the Ryu Work transcript without ever
  * rewriting a pref the user has already set.
  *
- * Runs once, on import. Only keys with NO stored value are written — an upgrade
+ * Runs once, on import. Only keys with NO stored value are written, an upgrade
  * from a build that predates this ladder keeps every toggle the user touched,
  * and only the ones they never touched pick up the Ryu Work default. Also
  * deliberately does not write `INTERFACE_LEVEL_KEY` itself: an absent key
@@ -202,6 +201,7 @@ export function seedInterfaceLevel(): void {
 	try {
 		stored = localStorage.getItem(INTERFACE_LEVEL_KEY);
 	} catch {
+		// Storage blocked: nothing to seed, the shipped defaults apply.
 		return;
 	}
 	if (stored !== null) {
@@ -253,7 +253,7 @@ export function showsModelPicker(level: InterfaceLevel): boolean {
 }
 
 /**
- * Does this level show the composer's tuning sections — approval mode, thinking
+ * Does this level show the composer's tuning sections, approval mode, thinking
  * budget, and agent-advertised config options?
  *
  * Ryu Work hides them. Hiding is not disabling: the agent still runs
@@ -262,22 +262,6 @@ export function showsModelPicker(level: InterfaceLevel): boolean {
  */
 export function showsComposerTuning(level: InterfaceLevel): boolean {
 	return level === "expert";
-}
-
-/**
- * Does this level fold the node dropdown's technical blocks — Engines, Voice &
- * Sandbox, Toolkits — behind a disclosure?
- *
- * Ryu Work folds them; Code lists them flat, exactly as before. Same
- * trade as the composer gates above, one notch softer: collapsing is not even
- * hiding. The heading stays on screen, the block is one click away, and every
- * row inside it still works — so someone who manages engines from this menu
- * raises the level once and never meets the disclosure again, and someone who
- * does not gets a node menu about the node (who it is, what it costs, what is
- * connected) instead of three blocks of runtime plumbing.
- */
-export function collapsesNodeSections(level: InterfaceLevel): boolean {
-	return level === "simple";
 }
 
 seedInterfaceLevel();

@@ -4,7 +4,7 @@
 // presentational layer is `@ryu/blocks/desktop/agent-edit#RyuPiConfigView`; this
 // owns the `usePiConfig` query/mutation state and the form-local fields, and
 // derives the props the view renders. Backed by Core's `/api/pi-config`
-// endpoints — every routing/credential decision lives in Core.
+// endpoints, every routing/credential decision lives in Core.
 //
 // Two routing modes, chosen via the provider dropdown:
 //   - "Ryu Gateway (governed)" → every model call routes through the Gateway
@@ -13,6 +13,7 @@
 //     egress bypass); an api-key credential is stored in the isolated auth.json.
 
 import { RyuPiConfigView } from "@ryu/blocks/desktop/agent-edit.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { sileo } from "sileo";
@@ -26,6 +27,7 @@ import {
 	setActiveModel,
 } from "@/src/lib/api/models.ts";
 import { discoverModels, isPiModelEnabled } from "@/src/lib/api/pi-config.ts";
+import { piModelDiscoveryKey } from "./pi-model-discovery-key.ts";
 
 /** Sentinel option id for defining a brand-new custom OpenAI-compatible provider. */
 const CUSTOM_PROVIDER_ID = "__custom__";
@@ -35,8 +37,9 @@ const THINKING_DEFAULT = "";
 export function RyuPiConfig() {
 	const { config, catalog, loading, error, saving, saveError, save } =
 		usePiConfig();
+	const tl = useLiteralMessages();
 
-	// Installed/active local model — the ready-to-pick option for gateway routing
+	// Installed/active local model: the ready-to-pick option for gateway routing
 	// (the served-model stem the Gateway routes to), surfaced as a dropdown choice.
 	const activeNode = useActiveNode();
 	const activeModelQuery = useQuery({
@@ -51,7 +54,7 @@ export function RyuPiConfig() {
 
 	// Locally fine-tuned (merged) models, offered as ready-to-pick gateway models.
 	// The local engine serves one model at a time, so choosing one also makes it
-	// the active served model (below) — that is how the gateway routes to it.
+	// the active served model (below), that is how the gateway routes to it.
 	const qc = useQueryClient();
 	const installedModelsQuery = useQuery({
 		queryKey: ["models", "installed", activeNode.url],
@@ -77,7 +80,10 @@ export function RyuPiConfig() {
 				stem
 			),
 		onSuccess: (res) => {
-			sileo.success({ title: `Now serving ${res.active}` });
+			sileo.success({
+				title: tl("Now serving {active}", { active: res.active }),
+			});
+			// The switch succeeded; a failed refetch lands in the active-model query.
 			qc.invalidateQueries({
 				queryKey: ["models", "active", activeNode.url],
 			}).catch(() => undefined);
@@ -120,20 +126,26 @@ export function RyuPiConfig() {
 		: (selectedMeta?.routing ?? config?.routing ?? "gateway");
 	const showApiKey = isCustomNew || selectedMeta?.authKind === "api-key";
 	const discoveryProvider = isCustomNew ? customId.trim() : provider;
+	const discoveryAccountId =
+		selectedMeta?.accounts?.find((account) => account.active)?.accountId ??
+		null;
+	const discoveryBaseUrl = isCustomNew ? customBaseUrl.trim() || null : null;
+	const discoveryApi = isCustomNew ? customApi : null;
 
 	const discoveredQuery = useQuery({
-		queryKey: [
-			"pi-config-discover",
-			activeNode.url,
-			discoveryProvider,
+		queryKey: piModelDiscoveryKey({
+			nodeUrl: activeNode.url,
+			provider: discoveryProvider,
 			routing,
-			isCustomNew ? customApi : null,
-		],
+			accountId: discoveryAccountId,
+			baseUrl: discoveryBaseUrl,
+			api: discoveryApi,
+		}),
 		queryFn: () =>
 			discoverModels(target, {
 				provider: discoveryProvider || null,
-				baseUrl: isCustomNew ? customBaseUrl.trim() || null : null,
-				api: isCustomNew ? customApi : null,
+				baseUrl: discoveryBaseUrl,
+				api: discoveryApi,
 			}),
 		enabled: Boolean(discoveryProvider) && !loading,
 		staleTime: 60_000,
@@ -167,7 +179,7 @@ export function RyuPiConfig() {
 
 	// Dropdown options: discovered provider models + installed local stems (gateway)
 	// + suggestions + current value. Grouped by provider for the searchable picker.
-	// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy component
+	// legacy component
 	const modelOptions = useMemo(() => {
 		const active = activeModelQuery.data;
 		const discovered = discoveredQuery.data?.models ?? [];
@@ -177,7 +189,7 @@ export function RyuPiConfig() {
 			if (!id || seen.has(id)) {
 				return;
 			}
-			// A model hidden in Settings is not offered — unless it is the one this
+			// A model hidden in Settings is not offered, unless it is the one this
 			// config is already set to, which must stay visible or the picker shows
 			// an empty selection for a config that is in fact using it.
 			if (id !== model && !isPiModelEnabled(selectedMeta?.modelOverrides, id)) {
@@ -244,6 +256,9 @@ export function RyuPiConfig() {
 			baseUrl: isCustomNew ? customBaseUrl.trim() : null,
 			api: isCustomNew ? customApi : null,
 		});
+		await qc.invalidateQueries({
+			queryKey: ["pi-config-discover", activeNode.url, discoveryProvider],
+		});
 		setApiKey("");
 		setSaved(true);
 	}
@@ -262,7 +277,7 @@ export function RyuPiConfig() {
 			loading={loading}
 			model={model}
 			modelOptions={modelOptions}
-			modelsLoading={discoveredQuery.isFetching}
+			modelsLoading={discoveredQuery.isLoading}
 			onApiKeyChange={setApiKey}
 			onCustomApiChange={setCustomApi}
 			onCustomBaseUrlChange={setCustomBaseUrl}
@@ -270,6 +285,7 @@ export function RyuPiConfig() {
 			onModelChange={handleModelChange}
 			onProviderChange={setProvider}
 			onSave={() => {
+				// A failed save shows as saveError (usePiConfig's mutation error).
 				onSave().catch(() => undefined);
 			}}
 			onThinkingLevelChange={(v) => setThinkingLevel(v || THINKING_DEFAULT)}

@@ -1,6 +1,7 @@
+import { Mic01Icon, StopIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@ryu/ui/components/button";
 import { cn } from "@ryu/ui/lib/utils";
-import { IconMicrophone, IconPlayerStopFilled } from "@tabler/icons-react";
 
 export interface VoiceInputButtonProps {
 	className?: string;
@@ -23,49 +24,55 @@ export function VoiceInputButton({
 	if (isTranscribing) {
 		return (
 			<Button
+				appearance="dictation-pending"
 				aria-label="Transcribing"
-				className={cn("size-7 text-muted-foreground", className)}
+				className={cn(
+					"rounded-lg hover:bg-foreground/6 dark:hover:bg-foreground/8",
+					className
+				)}
 				loading
-				size="icon"
+				size="icon-sm"
 				title="Transcribing…"
 				type="button"
-				variant="ghost"
+				variant="ghost-muted"
 			/>
 		);
 	}
 	if (isRecording) {
 		return (
 			<Button
+				appearance="dictation-recording"
 				aria-label="Stop recording"
 				className={cn(
-					"size-7 text-status-destructive hover:text-status-destructive",
+					"rounded-lg hover:bg-foreground/6 dark:hover:bg-foreground/8",
 					className
 				)}
 				onClick={onStop}
-				size="icon"
+				size="icon-sm"
 				title="Stop recording"
 				type="button"
-				variant="ghost"
+				variant="ghost-muted"
 			>
-				<IconPlayerStopFilled className="size-3.5" />
+				<HugeiconsIcon className="size-4" icon={StopIcon} />
 			</Button>
 		);
 	}
 	return (
 		<Button
+			appearance="dictation-ready"
 			aria-label="Start voice input"
 			className={cn(
-				"size-7 text-muted-foreground hover:text-foreground",
+				"rounded-lg hover:bg-foreground/6 dark:hover:bg-foreground/8",
 				className
 			)}
 			disabled={disabled}
 			onClick={onStart}
-			size="icon"
+			size="icon-sm"
 			title="Voice input"
 			type="button"
-			variant="ghost"
+			variant="ghost-muted"
 		>
-			<IconMicrophone className="size-4" />
+			<HugeiconsIcon className="size-4" icon={Mic01Icon} />
 		</Button>
 	);
 }

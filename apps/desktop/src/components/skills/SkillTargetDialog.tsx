@@ -1,13 +1,13 @@
 import { ArrowDown01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Checkbox } from "@ryu/ui/components/checkbox";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Checkbox } from "@ryu/ui/components/checkbox.tsx";
 import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
-} from "@ryu/ui/components/collapsible";
+} from "@ryu/ui/components/collapsible.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -15,9 +15,9 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Input } from "@ryu/ui/components/input";
-import { ScrollArea } from "@ryu/ui/components/scroll-area";
+} from "@ryu/ui/components/dialog.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { ScrollArea } from "@ryu/ui/components/scroll-area.tsx";
 import { useEffect, useId, useMemo, useState } from "react";
 import type {
 	SkillTargetChoice as ApiSkillTargetChoice,
@@ -96,7 +96,7 @@ export function SkillTargetList({
 				const checkboxId = `${listId}-skill-target-${target.id}`;
 				return (
 					<label
-						className="flex min-h-12 items-center gap-3 rounded-2xl px-3 py-2 hover:bg-muted/60 has-disabled:cursor-not-allowed has-disabled:opacity-60"
+						className="flex min-h-12 items-center gap-3 rounded-lg px-3 py-2 hover:bg-muted has-disabled:cursor-not-allowed has-disabled:opacity-60"
 						htmlFor={checkboxId}
 						key={target.id}
 					>
@@ -126,7 +126,10 @@ export function SkillTargetList({
 								)}
 							</span>
 							{path ? (
-								<span className="block truncate font-mono text-muted-foreground text-xs">
+								<span
+									className="block truncate text-muted-foreground text-xs"
+									title={path}
+								>
 									{path}
 								</span>
 							) : null}
@@ -222,8 +225,9 @@ export function SkillTargetDialog({
 
 				<Collapsible onOpenChange={setShowAll} open={showAll}>
 					<CollapsibleTrigger
+						appearance="skill-targets"
 						aria-label="Show all supported agents"
-						className="flex w-full items-center justify-between rounded-2xl px-3 py-2 font-medium text-sm hover:bg-muted"
+						className="flex w-full items-center justify-between"
 					>
 						Show all supported agents
 						<HugeiconsIcon
@@ -235,12 +239,12 @@ export function SkillTargetDialog({
 						<div className="relative mt-2">
 							<HugeiconsIcon
 								aria-hidden="true"
-								className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+								className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 								icon={Search01Icon}
 							/>
 							<Input
 								aria-label="Search supported agents"
-								className="pl-9"
+								leadingAdornment="default"
 								onInput={(event) => setQuery(event.currentTarget.value)}
 								placeholder="Search agents"
 								role="searchbox"
@@ -252,7 +256,7 @@ export function SkillTargetDialog({
 				</Collapsible>
 
 				<label
-					className="flex items-center gap-3 rounded-2xl px-3 py-2 font-medium text-sm"
+					className="flex items-center gap-3 rounded-lg px-3 py-2 font-medium text-sm"
 					htmlFor="remember-skill-targets"
 				>
 					<Checkbox

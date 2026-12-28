@@ -2,7 +2,7 @@
 // runtime as the desktop app.
 //
 // It drives the AI SDK `useChat` over `createIslandChatTransport`, which bridges
-// Core's SSE (owned by the main process — the renderer is cross-origin to Core)
+// Core's SSE (owned by the main process, the renderer is cross-origin to Core)
 // into a `ReadableStream<UIMessageChunk>`. The hook therefore holds real
 // `UIMessage[]` with full `parts`, not accumulated text, which is what lets the
 // island render the desktop message list verbatim: tool rows, MCP widgets,
@@ -23,7 +23,7 @@ import {
 	latestStreamedAcpConfig,
 	latestStreamedAcpMode,
 } from "@ryu/blocks/composer/streamed-parts";
-import type { ChatStatus, UIMessage } from "ai";
+import type { UIMessage } from "ai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	agentIdOrUndefined,
@@ -45,6 +45,12 @@ import { createIslandChatTransport } from "../../lib/island-chat-transport.ts";
 
 /** The plugin flag key Core's double-check turn-hook reads on the request body. */
 const DOUBLE_CHECK_FLAG = "io.ryu.double-check";
+
+/**
+ * Tells Core this surface shows generative UI as one live screen, so the model is
+ * told to render (and re-render) whole compact screens with `ui.render`.
+ */
+const GENERATIVE_UI_FLAG = "io.ryu.generative-ui";
 
 const OCR_LIMIT = 1200;
 
@@ -77,12 +83,8 @@ function getConversationId(): string {
 
 /** Concatenate an assistant message's text parts (for read-back). */
 function textOf(message: UIMessage): string {
-	return (message.parts ?? [])
-		.filter(
-			(part): part is { type: "text"; text: string } =>
-				(part as { type?: string }).type === "text" &&
-				typeof (part as { text?: unknown }).text === "string"
-		)
+	return message.parts
+		.filter((part) => part.type === "text")
 		.map((part) => part.text)
 		.join("");
 }
@@ -98,7 +100,7 @@ export function useIslandChat(options?: {
 	/**
 	 * An agent-requested session-config write-back arrived on the stream. `key` is
 	 * this emission's identity, so the composer can dedupe on the PART rather than
-	 * the value — an agent re-emits the byte-identical map every cycle and each
+	 * the value, an agent re-emits the byte-identical map every cycle and each
 	 * emission must land.
 	 */
 	onAcpConfig?: (config: Record<string, string>, key: string) => void;
@@ -121,7 +123,7 @@ export function useIslandChat(options?: {
 	// without needing to re-render.
 	const voiceAgentRef = useRef(DEFAULT_ISLAND_AGENT_PREFS.voiceAgent);
 	const ttsPrefsRef = useRef<IslandTtsPrefs>(DEFAULT_ISLAND_TTS_PREFS);
-	/** Meeting ids currently recording — suppresses read-back while non-empty. */
+	/** Meeting ids currently recording, suppresses read-back while non-empty. */
 	const meetingRecordingIdsRef = useRef<Set<string>>(new Set());
 	// The audio element currently speaking a reply, so a new reply (or stop())
 	// can interrupt it.
@@ -250,6 +252,7 @@ export function useIslandChat(options?: {
 					companion_source: true,
 					plugin_flags: {
 						[DOUBLE_CHECK_FLAG]: getDoubleCheckRef.current?.() ?? false,
+						[GENERATIVE_UI_FLAG]: true,
 					},
 					...getAcpPayloadRef.current?.(),
 				}),
@@ -269,7 +272,7 @@ export function useIslandChat(options?: {
 		transport,
 		onFinish: ({ message, isAbort, isError }) => {
 			// Speak the completed reply (no-op unless TTS is enabled). Only on a
-			// clean finish — not on abort or error.
+			// clean finish, not on abort or error.
 			if (isAbort || isError || message.role !== "assistant") {
 				return;
 			}
@@ -380,7 +383,7 @@ export function useIslandChat(options?: {
 			sendMessage({
 				messageId,
 				parts: [{ type: "text", text: displayText }, ...fileParts],
-			} as Parameters<typeof sendMessage>[0]);
+			});
 		},
 		[sendMessage]
 	);
@@ -397,7 +400,7 @@ export function useIslandChat(options?: {
 		notes,
 		send,
 		sending,
-		status: status as ChatStatus,
+		status,
 		stop,
 	};
 }

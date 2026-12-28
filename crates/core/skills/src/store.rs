@@ -7,17 +7,19 @@
 //! desktop editor, updating an existing one, and an undoable source history.
 //!
 //! **Version snapshots** are checkpoints in Ryu's managed local Git repository
-//! under `source-history/skills/<id>/SKILL.md`. The old
-//! `~/.ryu/skill-versions/` JSON files remain readable as a migration fallback,
-//! but new history is the same source Git model used by workflows and pages.
+//! under `files/source-history/skills/<id>/SKILL.md`, the sealed store shared
+//! with workflows, agents and pages. Earlier builds kept plaintext JSON
+//! snapshots under `state/skill-versions/<id>/<vid>.json`;
+//! [`import_legacy_skill_versions`] (run at Core startup) moves them into the
+//! sealed history, verifies each one, and deletes the plaintext folder.
 //!
 //! Core-vs-Gateway: this is squarely Core (it decides *what a skill is*); the
 //! Gateway still governs whether the skill's instructions are *allowed* to be
 //! injected at request time.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use ryu_workspace::source_history::SourceHistory;
+pub use ryu_workspace::source_history::SourceHistory;
 use serde::{Deserialize, Serialize};
 
 use super::SkillRegistry;
@@ -25,14 +27,18 @@ use super::SkillRegistry;
 // ── Path helpers ────────────────────────────────────────────────────────────
 
 fn versions_root() -> PathBuf {
-    crate::ryu_data_dir().join("skill-versions")
+    ryu_sidecar_runtime::layout::state_path(&crate::ryu_data_dir(), "skill-versions")
 }
 
 fn source_history() -> SourceHistory {
-    SourceHistory::new(crate::ryu_data_dir().join("source-history"))
+    SourceHistory::new(ryu_sidecar_runtime::layout::files_path(
+        &crate::ryu_data_dir(),
+        "source-history",
+    ))
 }
 
-fn source_history_path(skill_id: &str) -> String {
+/// Where a skill's versions are recorded inside a [`SourceHistory`].
+pub fn source_history_path(skill_id: &str) -> String {
     format!("skills/{skill_id}/SKILL.md")
 }
 
@@ -121,9 +127,13 @@ pub struct SkillDraft {
 /// disk. Handles both the standard `<id>/SKILL.md` and legacy flat `<id>.md`
 /// layouts by delegating to the same scanner the registry loader uses.
 pub fn read_skill_source(id: &str) -> std::io::Result<Option<String>> {
+    read_skill_source_in(&SkillRegistry::skills_dir(), id)
+}
+
+/// [`read_skill_source`] against an explicit skills root.
+pub fn read_skill_source_in(skills_root: &Path, id: &str) -> std::io::Result<Option<String>> {
     validate_id(id)?;
-    let dir = SkillRegistry::skills_dir();
-    let path = super::scan_skill_dir(&dir)
+    let path = super::scan_skill_dir(skills_root)
         .into_iter()
         .find(|s| s.id == id)
         .map(|s| s.skill_md);
@@ -140,7 +150,7 @@ pub fn read_skill_source(id: &str) -> std::io::Result<Option<String>> {
 /// keys are preserved; a cleared optional (empty description, empty tool list)
 /// removes that key. `existing` is `None` for a brand-new skill.
 pub fn build_skill_md(existing: Option<&str>, draft: &SkillDraft) -> Result<String, String> {
-    use serde_yml::{Mapping, Value};
+    use noyalib::compat::serde_yaml::{Mapping, Value};
 
     // Start from the existing front-matter mapping so unknown keys survive.
     let mut map: Mapping = match existing {
@@ -149,7 +159,7 @@ pub fn build_skill_md(existing: Option<&str>, draft: &SkillDraft) -> Result<Stri
             if front_raw.trim().is_empty() {
                 Mapping::new()
             } else {
-                serde_yml::from_str(&front_raw).unwrap_or_default()
+                noyalib::compat::serde_yaml::from_str(&front_raw).unwrap_or_default()
             }
         }
         None => Mapping::new(),
@@ -159,14 +169,14 @@ pub fn build_skill_md(existing: Option<&str>, draft: &SkillDraft) -> Result<Stri
     if name.is_empty() {
         return Err("skill name is required".to_owned());
     }
-    map.insert(Value::from("name"), Value::from(name));
+    map.insert("name".to_owned(), Value::from(name));
 
     match draft.description.as_deref().map(str::trim) {
         Some(d) if !d.is_empty() => {
-            map.insert(Value::from("description"), Value::from(d));
+            map.insert("description".to_owned(), Value::from(d));
         }
         _ => {
-            map.remove(Value::from("description"));
+            map.remove("description");
         }
     }
 
@@ -178,19 +188,23 @@ pub fn build_skill_md(existing: Option<&str>, draft: &SkillDraft) -> Result<Stri
         .map(Value::from)
         .collect();
     if tools.is_empty() {
-        map.remove(Value::from("allowed-tools"));
+        map.remove("allowed-tools");
     } else {
-        map.insert(Value::from("allowed-tools"), Value::Sequence(tools));
+        map.insert("allowed-tools".to_owned(), Value::Sequence(tools));
     }
 
     if draft.always_on {
-        map.insert(Value::from("always-on"), Value::from(true));
+        map.insert("always-on".to_owned(), Value::from(true));
     } else {
-        map.remove(Value::from("always-on"));
+        map.remove("always-on");
     }
 
-    let yaml = serde_yml::to_string(&Value::Mapping(map))
+    let mut yaml = noyalib::compat::serde_yaml::to_string(&Value::Mapping(map))
         .map_err(|e| format!("failed to render front-matter: {e}"))?;
+    // noyalib's serde_yaml shim omits the trailing newline the closing `---` fence needs.
+    if !yaml.ends_with('\n') {
+        yaml.push('\n');
+    }
 
     Ok(format!(
         "---\n{yaml}---\n\n{body}\n",
@@ -242,8 +256,12 @@ pub fn create_skill(draft: &SkillDraft) -> Result<WriteResult, CreateError> {
         CreateError::Invalid(format!("could not derive an id from '{}'", draft.name))
     })?;
 
+    // The id is taken when it resolves anywhere in the skills namespace (the
+    // legacy flat `<slug>.md`, `~/.agents/skills/<slug>/`), not only when the
+    // write root has `<slug>/`: writing there would silently shadow that skill.
+    // A bare `<slug>/` without SKILL.md is still refused rather than written into.
     let skill_dir = SkillRegistry::skills_dir().join(&slug);
-    if skill_dir.exists() {
+    if super::resolve_skill_md(&slug).is_some() || skill_dir.exists() {
         return Err(CreateError::Conflict(slug));
     }
 
@@ -284,281 +302,22 @@ pub fn update_skill(id: &str, draft: &SkillDraft) -> Result<WriteResult, CreateE
 
 // ── Version history ─────────────────────────────────────────────────────────
 
-/// Metadata for one saved skill version (no embedded source, so lists stay light).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillVersionMeta {
-    pub id: String,
-    pub skill_id: String,
-    /// The skill's display name captured at snapshot time.
-    pub name: String,
-    /// Optional user label for a manual snapshot (`None` for auto ones).
-    pub label: Option<String>,
-    /// Unix milliseconds.
-    pub created_at: i64,
-}
+#[path = "store_versions.rs"]
+mod versions;
 
-/// A full saved skill version, including the raw SKILL.md captured at the time.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillVersion {
-    pub id: String,
-    pub skill_id: String,
-    pub name: String,
-    pub label: Option<String>,
-    /// Unix milliseconds.
-    pub created_at: i64,
-    /// The full SKILL.md text captured at snapshot time (lossless).
-    pub source: String,
-}
+pub use versions::*;
 
-fn now_millis() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
-/// Snapshot a skill's current on-disk SKILL.md as a new version. Returns `None`
-/// when the skill has no source on disk (nothing to snapshot).
-pub fn snapshot_skill(
-    skill_id: &str,
-    label: Option<&str>,
-) -> std::io::Result<Option<SkillVersionMeta>> {
-    let Some(source) = read_skill_source(skill_id)? else {
-        return Ok(None);
-    };
-    // Capture the display name for the meta (best-effort; falls back to the id).
-    let name = super::parse_skill_md(skill_id, &source)
-        .map(|r| r.name)
-        .unwrap_or_else(|_| skill_id.to_owned());
-    save_skill_version(skill_id, &name, &source, label).map(Some)
-}
-
-/// Persist a raw SKILL.md source string as a new version. Prefer [`snapshot_skill`]
-/// which reads the current on-disk source for you.
-pub fn save_skill_version(
-    skill_id: &str,
-    name: &str,
-    source: &str,
-    label: Option<&str>,
-) -> std::io::Result<SkillVersionMeta> {
-    validate_id(skill_id)?;
-    let version = source_history().checkpoint(&source_history_path(skill_id), source, label)?;
-    Ok(SkillVersionMeta {
-        id: version.id,
-        skill_id: skill_id.to_owned(),
-        name: name.to_owned(),
-        label: version.label,
-        created_at: version.created_at,
-    })
-}
-
-/// Read every version file for a skill (full, unsorted). Corrupt files are skipped
-/// rather than failing the whole read.
-fn read_skill_versions(skill_id: &str) -> std::io::Result<Vec<SkillVersion>> {
-    let dir = skill_versions_dir(skill_id)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(v) = serde_json::from_slice::<SkillVersion>(&bytes) {
-                out.push(v);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// List a skill's saved versions, newest first (metadata only).
-pub fn list_skill_versions(skill_id: &str) -> std::io::Result<Vec<SkillVersionMeta>> {
-    validate_id(skill_id)?;
-    let path = source_history_path(skill_id);
-    let history = source_history();
-    let mut versions = Vec::new();
-    for version in history.list(&path, None)? {
-        let Some(source) = history.read(&path, &version.id)? else {
-            continue;
-        };
-        let name = super::parse_skill_md(skill_id, &source)
-            .map(|record| record.name)
-            .unwrap_or_else(|_| skill_id.to_owned());
-        versions.push(SkillVersionMeta {
-            id: version.id,
-            skill_id: skill_id.to_owned(),
-            name,
-            label: version.label,
-            created_at: version.created_at,
-        });
-    }
-    versions.extend(
-        read_skill_versions(skill_id)?
-            .into_iter()
-            .map(|version| SkillVersionMeta {
-                id: version.id,
-                skill_id: version.skill_id,
-                name: version.name,
-                label: version.label,
-                created_at: version.created_at,
-            }),
-    );
-    versions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    Ok(versions)
-}
-
-/// Load one saved version in full (including its captured source).
-pub fn load_skill_version(
-    skill_id: &str,
-    version_id: &str,
-) -> std::io::Result<Option<SkillVersion>> {
-    validate_id(skill_id)?;
-    if is_git_version_id(version_id) {
-        let path = source_history_path(skill_id);
-        let history = source_history();
-        if let Some(source) = history.read(&path, version_id)? {
-            let name = super::parse_skill_md(skill_id, &source)
-                .map(|record| record.name)
-                .unwrap_or_else(|_| skill_id.to_owned());
-            let metadata = history
-                .list(&path, Some(1000))?
-                .into_iter()
-                .find(|version| version.id == version_id);
-            return Ok(Some(SkillVersion {
-                id: version_id.to_owned(),
-                skill_id: skill_id.to_owned(),
-                name,
-                label: metadata.as_ref().and_then(|version| version.label.clone()),
-                created_at: metadata
-                    .map(|version| version.created_at)
-                    .unwrap_or_else(now_millis),
-                source,
-            }));
-        }
-    }
-    validate_id(version_id)?;
-    let path = skill_versions_dir(skill_id)?.join(format!("{version_id}.json"));
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn is_git_version_id(version_id: &str) -> bool {
-    (7..=64).contains(&version_id.len())
-        && version_id
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
-}
-
-/// Restore a saved version as the skill's current SKILL.md. Records the current
-/// on-disk source as a named undo point first, so the restore is itself undoable;
-/// unlabeled identical saves remain idempotent. The captured source is then written
-/// back verbatim (lossless). Returns the restored source, or `None` when the version
-/// does not exist. The caller reloads the registry so the change is live.
-pub fn restore_skill_version(skill_id: &str, version_id: &str) -> std::io::Result<Option<String>> {
-    let Some(version) = load_skill_version(skill_id, version_id)? else {
-        return Ok(None);
-    };
-    // Best-effort: a skill whose file was deleted out from under us simply has
-    // nothing to snapshot.
-    let _ = snapshot_skill(skill_id, Some("Before restore"));
-    write_skill_md(skill_id, &version.source)?;
-    checkpoint_source_history_best_effort(
-        &source_history_path(skill_id),
-        &version.source,
-        Some("Restore skill version"),
-    );
-    Ok(Some(version.source))
-}
-
-/// Delete legacy JSON snapshots for a skill. Git source history is immutable and
-/// is intentionally not removed by this compatibility operation.
-pub fn delete_skill_versions(skill_id: &str) -> std::io::Result<bool> {
-    let dir = skill_versions_dir(skill_id)?;
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
+#[path = "store_legacy.rs"]
+mod legacy;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+use legacy::import_legacy_skill_versions_in;
+pub use legacy::{import_legacy_skill_versions, legacy_skill_versions_pending, LegacyImportReport};
 
-    #[test]
-    fn build_preserves_unknown_front_matter_keys() {
-        let existing = "---\nname: Old\nlicense: MIT\nenabled: false\n---\nold body";
-        let draft = SkillDraft {
-            name: "New Name".to_owned(),
-            description: Some("desc".to_owned()),
-            allowed_tools: vec!["spider".to_owned()],
-            always_on: true,
-            body: "new body".to_owned(),
-        };
-        let out = build_skill_md(Some(existing), &draft).expect("build");
-        // Editor-managed keys are patched.
-        assert!(out.contains("name: New Name"));
-        assert!(out.contains("description: desc"));
-        assert!(out.contains("allowed-tools:"));
-        assert!(out.contains("always-on: true"));
-        // Unknown / unmanaged keys survive.
-        assert!(out.contains("license: MIT"));
-        assert!(out.contains("enabled: false"));
-        assert!(out.trim_end().ends_with("new body"));
-        // And it round-trips through the loader.
-        let rec = super::super::parse_skill_md("x", &out).expect("round-trip");
-        assert_eq!(rec.name, "New Name");
-        assert_eq!(rec.instructions, "new body");
-        assert!(rec.always_on);
-    }
+#[cfg(test)]
+#[path = "store_editor_tests.rs"]
+mod editor_tests;
 
-    #[test]
-    fn build_clears_optional_keys_when_emptied() {
-        let existing = "---\nname: X\ndescription: had one\nalways-on: true\n---\nbody";
-        let draft = SkillDraft {
-            name: "X".to_owned(),
-            description: None,
-            allowed_tools: vec![],
-            always_on: false,
-            body: "body".to_owned(),
-        };
-        let out = build_skill_md(Some(existing), &draft).expect("build");
-        assert!(!out.contains("description:"));
-        assert!(!out.contains("always-on"));
-    }
-
-    #[test]
-    fn version_roundtrip_isolated_by_uuid_id() {
-        // Use a unique id against the real ryu_dir(), then self-clean (the
-        // ryu_dir() OnceLock can't be redirected once resolved).
-        let skill_id = format!("test-skill-{}", uuid::Uuid::new_v4().simple());
-        let src = "---\nname: T\n---\nhello";
-        let meta = save_skill_version(&skill_id, "T", src, Some("v1")).expect("save");
-        assert_eq!(meta.skill_id, skill_id);
-
-        let list = list_skill_versions(&skill_id).expect("list");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].label.as_deref(), Some("v1"));
-
-        let full = load_skill_version(&skill_id, &meta.id)
-            .expect("load")
-            .expect("some");
-        assert_eq!(full.source, src);
-
-        // Git history is immutable; only legacy JSON snapshots are removable.
-        assert!(!delete_skill_versions(&skill_id).expect("delete legacy history"));
-    }
-
-    #[test]
-    fn rejects_unsafe_ids() {
-        assert!(validate_id("../escape").is_err());
-        assert!(validate_id("a/b").is_err());
-        assert!(validate_id("").is_err());
-        assert!(validate_id("ok-id").is_ok());
-    }
-}
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

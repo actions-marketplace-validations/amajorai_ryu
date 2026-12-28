@@ -1,6 +1,6 @@
 // apps/desktop/src/lib/api/news.ts
 //
-// Typed client for the Wire API (`/api/news/*`) — the
+// Typed client for the Wire API (`/api/news/*`), the
 // `public_mount` Core serves on behalf of the `ryu-news` sidecar. Field names
 // stay snake_case to match the sidecar's serde shapes exactly; the desktop never
 // renames them, because the companion frame reads the same JSON on the other side of
@@ -19,6 +19,9 @@
 
 import {
 	type AppRequestMethod,
+	type AppRequestValue,
+	type AppResponseValue,
+	type MountedAppPathInput,
 	mountedAppRequest,
 	resolveMountedAppPath,
 } from "./app-request.ts";
@@ -30,7 +33,7 @@ import type { ApiTarget } from "./client.ts";
 const NEWS_MOUNT = "/api/news";
 
 /** Methods the forwarder will issue. A closed set, mirroring `APP_CRUD_METHODS` in
- *  `@ryu/app-host/rpc` — the sidecar's router serves no others. */
+ *  `@ryu/app-host/rpc`, the sidecar's router serves no others. */
 const ALLOWED_METHODS: ReadonlySet<AppRequestMethod> = new Set([
 	"GET",
 	"POST",
@@ -43,7 +46,7 @@ export type NewsMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
 
 export interface NewsRequestInput {
 	/** JSON body. Omit for GET/DELETE. */
-	body?: unknown;
+	body?: AppRequestValue;
 	/** Defaults to `"GET"`. */
 	method?: NewsMethod;
 	/** Path RELATIVE to `/api/news`, leading slash included, query and all. */
@@ -54,20 +57,20 @@ export interface NewsRequestInput {
  * Validate a frame-supplied sub-path and return the full node path, or `null` when it
  * is not a path under the news mount.
  *
- * Exported so it can be tested directly — this is the check that decides whether a
+ * Exported so it can be tested directly, this is the check that decides whether a
  * capability-gated forwarder is a forwarder or an SSRF hole, and it should not be
  * reachable only through a React component.
  *
  * Rejects, in order: a non-string or one not starting with `/` (which covers every
  * absolute URL and every bare-relative path); a protocol-relative `//evil/x`, which a
  * URL parser resolves as a different HOST; a backslash, which some parsers treat as a
- * separator and others do not — the gap a traversal slips through; and anything that
+ * separator and others do not, the gap a traversal slips through; and anything that
  * does not RESOLVE under the mount once the WHATWG parser has had its say. That last
  * one is the important clause: matching the parser's output rather than blocklisting
  * `..` is what stops `%2e%2e` and its variants, which decode into dot segments only
  * AFTER a literal check would have run.
  */
-export function resolveNewsPath(path: unknown): string | null {
+export function resolveNewsPath(path: MountedAppPathInput): string | null {
 	return resolveMountedAppPath(NEWS_MOUNT, path);
 }
 
@@ -81,7 +84,7 @@ export function resolveNewsPath(path: unknown): string | null {
 export async function newsRequest(
 	target: ApiTarget,
 	input: NewsRequestInput
-): Promise<unknown> {
+): Promise<AppResponseValue> {
 	return await mountedAppRequest(target, input, {
 		allowedMethods: ALLOWED_METHODS,
 		invalidMethodMessage: (method) =>

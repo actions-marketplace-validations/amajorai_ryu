@@ -1,5 +1,7 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { Button } from "@ryu/ui/components/button.tsx";
+import { useFormatLocale } from "@ryu/ui/hooks/use-format-locale.ts";
 import { useRef, useState } from "react";
 import type { CatalogScanResult } from "../host.tsx";
 
@@ -11,6 +13,8 @@ export function AgentAuditPanel({
 	onOpenConversation?: (id: string) => void;
 	runAudit: () => Promise<CatalogScanResult>;
 }) {
+	const tl = useLiteralMessages();
+	const formatLocale = useFormatLocale();
 	const [result, setResult] = useState<CatalogScanResult | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [running, setRunning] = useState(false);
@@ -70,7 +74,7 @@ export function AgentAuditPanel({
 					data-testid="catalog-scan-error"
 					role="alert"
 				>
-					Agent audit failed: {error}
+					{tl("Agent audit failed: {error}", { error })}
 				</p>
 			) : null}
 			{result ? (
@@ -82,11 +86,13 @@ export function AgentAuditPanel({
 					<div className="flex flex-wrap items-center gap-2">
 						<span className="font-medium text-sm">
 							{assessment?.score == null
-								? "No advisory score"
-								: `${assessment.score}/100 advisory score`}
+								? tl("No advisory score")
+								: tl("{score}/100 advisory score", { score: assessment.score })}
 						</span>
 						<Badge variant="secondary">
-							{result.status === "complete" ? "Complete" : "Partial"}
+							{result.status === "complete"
+								? tl("Full audit")
+								: tl("Partial audit")}
 						</Badge>
 						{result.conversationId && onOpenConversation ? (
 							<Button
@@ -103,17 +109,22 @@ export function AgentAuditPanel({
 						) : null}
 						{assessment ? (
 							<span className="text-muted-foreground text-xs">
-								{assessment.confidence} confidence
+								{tl("{confidence} confidence", {
+									confidence: assessment.confidence,
+								})}
 							</span>
 						) : null}
 					</div>
 					<p className="break-words text-muted-foreground text-xs">
-						{result.agentId}
-						{result.model ? ` · ${result.model}` : ""}
-						{result.auditedAt
-							? ` · ${new Date(result.auditedAt).toLocaleString()}`
-							: ""}
-						. Static results are unchanged.
+						{tl("{auditDetails}. Static results are unchanged.", {
+							auditDetails: `${result.agentId}${
+								result.model ? ` · ${result.model}` : ""
+							}${
+								result.auditedAt
+									? ` · ${new Date(result.auditedAt).toLocaleString(formatLocale)}`
+									: ""
+							}`,
+						})}
 					</p>
 					{assessment ? (
 						<>
@@ -121,7 +132,7 @@ export function AgentAuditPanel({
 								{assessment.summary}
 							</p>
 							<h4 className="font-medium text-xs">Evidence</h4>
-							<ul className="list-disc space-y-1 pl-4 text-muted-foreground text-xs">
+							<ul className="list-disc space-y-1 ps-4 text-muted-foreground text-xs">
 								{assessment.evidence.map((item, index) => (
 									<li key={`${index}:${item}`}>{item}</li>
 								))}
@@ -131,7 +142,7 @@ export function AgentAuditPanel({
 								<ul className="space-y-2">
 									{assessment.recommendations.map((item, index) => (
 										<li
-											className="space-y-1 rounded-md bg-muted p-3 text-xs"
+											className="space-y-1 rounded-lg bg-muted p-3 text-xs"
 											key={`${index}:${item.action}`}
 										>
 											<div className="flex flex-wrap items-center gap-2">
@@ -150,7 +161,7 @@ export function AgentAuditPanel({
 							{assessment.limitations.length ? (
 								<>
 									<h4 className="font-medium text-xs">Limitations</h4>
-									<ul className="list-disc space-y-1 pl-4 text-muted-foreground text-xs">
+									<ul className="list-disc space-y-1 ps-4 text-muted-foreground text-xs">
 										{assessment.limitations.map((item, index) => (
 											<li key={`${index}:${item}`}>{item}</li>
 										))}

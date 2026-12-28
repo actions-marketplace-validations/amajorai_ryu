@@ -3,7 +3,7 @@
 // Apps and plugins share ONE Core lifecycle API: `POST /api/plugins/:id/{install,
 // enable,disable,uninstall}` is byte-identical for both, and `GET /api/plugins`
 // and `GET /api/plugins/catalog` already return both. "app" vs "plugin" is a
-// CATALOG CLASSIFICATION, not a second install path — so the only thing the CLI
+// CATALOG CLASSIFICATION, not a second install path, so the only thing the CLI
 // needs is a way to LABEL a row and FILTER a list, which is all this module does.
 // Nothing here branches the lifecycle, and nothing should ever start to.
 //
@@ -14,12 +14,14 @@
 // An APP ships a Companion UI surface; everything else is a plugin. It is
 // re-expressed here rather than imported because the shared helper lives in
 // `@ryu/marketplace`, a React/tsx package the tui does not (and must not) depend
-// on — a terminal binary that prints a table has no business pulling in a
+// on, a terminal binary that prints a table has no business pulling in a
 // component tree, `@ryu/ui`, and react-dom to do it. Core's `is_app` is the
 // upstream source of truth: if the derivation changes it changes there first and
 // every mirror, this one included, follows.
 
 import type { AppInfo, CatalogEntry } from "@ryuhq/core-client/plugins";
+import { z } from "zod";
+import { localize } from "./localizedText.ts";
 import { UsageError } from "./types.ts";
 
 /** What a registry item IS, for labelling/filtering only. */
@@ -39,15 +41,15 @@ const COMPANION_RUNNABLE_KIND = "companion";
  *  package, so it is read structurally off the pass-through wire object rather
  *  than by widening a type this unit cannot edit. Absent ⇒ an older wire, which
  *  is exactly the case the `kinds` fallback below exists for. */
-interface TypedCatalogEntry {
-	type?: AppKind;
-}
+const catalogClassificationSchema = z.object({
+	type: z.enum(["app", "plugin"]).optional().catch(undefined),
+});
 
 /** Classify a catalog entry. Prefers Core's explicit `type`; falls back to the
- *  legacy "ships a Companion runnable" derivation for wires that predate it —
+ *  legacy "ships a Companion runnable" derivation for wires that predate it,
  *  identical to the desktop's `e.type ? e.type === "app" : e.kinds.includes(…)`. */
 export function catalogEntryKind(entry: CatalogEntry): AppKind {
-	const explicit = (entry as CatalogEntry & TypedCatalogEntry).type;
+	const explicit = catalogClassificationSchema.parse(entry).type;
 	if (explicit) {
 		return explicit;
 	}
@@ -56,7 +58,7 @@ export function catalogEntryKind(entry: CatalogEntry): AppKind {
 
 /** Classify an INSTALLED item. `AppInfo` carries no `kinds`/`type` (it is the
  *  lifecycle view, not the catalog view), so this reads the manifest runnables it
- *  does carry — which is the very list Core derives both `kinds` and `type` from,
+ *  does carry, which is the very list Core derives both `kinds` and `type` from,
  *  so an installed row and its catalog row always agree. */
 export function installedAppKind(app: AppInfo): AppKind {
 	return app.runnables.some((r) => r.kind === COMPANION_RUNNABLE_KIND)
@@ -75,23 +77,13 @@ export function parseKindFilter(raw: string | null): KindFilter {
 		return raw;
 	}
 	throw new UsageError(
-		`Unknown --kind '${raw}'. Expected one of: app, plugin, all.`
+		localize("Unknown --kind '{kind}'. Expected one of: app, plugin, all.", {
+			kind: raw,
+		})
 	);
 }
 
 /** True when an item of `kind` survives `filter`. */
 export function matchesKind(filter: KindFilter, kind: AppKind): boolean {
 	return filter === "all" || filter === kind;
-}
-
-/** The noun for an empty-result message ("No apps installed." vs the unfiltered
- *  "No apps or plugins installed."), so the message names what was asked for. */
-export function kindFilterPlural(filter: KindFilter): string {
-	if (filter === "app") {
-		return "apps";
-	}
-	if (filter === "plugin") {
-		return "plugins";
-	}
-	return "apps or plugins";
 }

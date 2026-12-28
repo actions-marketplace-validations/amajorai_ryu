@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# One-image build of the Ryu open-core stack: ryu-core (Apache-2.0, :7980) and
+# One-image build of the Ryu open-core stack: ryu-core (AGPL-3.0, :7980) and
 # ryu-gateway (AGPL-3.0, :7981). This is what every one-click deploy button
 # (Render, Railway, DigitalOcean, Fly) and `docker compose` build from.
 #
@@ -40,7 +40,8 @@
 FROM rust:1-trixie AS builder
 
 # Core and Gateway build deps. cmake + a C/C++ toolchain are needed for Core's
-# vendored audio codec (audiopus_sys builds libopus via CMake); protobuf-compiler
+# vendored audio codec (`opusic-sys` builds libopus from source via CMake >= 3.16
+# and links it statically, so no system libopus); protobuf-compiler
 # for prost-build; libssl-dev + libdbus-1-dev + pkg-config for the rest. GitHub's
 # ubuntu runners ship cmake preinstalled, so the release workflow omits it; a
 # bare debian builder does not, so install it explicitly.
@@ -62,7 +63,10 @@ COPY . .
 # at all). They are still built by manifest path, matching the release workflow, but
 # the artifacts land in the WORKSPACE root /src/target/release — NOT
 # apps/<app>/target/release, which is where this stage used to copy from and does not
-# exist, so the build failed at the `cp`. Same note as release.yml's staging step.
+# exist, so the build failed at the `cp`. Same note as the release workflow's binaries staging step.
+# The public mirror ships this file WITHOUT the root Cargo.toml, so there each app
+# is its own root package; pinning CARGO_TARGET_DIR gives one output path in both
+# shapes.
 #
 # Core also needs its three shipped-but-not-default features: they are off in
 # `[features] default` to keep `cargo test`/`cargo check` lean, so a bare
@@ -70,14 +74,29 @@ COPY . .
 # inference and NO Silero VAD — each of which degrades silently at runtime. Mirrors
 # apps/core/package.json (`build`), release.yml and release-local.sh; keep all four
 # in sync. (Docker cannot reuse the package.json script: bun is not in this image.)
+ENV CARGO_TARGET_DIR=/src/target
+# The hosted Marketplace verifying key, compiled into Core via `option_env!`.
+# Optional: without it (and without the same variable at runtime) a release Core
+# refuses Marketplace installs instead of trusting the local Gateway's key.
+ARG RYU_MARKETPLACE_PUBLIC_KEY=
+ENV RYU_MARKETPLACE_PUBLIC_KEY=${RYU_MARKETPLACE_PUBLIC_KEY}
+# Core builds with the `ship-core` profile from apps/core/ship-core.toml (release
+# with ryu-core at opt-level 1 and no local thin LTO), because at plain release
+# settings its one rustc needs more than the 13 GiB a build host like build-1
+# gives it. It is a --config file, not a root Cargo.toml profile, so the public
+# mirror (which has no root Cargo.toml) builds the same Core.
 RUN cargo build --locked --release --manifest-path apps/gateway/Cargo.toml \
- && cargo build --locked --release --manifest-path apps/core/Cargo.toml \
+ && cargo build --locked --config apps/core/ship-core.toml --profile ship-core \
+      --manifest-path apps/core/Cargo.toml \
       --features sandbox-wasmtime,voice-parakeet,voice-vad \
- && cp target/release/ryu-gateway /usr/local/bin/ryu-gateway \
- && cp target/release/ryu-core /usr/local/bin/ryu-core
+ && cp /src/target/release/ryu-gateway /usr/local/bin/ryu-gateway \
+ && cp /src/target/ship-core/ryu-core /usr/local/bin/ryu-core
 
-# ---- runtime ------------------------------------------------------------------
-FROM debian:trixie-slim AS runtime
+# ---- runtime-base -------------------------------------------------------------
+# Everything the image needs except the two binaries, shared by both ways of
+# getting them: `runtime` (the default, compiles them in `builder`) and `prebuilt`
+# (packages binaries a CI runner already compiled). See the stages at the end.
+FROM debian:trixie-slim AS runtime-base
 
 # libstdc++6 is defensive cover for the `voice-parakeet` feature, which links ONNX
 # Runtime (C++) in. `ort` links its prebuilt copy STATICALLY — verified on macOS
@@ -87,12 +106,16 @@ FROM debian:trixie-slim AS runtime
 # libstdc++6 (it may, making this a no-op) and whether the Linux ORT static bundle
 # actually needs it. Listed anyway because the failure mode if it is missing is the
 # container refusing to start at all, and one apt name is cheap insurance.
+# libgomp1: the bundled llama-server (llama.cpp ubuntu-x64 build) links
+# libgomp.so.1 (OpenMP) and will not load without it. A scan of every ELF file in
+# that archive found it is the only system library slim lacks.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       libssl3 \
       libdbus-1-3 \
       libstdc++6 \
+      libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # The application is never a host administrator. Keep the runtime UID
@@ -103,8 +126,6 @@ RUN groupadd --gid 10001 ryu \
       --no-create-home --shell /usr/sbin/nologin ryu \
     && install -d -o 10001 -g 10001 -m 0750 /data
 
-COPY --from=builder /usr/local/bin/ryu-core /usr/local/bin/ryu-core
-COPY --from=builder /usr/local/bin/ryu-gateway /usr/local/bin/ryu-gateway
 COPY config/node-config.example.json /usr/share/ryu/node-config.example.json
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
@@ -133,3 +154,19 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 # Do not run Core as root. Docker Compose additionally drops all Linux
 # capabilities and enables a read-only root filesystem.
 USER 10001:10001
+
+# ---- prebuilt -----------------------------------------------------------------
+# CI path (the public hub's .github/workflows/images.yml): the runner compiles
+# Core + Gateway with its persistent cargo cache, stages the two binaries in
+# .docker-prebuilt/, and builds this target. A source change then recompiles
+# incrementally instead of from scratch inside Docker (~34 min cold), and the
+# `builder` stage is never run. Binaries must be linked against glibc <= trixie's.
+FROM runtime-base AS prebuilt
+COPY .docker-prebuilt/ryu-core .docker-prebuilt/ryu-gateway /usr/local/bin/
+
+# ---- runtime (default) ----------------------------------------------------------
+# Must stay the LAST stage: one-click deploy buttons and `docker compose` build
+# the default target, which compiles from source in `builder`.
+FROM runtime-base AS runtime
+COPY --from=builder /usr/local/bin/ryu-core /usr/local/bin/ryu-core
+COPY --from=builder /usr/local/bin/ryu-gateway /usr/local/bin/ryu-gateway

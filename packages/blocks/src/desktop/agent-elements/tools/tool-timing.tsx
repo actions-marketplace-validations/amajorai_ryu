@@ -1,3 +1,9 @@
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import {
+	type NativePropertyValue,
+	observeNativeOptionalProperty,
+} from "@ryu/ui/lib/native-optional-property.mjs";
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { formatTime } from "@ryu/ui/lib/timezone.ts";
 import {
 	createContext,
@@ -8,6 +14,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { formatDurationParts, formatDurationUnit } from "../locale-format.ts";
 
 /**
  * Per-tool-call timing, the row-level counterpart to the whole-turn duration in
@@ -22,11 +29,11 @@ import {
  * conversation shows the SAME duration the user watched live.
  *
  * The older mount-based clock is kept as a fallback for parts that carry no
- * stamp — an older Core, or any producer that has not been taught to stamp. Its
+ * stamp: an older Core, or any producer that has not been taught to stamp. Its
  * limitation is the reason the server stamp exists: a row's own mount can only
  * time a call this client actually watched run, so reopening a conversation
  * re-mounts finished rows. `isRunning` starting false is what stops that
- * fallback from displaying a running timer on a call that completed days ago —
+ * fallback from displaying a running timer on a call that completed days ago,
  * at the cost of showing nothing at all for it. With a stamp, there is no such
  * cost.
  *
@@ -62,13 +69,13 @@ export interface ToolTimingSource {
  * sits under a dozen tool components (Bash, Edit, Todo, MCP, generic, …), and
  * every one of them would otherwise have to forward a value none of them use.
  * Nested subagent rows render their OWN parts, so they re-provide rather than
- * inherit — see `subagent-tool.tsx`.
+ * inherit. See `subagent-tool.tsx`.
  */
 const ToolTimingContext = createContext<ToolTimingSource | null>(null);
 
 /** A finite, non-negative epoch stamp, or undefined. */
-function finiteMs(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0
+function finiteMs(value: NativePropertyValue): number | undefined {
+	return isNativeNumber(value) && Number.isFinite(value) && value >= 0
 		? value
 		: undefined;
 }
@@ -78,24 +85,30 @@ function finiteMs(value: unknown): number | undefined {
  *
  * Returns null when the part carries none, which is the signal to fall back to
  * the mount clock. A `completedAt` that precedes `startedAt` is dropped rather
- * than rendered as a negative duration — a wall clock can step backwards mid
+ * than rendered as a negative duration, because a wall clock can step backwards mid
  * call (an NTP correction), and Core already floors its own `durationMs`.
  */
-export function readToolTiming(part: unknown): ToolTimingSource | null {
-	const meta = (part as { callProviderMetadata?: Record<string, unknown> })
-		?.callProviderMetadata?.ryu as Record<string, unknown> | undefined;
-	const startedAt = finiteMs(meta?.startedAt);
+export function readToolTiming<Part>(part: Part): ToolTimingSource | null {
+	const meta = observeNativeOptionalProperty(
+		observeNativeOptionalProperty(part, "callProviderMetadata"),
+		"ryu"
+	);
+	const startedAt = finiteMs(observeNativeOptionalProperty(meta, "startedAt"));
 	if (startedAt === undefined) {
 		return null;
 	}
-	const completedAt = finiteMs(meta?.completedAt);
+	const completedAt = finiteMs(
+		observeNativeOptionalProperty(meta, "completedAt")
+	);
 	if (completedAt === undefined || completedAt < startedAt) {
 		return { startedAt };
 	}
 	return {
 		startedAt,
 		completedAt,
-		durationMs: finiteMs(meta?.durationMs) ?? completedAt - startedAt,
+		durationMs:
+			finiteMs(observeNativeOptionalProperty(meta, "durationMs")) ??
+			completedAt - startedAt,
 	};
 }
 
@@ -105,12 +118,12 @@ export function readToolTiming(part: unknown): ToolTimingSource | null {
  * Always renders its children, stamp or not: a part with no stamp provides null,
  * which puts `ToolTiming` back on the mount clock.
  */
-export function ToolTimingProvider({
+export function ToolTimingProvider<Part>({
 	part,
 	children,
 }: {
 	children: ReactNode;
-	part: unknown;
+	part: Part;
 }) {
 	const timing = useMemo(() => readToolTiming(part), [part]);
 	return (
@@ -134,18 +147,21 @@ export function formatToolDuration(ms: number): string {
 		return "";
 	}
 	if (ms < SUB_SECOND_CUTOFF_MS) {
-		return `${Math.round(ms)}ms`;
+		return formatDurationUnit(Math.round(ms), "millisecond");
 	}
 	if (ms < TEN_SECONDS_MS) {
-		return `${(ms / MS_PER_SECOND).toFixed(1)}s`;
+		return formatDurationUnit(ms / MS_PER_SECOND, "second", 1);
 	}
 	const totalSeconds = Math.round(ms / MS_PER_SECOND);
 	if (totalSeconds < SECONDS_PER_MINUTE) {
-		return `${totalSeconds}s`;
+		return formatDurationParts([[totalSeconds, "second"]]);
 	}
 	const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
 	const seconds = totalSeconds % SECONDS_PER_MINUTE;
-	return `${minutes}m ${seconds}s`;
+	return formatDurationParts([
+		[minutes, "minute"],
+		[seconds, "second"],
+	]);
 }
 
 /** Wall-clock time of day, the form a start stamp is readable in. */
@@ -156,13 +172,13 @@ export function formatToolClock(epochMs: number, withSeconds = false): string {
 	return formatTime(epochMs, {
 		hour: "2-digit",
 		minute: "2-digit",
-		...(withSeconds ? { second: "2-digit" } : {}),
+		...(withSeconds ? { second: "2-digit" } : undefined),
 	});
 }
 
 /**
  * Elapsed milliseconds for one tool call, live while it runs and frozen once it
- * finishes. Returns null when there is nothing honest to show — either the call
+ * finishes. Returns null when there is nothing honest to show: either the call
  * was already complete on mount (see the note above), or it never ran.
  *
  * `startedAt` anchors the count to Core's stamp when there is one, so a row that
@@ -197,6 +213,7 @@ export function useToolElapsed(
 
 /** What the badge should say, resolved from the stamp and the running flag. */
 function resolveLabel(
+	tl: LiteralMessage,
 	timing: ToolTimingSource | null,
 	isRunning: boolean,
 	elapsedMs: number | null
@@ -207,7 +224,10 @@ function resolveLabel(
 		if (timing.durationMs !== undefined) {
 			return {
 				label: formatToolDuration(timing.durationMs),
-				title: `Started ${startedClock} · took ${formatToolDuration(timing.durationMs)}`,
+				title: tl("Started {startedClock} · took {duration}", {
+					duration: formatToolDuration(timing.durationMs),
+					startedClock,
+				}),
 			};
 		}
 		// Still running: tick against Core's start, so a row that mounts mid-call
@@ -215,7 +235,7 @@ function resolveLabel(
 		if (isRunning && elapsedMs !== null) {
 			return {
 				label: formatToolDuration(elapsedMs),
-				title: `Running · started ${startedClock}`,
+				title: tl("Running · started {startedClock}", { startedClock }),
 			};
 		}
 		// Opened, never closed, not running. THE case this feature exists for: a
@@ -223,8 +243,10 @@ function resolveLabel(
 		// that separates them afterwards. Rendered as a time of day, not a
 		// duration, so it cannot be misread as "this call took 14 hours".
 		return {
-			label: `started ${formatToolClock(timing.startedAt)}`,
-			title: `Never completed · started ${startedClock}`,
+			label: tl("started {startedClock}", {
+				startedClock: formatToolClock(timing.startedAt),
+			}),
+			title: tl("Never completed · started {startedClock}", { startedClock }),
 		};
 	}
 	// Unstamped part: mount clock only, which by construction has nothing to say
@@ -247,9 +269,10 @@ export function ToolTiming({
 	className?: string;
 	isRunning: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const timing = useContext(ToolTimingContext);
 	const elapsedMs = useToolElapsed(isRunning, timing?.startedAt);
-	const resolved = resolveLabel(timing, isRunning, elapsedMs);
+	const resolved = resolveLabel(tl, timing, isRunning, elapsedMs);
 	if (!resolved) {
 		return null;
 	}
@@ -260,7 +283,7 @@ export function ToolTiming({
 			aria-live={isRunning ? "off" : undefined}
 			className={
 				className ??
-				"shrink-0 whitespace-nowrap font-normal text-muted-foreground/60 text-xs tabular-nums"
+				"shrink-0 whitespace-nowrap font-normal text-muted-foreground/70 text-xs tabular-nums"
 			}
 			title={resolved.title}
 		>

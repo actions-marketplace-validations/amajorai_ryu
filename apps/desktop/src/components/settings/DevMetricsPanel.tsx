@@ -3,7 +3,7 @@
 //
 // It exists because "the chat felt slow" is unactionable and "first token took
 // 9s, the stream took 400ms" is a diagnosis. The two tables split exactly along
-// that line — turns first (what the user felt), then the API calls underneath.
+// that line, turns first (what the user felt), then the API calls underneath.
 
 import { Button } from "@ryu/ui/components/button.tsx";
 import { toast } from "@ryu/ui/components/sileo.tsx";
@@ -52,7 +52,11 @@ function Stat({ label, value }: { label: string; value: string }) {
 	return (
 		<div className="flex min-w-0 flex-col gap-0.5">
 			<span className="font-medium text-sm tabular-nums">{value}</span>
-			<span className="truncate text-[11px] text-muted-foreground">
+			<span
+				className="truncate text-muted-foreground text-xs"
+				data-slot="stat-label"
+				title={label}
+			>
 				{label}
 			</span>
 		</div>
@@ -129,9 +133,7 @@ export function DevMetricsPanel() {
 
 			{recentTurns.length > 0 ? (
 				<SettingsCard>
-					<p className="mb-2 font-medium text-foreground/70 text-xs">
-						Recent turns
-					</p>
+					<p className="mb-2 text-detail text-muted-foreground">Recent turns</p>
 					<div className="overflow-x-auto">
 						<table className="w-full text-xs">
 							<thead className="text-muted-foreground">
@@ -149,7 +151,7 @@ export function DevMetricsPanel() {
 							<tbody className="tabular-nums">
 								{recentTurns.map((turn) => (
 									<tr
-										className="border-border/50 border-t"
+										className="border-border border-t"
 										key={`${turn.at}-${turn.ms}`}
 									>
 										<td className="py-1 pr-3">{formatTime(turn.at)}</td>
@@ -177,11 +179,11 @@ export function DevMetricsPanel() {
 			) : null}
 
 			<SettingsCard>
-				<p className="mb-2 font-medium text-foreground/70 text-xs">
+				<p className="mb-2 text-detail text-muted-foreground">
 					Core API calls — slowest first
 				</p>
 				{httpStats.length === 0 ? (
-					<p className="text-muted-foreground text-xs">
+					<p className="text-detail text-muted-foreground">
 						Nothing recorded yet. Use the app for a moment and this fills in.
 					</p>
 				) : (
@@ -199,8 +201,11 @@ export function DevMetricsPanel() {
 							</thead>
 							<tbody className="tabular-nums">
 								{httpStats.slice(0, 15).map((stat) => (
-									<tr className="border-border/50 border-t" key={stat.path}>
-										<td className="max-w-[22rem] truncate py-1 pr-3 font-mono">
+									<tr className="border-border border-t" key={stat.path}>
+										<td
+											className="max-w-[22rem] truncate py-1 pr-3 font-mono"
+											title={stat.path}
+										>
 											{stat.path}
 										</td>
 										<td className="py-1 pr-3 text-right">

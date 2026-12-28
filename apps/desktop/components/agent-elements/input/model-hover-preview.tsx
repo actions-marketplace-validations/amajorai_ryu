@@ -12,20 +12,21 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { formatCount, formatCurrency } from "@ryu/ui/lib/number-format.ts";
-import { cn } from "@ryu/ui/lib/utils";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import type { ModelInsight } from "@/src/lib/api/model-insight.ts";
 
 type Modality = "text" | "image" | "pdf" | "video" | "audio";
 
-const MODALITY_META: Record<Modality, { icon: IconSvgElement; label: string }> =
-	{
-		text: { icon: TextFontIcon, label: "Text" },
-		image: { icon: Image01Icon, label: "Image" },
-		pdf: { icon: Pdf01Icon, label: "PDF" },
-		video: { icon: Video01Icon, label: "Video" },
-		audio: { icon: AudioWave01Icon, label: "Audio" },
-	};
+const MODALITY_META = {
+	text: { icon: TextFontIcon, label: "Text" },
+	image: { icon: Image01Icon, label: "Image" },
+	pdf: { icon: Pdf01Icon, label: "PDF" },
+	video: { icon: Video01Icon, label: "Video" },
+	audio: { icon: AudioWave01Icon, label: "Audio" },
+} satisfies Record<Modality, { icon: IconSvgElement; label: string }>;
 
 const KNOWN_MODALITIES = new Set<string>(Object.keys(MODALITY_META));
 
@@ -58,18 +59,22 @@ function ScoreBar({
 	score: number | null | undefined;
 	hint?: string | null;
 }) {
+	const tl = useLiteralMessages();
 	const value =
-		typeof score === "number" && Number.isFinite(score) && score >= 1
+		isNativeNumber(score) && Number.isFinite(score) && score >= 1
 			? Math.min(score, 5)
 			: null;
 	const filledPips = value === null ? 0 : Math.round(value);
-	const scoreLabel =
-		value === null
-			? `${label}: unknown`
-			: `${label}: ${formatScore(value)} of 5${hint ? `, ${hint}` : ""}`;
+	let scoreLabel = tl("{label}: unknown", { label });
+	if (value !== null) {
+		const score = formatScore(value);
+		scoreLabel = hint
+			? tl("{label}: {score} of 5, {hint}", { hint, label, score })
+			: tl("{label}: {score} of 5", { label, score });
+	}
 	return (
 		<div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-3">
-			<span className="flex min-w-0 items-center gap-1 font-medium text-[11px] text-muted-foreground">
+			<span className="flex min-w-0 items-center gap-1 font-medium text-muted-foreground text-xs">
 				{icon ? (
 					<HugeiconsIcon
 						aria-hidden="true"
@@ -120,11 +125,11 @@ function ModalityRow({
 	}
 	return (
 		<div className="flex flex-wrap items-center gap-1.5">
-			<span className="text-[11px] text-muted-foreground">Modalities</span>
+			<span className="text-muted-foreground text-xs">Modalities</span>
 			<div className="flex flex-wrap items-center gap-1">
 				{inMods.map((m) => (
 					<span
-						className="inline-flex items-center gap-1 rounded-md bg-foreground/8 px-1.5 py-0.5 text-[10px] text-foreground/80"
+						className="inline-flex items-center gap-1 rounded-md bg-foreground/8 px-1.5 py-0.5 text-foreground/80 text-xs"
 						key={`in-${m}`}
 						title={MODALITY_META[m].label}
 					>
@@ -132,10 +137,10 @@ function ModalityRow({
 						{MODALITY_META[m].label}
 					</span>
 				))}
-				<span className="text-[10px] text-muted-foreground">→</span>
+				<span className="text-muted-foreground text-xs">→</span>
 				{outMods.map((m) => (
 					<span
-						className="inline-flex items-center gap-1 rounded-md bg-foreground/8 px-1.5 py-0.5 text-[10px] text-foreground/80"
+						className="inline-flex items-center gap-1 rounded-md bg-foreground/8 px-1.5 py-0.5 text-foreground/80 text-xs"
 						key={`out-${m}`}
 						title={MODALITY_META[m].label}
 					>
@@ -151,29 +156,25 @@ function ModalityRow({
 /**
  * Compact model insight card for the agent/model picker hover.
  * Stacked five-pip score bars (speed / intelligence / cost / context) plus price,
- * context tokens, and modality chips — filled from Core's insight cascade.
+ * context tokens, and modality chips, filled from Core's insight cascade.
  */
 export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
-	const inputPrice =
-		typeof insight.costInputPer1m === "number"
-			? formatUsdPer1m(insight.costInputPer1m)
-			: null;
-	const outputPrice =
-		typeof insight.costOutputPer1m === "number"
-			? formatUsdPer1m(insight.costOutputPer1m)
-			: null;
-	const contextHint =
-		typeof insight.contextTokens === "number"
-			? formatTokens(insight.contextTokens)
-			: null;
-	const speedHint =
-		typeof insight.outputTokensPerSecond === "number"
-			? `${Math.round(insight.outputTokensPerSecond)} tok/s`
-			: null;
-	const intelHint =
-		typeof insight.intelligenceIndex === "number"
-			? insight.intelligenceIndex.toFixed(0)
-			: null;
+	const tl = useLiteralMessages();
+	const inputPrice = isNativeNumber(insight.costInputPer1m)
+		? formatUsdPer1m(insight.costInputPer1m)
+		: null;
+	const outputPrice = isNativeNumber(insight.costOutputPer1m)
+		? formatUsdPer1m(insight.costOutputPer1m)
+		: null;
+	const contextHint = isNativeNumber(insight.contextTokens)
+		? formatTokens(insight.contextTokens)
+		: null;
+	const speedHint = isNativeNumber(insight.outputTokensPerSecond)
+		? `${Math.round(insight.outputTokensPerSecond)} tok/s`
+		: null;
+	const intelHint = isNativeNumber(insight.intelligenceIndex)
+		? insight.intelligenceIndex.toFixed(0)
+		: null;
 	const costHint =
 		inputPrice && outputPrice
 			? `${inputPrice} / ${outputPrice}`
@@ -188,11 +189,11 @@ export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
 						icon={SparklesIcon}
 					/>
 					<div className="min-w-0 flex-1">
-						<p className="truncate font-medium text-[13px] leading-tight">
+						<p className="text-(length:--text-detail) truncate font-medium leading-tight">
 							{insight.name}
 						</p>
 						{insight.description ? (
-							<p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground leading-snug">
+							<p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
 								{insight.description}
 							</p>
 						) : null}
@@ -200,30 +201,34 @@ export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
 				</div>
 			</div>
 
-			<div className="flex flex-col gap-2.5 border-border/40 border-t pt-3">
-				<ScoreBar hint={speedHint} label="Speed" score={insight.scoreSpeed} />
+			<div className="flex flex-col gap-2.5 border-border border-t pt-3">
+				<ScoreBar
+					hint={speedHint}
+					label={tl("Speed")}
+					score={insight.scoreSpeed}
+				/>
 				<ScoreBar
 					hint={intelHint}
-					label="Intelligence"
+					label={tl("Intelligence")}
 					score={insight.scoreIntelligence}
 				/>
 				<ScoreBar
 					hint={costHint}
 					icon={DollarCircleIcon}
-					label="Cost"
+					label={tl("Cost")}
 					score={insight.scoreCost}
 				/>
 				<ScoreBar
 					hint={contextHint}
-					label="Context"
+					label={tl("Context")}
 					score={insight.scoreContext}
 				/>
 			</div>
 
 			{(inputPrice || outputPrice || contextHint) && (
-				<div className="flex flex-col gap-1 border-border/40 border-t pt-2">
+				<div className="flex flex-col gap-1 border-border border-t pt-2">
 					{(inputPrice || outputPrice) && (
-						<div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+						<div className="flex items-center gap-1.5 text-muted-foreground text-xs">
 							<HugeiconsIcon
 								className="size-3 shrink-0"
 								icon={DollarCircleIcon}
@@ -231,14 +236,14 @@ export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
 							<span className="font-mono tabular-nums">
 								{inputPrice ? (
 									<>
-										In {inputPrice}
+										{tl("In {inputPrice}", { inputPrice })}
 										<span className="text-muted-foreground/70"> /1M</span>
 									</>
 								) : null}
 								{inputPrice && outputPrice ? " · " : null}
 								{outputPrice ? (
 									<>
-										Out {outputPrice}
+										{tl("Out {outputPrice}", { outputPrice })}
 										<span className="text-muted-foreground/70"> /1M</span>
 									</>
 								) : null}
@@ -246,13 +251,15 @@ export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
 						</div>
 					)}
 					{contextHint ? (
-						<div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+						<div className="flex items-center gap-1.5 text-muted-foreground text-xs">
 							<HugeiconsIcon className="size-3 shrink-0" icon={FlashIcon} />
 							<span>
-								{contextHint} context
-								{typeof insight.maxOutputTokens === "number"
-									? ` · ${formatTokens(insight.maxOutputTokens)} out`
-									: null}
+								{isNativeNumber(insight.maxOutputTokens)
+									? tl("{contextHint} context · {maxOutput} out", {
+											contextHint,
+											maxOutput: formatTokens(insight.maxOutputTokens),
+										})
+									: tl("{contextHint} context", { contextHint })}
 							</span>
 						</div>
 					) : null}
@@ -264,10 +271,10 @@ export function ModelHoverPreview({ insight }: { insight: ModelInsight }) {
 				outputs={insight.modalitiesOutput}
 			/>
 
-			<p className="text-[10px] text-muted-foreground/70">
+			<p className="text-muted-foreground/70 text-xs">
 				{insight.source === "openrouter"
 					? "Current OpenRouter transaction price"
-					: `via ${insight.source}`}
+					: tl("via {source}", { source: insight.source })}
 				{insight.aaMatchedName ? ` · AA: ${insight.aaMatchedName}` : null}
 			</p>
 		</div>

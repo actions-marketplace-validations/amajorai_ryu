@@ -1,15 +1,22 @@
 # Licensing
 
-This repository is **open-core** and multi-licensed. Root and unit-level `LICENSE` files
-govern the public projection; this document summarizes the boundary.
+This repository is **open-core** and multi-licensed. This document summarizes the boundary; it
+does not replace the licence declarations it is built from. For each unit, the table follows the
+unit's own `LICENSE` file where it has one; otherwise the SPDX `license` field in its package
+manifest (`Cargo.toml` or `package.json`); otherwise the root `LICENSE` (Apache-2.0).
 
 ## Open source
 
 | License | Units |
 |---|---|
-| **Apache-2.0** | `apps/{core,cli}`, `crates/{core,ghost}/*`, and the OSS Ghost, Shadow, SDK, and Raycast satellites |
-| **AGPL-3.0** | `apps/gateway` |
+| **Apache-2.0** | `apps/{cli,plugins}`, `crates/{core,ghost}/*`, `crates/gateway/credentials` (`ryu-gw-credentials`, whose `Cargo.toml` declares `license = "Apache-2.0"`), `packages/{client,services,services-cli,core-client,protocol,config}`, and the OSS Ghost, Shadow, and SDK satellites |
+| **AGPL-3.0** | `apps/gateway` (its `LICENSE` file is the AGPL-3.0 text) and every other `crates/gateway/*` crate, each of which declares `license = "AGPL-3.0-only"` in its `Cargo.toml` and has no `LICENSE` file of its own; and `apps/core` (`AGPL-3.0-only` since 5 December 2026, because it links `ryu-gw-providers`, `ryu-gw-router` and `ryu-gw-contracts`; earlier Core releases stay Apache-2.0) |
 | **MIT** | `amajorai/ryu-raycast` satellite (not included in this hub) |
+
+Other open-source paths in this repository (for example `apps/{skills,mcp}`, `.agents/plugins`,
+`packages/github-action`, `registry`, and `tools/toolsmith`) fall under the root Apache-2.0
+`LICENSE` unless a subdirectory `LICENSE` says otherwise; `vendor/genai` keeps its upstream
+MIT OR Apache-2.0 licence.
 
 ## Commercial (source-available — NOT open source)
 
@@ -20,14 +27,24 @@ Governed by [`LICENSE-COMMERCIAL.md`](./LICENSE-COMMERCIAL.md).
 | `apps/desktop` | The Ryu desktop application |
 | `apps/island` | The Island companion |
 | `packages/{ui,blocks,settings,command,hotkeys,app-host,marketplace}` | The shared UI layer both are built from |
-| `packages/auth` | Shared auth client/config used by those surfaces |
+| `packages/{auth,step-up}` | Shared auth client/config and the step-up ("confirm it's you") client used by those surfaces |
 | `packages/env` | Server/environment configuration shared by the source-available layer |
+| `packages/{assistant-widget,browser-local-ai}` | The reusable assistant surface and its browser-local inference |
+| `packages/i18n` | The language-pack validator, catalog, and provider used by Desktop and Island. The copy in this repository is source-available; the same package is also published in [`amajorai/ryu-sdk`](https://github.com/amajorai/ryu-sdk), where that hub's Apache-2.0 licence applies |
+| `packages/portable-packages` | The package validate/import/export implementation used by the public CLI |
+| `packages/workbench` | The tab and split-view workbench model and reducer used by Desktop |
 
 These are published so you can **read, audit, build locally, and contribute** —
 not so you can ship them. Production use requires an official binary;
 redistribution, hosted resale, and competing products are not permitted.
 
 **Source-available is not open source.** Visibility grants no open-source rights.
+
+## Official apps (end-user license)
+
+The official Ryu apps (desktop, Island, mobile) are **free for personal use** under
+[`EULA.md`](./EULA.md). Team and organisation use needs a paid plan. The code of the paid
+team features is closed and is not part of this repository.
 
 ## Trademarks
 

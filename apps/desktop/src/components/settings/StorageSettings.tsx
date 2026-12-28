@@ -5,38 +5,27 @@
 // orchestrated by the `migrate_data_folder` / `import_data_folder` Tauri
 // commands, which restart the app to apply).
 
-import {
-	AlertDialog,
-	AlertDialogAction,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle,
-} from "@ryu/ui/components/alert-dialog";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { sileo } from "sileo";
+import { getRyuStatus, startRyuCore } from "@/lib/tauri-bridge.ts";
 import {
-	SettingsCard,
 	SettingsGroup,
 	SettingsItem,
 	SettingsSection,
 } from "@/src/components/settings/shared/settings-items.tsx";
 import { useAppSurface } from "@/src/contexts/app-surface-context.tsx";
-import { useActiveNodeGetter } from "@/src/hooks/useActiveNode.ts";
-import { toTarget } from "@/src/lib/api/client.ts";
+import { toastActionError } from "@/src/lib/action-error.ts";
 import {
 	type DataPathInfo,
 	exportDataPath,
 	getDataPath,
 	resetDataPath,
 	switchDataPath,
-	type ValidateResult,
 	validateDataPath,
 } from "@/src/lib/api/data-path.ts";
 import {
@@ -44,39 +33,37 @@ import {
 	type ParseCapability,
 } from "@/src/lib/api/documents.ts";
 import { formatBytes, NODE_UPLOAD_MAX_BYTES } from "@/src/lib/api/spaces.ts";
+import {
+	DataPathRefusal,
+	dataPathActionErrorText,
+	dataPathValidationText,
+} from "@/src/lib/data-path-error.ts";
+import { fsCommandErrorText } from "@/src/lib/fs-command-error.ts";
 import { listenWhenReady } from "@/src/lib/tauri-ready.ts";
 import { NodeBackupSettings } from "./BackupSettings.tsx";
-
-/** Profiles a copy can target.
- *
- *  Mirrors the non-release rows of `PROFILE_PORT_OFFSETS`
- *  (apps/core/src/profile.rs) — the profiles that have their own port offset, data
- *  dir and keychain slot. `release` is deliberately absent: copying INTO your
- *  primary profile is a restore, which belongs to Backup & restore where it is
- *  guarded accordingly. */
-const PROFILE_COPY_TARGETS = ["dev", "canary", "nightly", "beta"] as const;
-
-function humanBytes(n: number): string {
-	const units = ["B", "KB", "MB", "GB", "TB"];
-	let v = n;
-	let i = 0;
-	while (v >= 1024 && i < units.length - 1) {
-		v /= 1024;
-		i += 1;
-	}
-	return `${v.toFixed(1)} ${units[i]}`;
-}
-
-interface PickedTarget {
-	path: string;
-	validation: ValidateResult;
-}
+import { DataFolderSection } from "./StorageSettings-data-folder-section.tsx";
+import {
+	ExportBackupDialog,
+	ProfileCopyDialog,
+	RestoreBackupDialog,
+} from "./StorageSettings-dialogs.tsx";
+import {
+	humanBytes,
+	type PickedTarget,
+	type ProgressState,
+	useSelectedNodeTarget,
+} from "./StorageSettings-model.ts";
+import {
+	NativeStorageSections,
+	renderChangeLocationBody,
+} from "./StorageSettings-native-sections.tsx";
+import { exportPassphraseErrorText } from "./StorageSettings-passphrase.ts";
 
 /**
  * The node's upload ceiling. Read-only, and read FROM THE NODE.
  *
  * It lives on the Storage tab because it is a fact about what this machine will
- * accept onto its own disk — the same subject as the data folder above it. It
+ * accept onto its own disk, the same subject as the data folder above it. It
  * used to be a card on a separate "Document parsing" tab, which also carried a
  * second copy of the `document.parse` provider picker; that picker is the node
  * dropdown's Toolkits row, the same generic surface every other swappable
@@ -88,9 +75,9 @@ interface PickedTarget {
  * It once printed `MAX_FILE_BYTES` (200 MiB) as "Maximum file in a Space", a
  * promise the node would not keep twice over: that constant named a route no
  * surface in this app calls, and the route could not have honoured it anyway
- * (registered with no `DefaultBodyLimit`, so axum's implicit 2 MiB cut in first —
+ * (registered with no `DefaultBodyLimit`, so axum's implicit 2 MiB cut in first,
  * and its body is base64, so the true ceiling was ~1.5 MiB of file). Every upload
- * a user can perform — chat attachment, editor paste, `ui.uploadFile` — goes to
+ * a user can perform (chat attachment, editor paste, `ui.uploadFile`) goes to
  * `POST /api/uploads` and stops at {@link NODE_UPLOAD_MAX_BYTES}, 32 MiB.
  *
  * Core has since converged the two (`MAX_FILE_BYTES = uploads::MAX_UPLOAD_BYTES`,
@@ -102,15 +89,16 @@ interface PickedTarget {
  * when it is used.
  */
 function UploadCeilingSection() {
-	const getNode = useActiveNodeGetter();
+	const target = useSelectedNodeTarget();
 	const [capability, setCapability] = useState<ParseCapability | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
+		setCapability(null);
 		// Failure-tolerant: this probes the bound parse sidecar (2s budget, and it
 		// never wakes a sleeping one), so it is allowed to come back empty without
 		// taking the Storage tab down with it.
-		fetchParseCapability(toTarget(getNode()))
+		fetchParseCapability(target)
 			.then((next) => {
 				if (!cancelled) {
 					setCapability(next);
@@ -124,7 +112,7 @@ function UploadCeilingSection() {
 		return () => {
 			cancelled = true;
 		};
-	}, [getNode]);
+	}, [target]);
 
 	const reported = capability?.maxInputBytes ?? 0;
 	const limit = reported > 0 ? reported : NODE_UPLOAD_MAX_BYTES;
@@ -153,15 +141,14 @@ function UploadCeilingSection() {
 	);
 }
 
-interface ProgressState {
-	copied: number;
-	phase: string;
-	total: number;
-}
-
 export function StorageSettings() {
 	const { canUseNativeShell } = useAppSurface();
-	const getNode = useActiveNodeGetter();
+	const tl = useLiteralMessages();
+	const target = useSelectedNodeTarget();
+	// The node this tab currently speaks for. Async results captured for an
+	// earlier node compare against it and are dropped once it has moved on.
+	const targetRef = useRef(target);
+	targetRef.current = target;
 	const [info, setInfo] = useState<DataPathInfo | null>(null);
 	const [picked, setPicked] = useState<PickedTarget | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -170,22 +157,36 @@ export function StorageSettings() {
 	);
 	const [progress, setProgress] = useState<ProgressState | null>(null);
 	const [pendingRestore, setPendingRestore] = useState<string | null>(null);
+	const [restorePassphrase, setRestorePassphrase] = useState("");
+	const [exportDialogOpen, setExportDialogOpen] = useState(false);
+	const [exportPassphrase, setExportPassphrase] = useState("");
+	const [exportConfirm, setExportConfirm] = useState("");
 	const [loadFailed, setLoadFailed] = useState(false);
 
 	const refresh = useCallback(() => {
 		setLoadFailed(false);
-		getDataPath(toTarget(getNode()))
+		getDataPath(target)
 			.then((next) => {
+				if (targetRef.current !== target) {
+					return;
+				}
 				setInfo(next);
 				setLoadFailed(false);
 			})
 			.catch(() => {
+				if (targetRef.current !== target) {
+					return;
+				}
 				setInfo(null);
 				setLoadFailed(true);
 			});
-	}, [getNode]);
+	}, [target]);
 
 	useEffect(() => {
+		// A folder picked and validated on one node is no authority to switch
+		// another, and the shown location belongs to the node it was read from.
+		setInfo(null);
+		setPicked(null);
 		refresh();
 	}, [refresh]);
 
@@ -206,18 +207,28 @@ export function StorageSettings() {
 			});
 		});
 		return () => {
+			// A subscription that never attached has nothing to tear down.
 			unlisten.then((fn) => fn()).catch(() => undefined);
 		};
 	}, [canUseNativeShell]);
 
 	const pickFolder = useCallback(async () => {
 		const selected = await open({ directory: true, multiple: false });
-		if (typeof selected !== "string") {
+		if (!isNativeText(selected)) {
 			return;
 		}
-		const validation = await validateDataPath(toTarget(getNode()), selected);
-		setPicked({ path: selected, validation });
-	}, [getNode]);
+		const validation = await validateDataPath(target, selected);
+		if (targetRef.current !== target) {
+			return;
+		}
+		// Core's reason is English; show the coded sentence in the UI language.
+		setPicked({
+			path: selected,
+			validation: validation.ok
+				? validation
+				: { ...validation, error: dataPathValidationText(validation, tl) },
+		});
+	}, [target, tl]);
 
 	const doMigrate = useCallback(async () => {
 		if (!picked) {
@@ -230,7 +241,7 @@ export function StorageSettings() {
 			total: picked.validation.source_size_bytes,
 		});
 		try {
-			// Resolves only on failure — on success the app restarts.
+			// Resolves only on failure, on success the app restarts.
 			await invoke("migrate_data_folder", {
 				to: picked.path,
 				moveSource: false,
@@ -238,9 +249,18 @@ export function StorageSettings() {
 		} catch (e) {
 			setBusy(false);
 			setProgress(null);
-			sileo.error({ title: "Relocation failed", description: String(e) });
+			sileo.error({
+				title: "Relocation failed",
+				description: fsCommandErrorText(
+					e,
+					tl,
+					tl(
+						"Ryu couldn't copy the data folder. Your current data folder is still in use."
+					)
+				),
+			});
 		}
-	}, [picked]);
+	}, [picked, tl]);
 
 	const doSwitch = useCallback(async () => {
 		if (!picked) {
@@ -248,422 +268,232 @@ export function StorageSettings() {
 		}
 		setBusy(true);
 		try {
-			const res = await switchDataPath(toTarget(getNode()), picked.path);
+			const res = await switchDataPath(target, picked.path);
 			if (!res.ok) {
-				throw new Error(res.error ?? "switch failed");
+				throw new DataPathRefusal(res);
 			}
 			await relaunch();
 		} catch (e) {
 			setBusy(false);
-			sileo.error({ title: "Could not switch folder", description: String(e) });
+			sileo.error({
+				title: "Could not switch folder",
+				description: dataPathActionErrorText("switch", e, tl),
+			});
 		}
-	}, [getNode, picked]);
+	}, [target, picked, tl]);
 
 	const doReset = useCallback(async () => {
 		setBusy(true);
 		try {
-			const res = await resetDataPath(toTarget(getNode()));
+			const res = await resetDataPath(target);
 			if (!res.ok) {
-				throw new Error(res.error ?? "reset failed");
+				throw new DataPathRefusal(res);
 			}
 			await relaunch();
 		} catch (e) {
 			setBusy(false);
-			sileo.error({ title: "Could not reset folder", description: String(e) });
-		}
-	}, [getNode]);
-
-	const doProfileCopy = useCallback(async (toProfile: string) => {
-		setBusy(true);
-		try {
-			// Core is stopped by the Tauri command before anything is copied (every
-			// store runs in WAL mode, so a live copy captures a torn snapshot), and the
-			// master key is moved BEFORE any file is written — a failure there aborts
-			// with nothing copied rather than leaving unreadable ciphertext behind.
-			await invoke("copy_data_folder_to_profile", { toProfile });
-			sileo.success({
-				title: `Copied to the ${toProfile} profile`,
-				description:
-					"Start Ryu on that profile to use it. This profile is unchanged.",
-			});
-		} catch (e) {
 			sileo.error({
-				title: "Could not copy to that profile",
-				description: String(e),
+				title: "Could not reset folder",
+				description: dataPathActionErrorText("reset", e, tl),
 			});
-		} finally {
-			setBusy(false);
-			setPendingProfileCopy(null);
 		}
+	}, [target, tl]);
+
+	const doProfileCopy = useCallback(
+		async (toProfile: string) => {
+			setBusy(true);
+			// The Tauri command stops this profile's local Core (whichever node is
+			// active) and deliberately does not restart it, so restart it here when it
+			// was running, whether or not the copy succeeds. An unreadable status
+			// counts as stopped: the same bridge would refuse the restart anyway.
+			const coreWasRunning =
+				(await getRyuStatus().catch(() => "stopped")) === "running";
+			try {
+				// Core is stopped by the Tauri command before anything is copied (every
+				// store runs in WAL mode, so a live copy captures a torn snapshot), and the
+				// master key is moved BEFORE any file is written, a failure there aborts
+				// with nothing copied rather than leaving unreadable ciphertext behind.
+				await invoke("copy_data_folder_to_profile", { toProfile });
+				sileo.success({
+					title: tl("Copied to the {toProfile} profile", { toProfile }),
+					description: coreWasRunning
+						? "Start Ryu on that profile to use it. This profile is unchanged; restarting local Core…"
+						: "Start Ryu on that profile to use it. This profile is unchanged.",
+				});
+			} catch (e) {
+				sileo.error({
+					title: "Could not copy to that profile",
+					description: fsCommandErrorText(
+						e,
+						tl,
+						tl("Ryu couldn't copy the data to that profile.")
+					),
+				});
+			} finally {
+				if (coreWasRunning) {
+					await startRyuCore().catch((error: unknown) =>
+						toastActionError(tl("Couldn't restart local Core"), error, tl)
+					);
+				}
+				setBusy(false);
+				setPendingProfileCopy(null);
+			}
+		},
+		[tl]
+	);
+
+	const exportPassphraseError = exportPassphraseErrorText(
+		exportPassphrase,
+		exportConfirm,
+		tl
+	);
+
+	const closeExportDialog = useCallback(() => {
+		setExportDialogOpen(false);
+		setExportPassphrase("");
+		setExportConfirm("");
 	}, []);
 
 	const doExport = useCallback(async () => {
+		// The passphrase is held only for this export and cleared with the dialog.
+		const passphrase = exportPassphrase;
+		closeExportDialog();
 		const dest = await save({
 			defaultPath: "ryu-data-backup.zip",
-			filters: [{ name: "Zip archive", extensions: ["zip"] }],
+			filters: [{ name: tl("Zip archive"), extensions: ["zip"] }],
 		});
-		if (!dest) {
+		// The destination was chosen for the node selected when Export was
+		// clicked. If another node was selected while the dialog was open, the
+		// earlier one is no longer this tab's authority, so nothing is written.
+		if (!dest || targetRef.current !== target) {
 			return;
 		}
 		setBusy(true);
 		try {
-			const res = await exportDataPath(toTarget(getNode()), dest);
+			const res = await exportDataPath(target, dest, passphrase);
 			if (!res.ok) {
-				throw new Error(res.error ?? "export failed");
+				throw new DataPathRefusal(res);
 			}
 			sileo.success({
 				title: "Backup created",
-				description: `${humanBytes(res.bytes ?? 0)} written to ${dest}`,
+				description: tl("{size} written to {dest}", {
+					size: humanBytes(res.bytes ?? 0),
+					dest,
+				}),
 			});
 		} catch (e) {
-			sileo.error({ title: "Backup failed", description: String(e) });
+			sileo.error({
+				title: "Backup failed",
+				description: dataPathActionErrorText("export", e, tl),
+			});
 		} finally {
 			setBusy(false);
 		}
-	}, [getNode]);
+	}, [closeExportDialog, exportPassphrase, target, tl]);
 
 	const doImport = useCallback(async () => {
 		const archive = await open({
 			multiple: false,
-			filters: [{ name: "Zip archive", extensions: ["zip"] }],
+			filters: [{ name: tl("Zip archive"), extensions: ["zip"] }],
 		});
-		if (typeof archive !== "string") {
+		if (!isNativeText(archive)) {
 			return;
 		}
-		// Confirm before wiping current data — the actual restore runs in runImport.
+		// Confirm before wiping current data, the actual restore runs in runImport.
 		setPendingRestore(archive);
-	}, []);
+	}, [tl]);
 
 	const runImport = useCallback(async () => {
 		if (!pendingRestore) {
 			return;
 		}
 		const archive = pendingRestore;
+		const passphrase = restorePassphrase;
 		setPendingRestore(null);
+		setRestorePassphrase("");
 		setBusy(true);
 		setProgress({ phase: "extract", copied: 0, total: 0 });
 		try {
-			// Resolves only on failure — on success the app restarts.
-			await invoke("import_data_folder", { archive });
+			// Resolves only on failure, on success the app restarts. Backups made
+			// before export encryption have no passphrase.
+			await invoke(
+				"import_data_folder",
+				passphrase ? { archive, passphrase } : { archive }
+			);
 		} catch (e) {
 			setBusy(false);
 			setProgress(null);
-			sileo.error({ title: "Restore failed", description: String(e) });
+			sileo.error({
+				title: "Restore failed",
+				description: fsCommandErrorText(
+					e,
+					tl,
+					tl("Ryu couldn't restore that backup.")
+				),
+			});
 		}
-	}, [pendingRestore]);
+	}, [pendingRestore, restorePassphrase, tl]);
 
-	const progressPct =
-		progress && progress.total > 0
-			? Math.min(100, Math.round((progress.copied / progress.total) * 100))
-			: null;
-
-	let changeLocationBody: ReactNode;
-	if (progress) {
-		changeLocationBody = (
-			<div className="flex flex-col gap-1.5">
-				<div className="text-muted-foreground text-xs">
-					{progress.phase === "extract" ? "Restoring" : "Copying"}…
-					{progressPct === null ? "" : ` ${progressPct}%`}
-				</div>
-				<div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-					<div
-						className="h-full bg-primary transition-all"
-						style={{ width: `${progressPct ?? 10}%` }}
-					/>
-				</div>
-				<div className="text-muted-foreground text-xs">
-					The app will restart automatically when finished.
-				</div>
-			</div>
-		);
-	} else if (picked) {
-		changeLocationBody = (
-			<div className="flex flex-col gap-3">
-				<div className="break-all text-sm">{picked.path}</div>
-				{picked.validation.ok ? (
-					<div className="text-muted-foreground text-xs">
-						{humanBytes(picked.validation.source_size_bytes)} to copy ·{" "}
-						{humanBytes(picked.validation.target_free_bytes)} free at target
-					</div>
-				) : (
-					<div className="text-status-destructive text-xs">
-						{picked.validation.error}
-					</div>
-				)}
-				<div className="flex flex-wrap gap-2">
-					<Button
-						disabled={busy || !picked.validation.ok}
-						onClick={() => {
-							doMigrate().catch(() => undefined);
-						}}
-						size="sm"
-					>
-						Copy data &amp; restart
-					</Button>
-					<Button
-						disabled={busy || !picked.validation.ok}
-						onClick={() => {
-							doSwitch().catch(() => undefined);
-						}}
-						size="sm"
-						variant="ghost"
-					>
-						Start fresh here
-					</Button>
-					<Button
-						disabled={busy}
-						onClick={() => setPicked(null)}
-						size="sm"
-						variant="ghost"
-					>
-						Cancel
-					</Button>
-				</div>
-			</div>
-		);
-	} else {
-		changeLocationBody = (
-			<Button
-				className="self-start"
-				disabled={busy}
-				onClick={() => {
-					pickFolder().catch(() => undefined);
-				}}
-				size="sm"
-				variant="ghost"
-			>
-				Choose folder…
-			</Button>
-		);
-	}
+	const changeLocationBody = renderChangeLocationBody({
+		busy,
+		doMigrate,
+		doSwitch,
+		picked,
+		progress,
+		setPicked,
+		tl,
+	});
 
 	return (
 		<div className="flex flex-col gap-6">
-			<SettingsSection
-				caption="Where Ryu stores everything on this device: chats, spaces, memory, models and downloaded engines. Relocate it to put large model files on another disk."
-				title="Data folder"
-			>
-				{loadFailed ? (
-					<div className="flex flex-col items-start gap-3 rounded-md bg-muted p-4">
-						<p className="text-muted-foreground text-sm">
-							We couldn't load your data folder details. Please check your
-							connection and try again.
-						</p>
-						<Button onClick={() => refresh()} size="sm" variant="ghost">
-							Retry
-						</Button>
-					</div>
-				) : (
-					<SettingsGroup>
-						<SettingsItem
-							description={info?.current ?? "Loading…"}
-							title="Current location"
-						/>
-						<SettingsItem
-							description={
-								info
-									? `${humanBytes(info.size_bytes)} used · ${humanBytes(info.free_space_bytes)} free on this drive`
-									: "—"
-							}
-							title="Size"
-						/>
-						{canUseNativeShell && info?.is_custom ? (
-							<SettingsItem
-								actions={
-									<Button
-										disabled={busy}
-										onClick={() => {
-											doReset().catch(() => undefined);
-										}}
-										size="sm"
-										variant="ghost"
-									>
-										Reset to default
-									</Button>
-								}
-								description={info.default}
-								title="Default location"
-							/>
-						) : null}
-					</SettingsGroup>
-				)}
-			</SettingsSection>
+			<DataFolderSection
+				busy={busy}
+				canUseNativeShell={canUseNativeShell}
+				doReset={doReset}
+				info={info}
+				loadFailed={loadFailed}
+				refresh={refresh}
+			/>
 
 			{canUseNativeShell ? (
-				<>
-					<SettingsSection
-						caption="Pick a new folder, then choose to copy your existing data over or start fresh. The app restarts to apply."
-						title="Change location"
-					>
-						<SettingsCard className="flex flex-col gap-3">
-							{changeLocationBody}
-						</SettingsCard>
-					</SettingsSection>
-
-					<SettingsSection
-						caption="Give another profile a copy of this one's data. For example, hand canary your stable chats, spaces and agents so you can test against real state instead of rebuilding it by hand. Both profiles stay usable; nothing here changes where THIS profile reads from."
-						title="Copy to another profile"
-					>
-						<SettingsGroup>
-							{PROFILE_COPY_TARGETS.map((target) => (
-								<SettingsItem
-									actions={
-										<Button
-											disabled={busy}
-											onClick={() => setPendingProfileCopy(target)}
-											size="sm"
-											variant="ghost"
-										>
-											Copy
-										</Button>
-									}
-									description={`Copies into ~/.ryu-${target}. Refused if that profile already has data.`}
-									key={target}
-									title={`Copy to ${target}`}
-								/>
-							))}
-						</SettingsGroup>
-					</SettingsSection>
-
-					<SettingsSection
-						caption="Export a zip backup of the whole data folder, or restore from one. Restoring overwrites the current data and restarts the app. The backup does NOT contain your encryption key, so it can only be restored on this machine, signed in as this user."
-						title="Backup &amp; restore"
-					>
-						<SettingsGroup>
-							<SettingsItem
-								actions={
-									<Button
-										disabled={busy}
-										onClick={() => {
-											doExport().catch(() => undefined);
-										}}
-										size="sm"
-										variant="ghost"
-									>
-										Export…
-									</Button>
-								}
-								description="Save a zip of all your Ryu data."
-								title="Export backup"
-							/>
-							<SettingsItem
-								actions={
-									<Button
-										disabled={busy}
-										onClick={() => {
-											doImport().catch(() => undefined);
-										}}
-										size="sm"
-										variant="ghost"
-									>
-										Restore…
-									</Button>
-								}
-								description="Replace current data with a backup zip."
-								title="Restore backup"
-							/>
-						</SettingsGroup>
-					</SettingsSection>
-				</>
+				<NativeStorageSections
+					busy={busy}
+					changeLocationBody={changeLocationBody}
+					doImport={doImport}
+					pickFolder={pickFolder}
+					setExportDialogOpen={setExportDialogOpen}
+					setPendingProfileCopy={setPendingProfileCopy}
+				/>
 			) : null}
 
 			<NodeBackupSettings />
 			<UploadCeilingSection />
 
-			<AlertDialog
-				onOpenChange={(nextOpen) => {
-					if (!nextOpen) {
-						setPendingProfileCopy(null);
-					}
-				}}
-				open={pendingProfileCopy !== null}
-			>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>
-							Copy this profile&apos;s data to {pendingProfileCopy}?
-						</AlertDialogTitle>
-						<AlertDialogDescription>
-							Ryu will stop, copy your chats, spaces, agents, memory and models
-							into the {pendingProfileCopy} profile, and carry your encryption
-							key across so the copy stays readable. This profile is left
-							exactly as it is.
-						</AlertDialogDescription>
-						{/* The three things a user would otherwise discover the hard way,
-						    stated before the irreversible step. Each corresponds to an
-						    explicit exclusion or refusal in `data_path::copy_profile`. */}
-						<AlertDialogDescription>
-							Not copied: this node&apos;s identity and sign-in, its saved node
-							list, and the downloaded binaries, so {pendingProfileCopy} runs
-							its own build rather than adopting this one&apos;s. If that
-							profile already has data, the copy is refused rather than merged.
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					<AlertDialogFooter>
-						<AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-						<AlertDialogAction
-							disabled={busy}
-							onClick={() => {
-								if (pendingProfileCopy) {
-									void doProfileCopy(pendingProfileCopy);
-								}
-							}}
-						>
-							{busy ? "Copying…" : "Copy"}
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
+			<ProfileCopyDialog
+				busy={busy}
+				doProfileCopy={doProfileCopy}
+				pendingProfileCopy={pendingProfileCopy}
+				setPendingProfileCopy={setPendingProfileCopy}
+			/>
 
-			<AlertDialog
-				onOpenChange={(nextOpen) => {
-					if (!nextOpen) {
-						setPendingRestore(null);
-					}
-				}}
-				open={pendingRestore !== null}
-			>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>Restore from this backup?</AlertDialogTitle>
-						<AlertDialogDescription>
-							This replaces all of your current data (chats, spaces, memory,
-							models and downloaded engines) with the contents of the backup,
-							then restarts the app. This cannot be undone.
-						</AlertDialogDescription>
-						{/* The encryption key lives in the OS keychain, never in the zip.
-						    Restoring on a different machine or OS user therefore produces
-						    a node that boots and looks healthy while every message body,
-						    memory entry and plugin secret is unreadable — and there is no
-						    rekey path to recover it. Saying so here is the only place a
-						    user can still act on it. */}
-						<AlertDialogDescription className="text-status-warning">
-							Your encryption key is stored in this machine&apos;s keychain, not
-							in the backup. If this zip came from another machine or another
-							user account, chats, memory and plugin secrets will restore but
-							stay permanently unreadable.
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					{pendingRestore ? (
-						<div className="break-all rounded-md bg-muted p-3 text-sm">
-							{pendingRestore}
-						</div>
-					) : null}
-					<AlertDialogFooter>
-						<AlertDialogCancel>Cancel</AlertDialogCancel>
-						<AlertDialogAction
-							onClick={(e) => {
-								// Keep the dialog controlled by state; runImport closes it.
-								e.preventDefault();
-								runImport().catch(() => undefined);
-							}}
-							variant="destructive"
-						>
-							Restore &amp; restart
-						</AlertDialogAction>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
+			<ExportBackupDialog
+				closeExportDialog={closeExportDialog}
+				doExport={doExport}
+				exportConfirm={exportConfirm}
+				exportDialogOpen={exportDialogOpen}
+				exportPassphrase={exportPassphrase}
+				exportPassphraseError={exportPassphraseError}
+				setExportConfirm={setExportConfirm}
+				setExportPassphrase={setExportPassphrase}
+			/>
+
+			<RestoreBackupDialog
+				pendingRestore={pendingRestore}
+				restorePassphrase={restorePassphrase}
+				runImport={runImport}
+				setPendingRestore={setPendingRestore}
+				setRestorePassphrase={setRestorePassphrase}
+			/>
 		</div>
 	);
 }

@@ -1,15 +1,46 @@
 "use client";
 
+import { PreviewCard } from "@base-ui/react/preview-card";
 import { Globe02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-	HoverCard,
-	HoverCardContent,
-	HoverCardTrigger,
-} from "@ryu/ui/components/hover-card";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { useDirection } from "@ryu/ui/components/direction.tsx";
+import { HoverCard, HoverCardTrigger } from "@ryu/ui/components/hover-card";
+import { safeMediaUrl } from "@ryu/ui/lib/safe-media-url.ts";
+import { cn } from "@ryu/ui/lib/utils";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
+import styles from "./elements-one.module.css";
 import { FileTypeIcon } from "./file-type-icon.tsx";
+
+/** This preview owns its clipped, unpadded chrome; the shared popup variants
+ * provide different inset treatments. The underlying PreviewCard interaction,
+ * portal and positioner remain native. */
+function LinkPreviewPopup({ children }: { children: React.ReactNode }) {
+	const direction = useDirection();
+	return (
+		<PreviewCard.Portal data-slot="hover-card-portal">
+			<PreviewCard.Positioner
+				align="start"
+				alignOffset={4}
+				className="isolate z-50"
+				side="top"
+				sideOffset={8}
+			>
+				<PreviewCard.Popup
+					className={cn(
+						styles.previewPopup,
+						"data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-start-2 data-[side=inline-start]:slide-in-from-end-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:fade-in-0 data-open:zoom-in-95 data-closed:fade-out-0 data-closed:zoom-out-95 relative z-50 w-80 max-w-[min(20rem,calc(100vw-2rem))] origin-(--transform-origin) overflow-hidden rounded-xl border border-border bg-popover p-0 text-popover-foreground text-sm shadow-lg outline-hidden duration-(--dropdown-open-dur) ease-(--dropdown-ease) before:pointer-events-none before:absolute before:inset-0 before:-z-1 data-closed:animate-out data-open:animate-in data-closed:duration-(--dropdown-close-dur)"
+					)}
+					data-slot="hover-card-content"
+					dir={direction}
+				>
+					{children}
+				</PreviewCard.Popup>
+			</PreviewCard.Positioner>
+		</PreviewCard.Portal>
+	);
+}
 
 export interface WebsiteLinkPreview {
 	description?: string | null;
@@ -30,6 +61,11 @@ export interface LinkPreviewResolvers {
 	previewWebsite?: (url: string) => Promise<WebsiteLinkPreview | null>;
 }
 
+// Private read ports preserve all fields of both authored resolver outputs.
+// A changed target can retain the preceding preview until its next request, so
+// the render branch does not itself establish which cached shape is present.
+type LinkPreviewReadFields = Partial<FileLinkPreview & WebsiteLinkPreview>;
+
 type LinkTarget =
 	| { kind: "file"; value: string }
 	| { kind: "website"; value: string };
@@ -41,9 +77,10 @@ function WebsitePreviewCard({
 	data,
 	url,
 }: {
-	data: WebsiteLinkPreview | null | undefined;
+	data: LinkPreviewReadFields | null | undefined;
 	url: string;
 }) {
+	const safeImage = safeMediaUrl(data?.image);
 	const hostname = (() => {
 		try {
 			return new URL(url).hostname;
@@ -52,23 +89,23 @@ function WebsitePreviewCard({
 		}
 	})();
 	return (
-		<div className="overflow-hidden rounded-2xl">
-			{data?.image ? (
+		<div className="overflow-hidden rounded-xl">
+			{safeImage ? (
 				<img
 					alt=""
 					className="aspect-[1.91/1] w-full bg-muted object-cover"
-					src={data.image}
+					src={safeImage}
 				/>
 			) : (
-				<div className="flex h-20 items-center justify-center bg-muted/60">
+				<div className="flex h-20 items-center justify-center bg-muted">
 					<HugeiconsIcon
-						className="size-6 text-muted-foreground"
+						className="size-5 text-muted-foreground"
 						icon={Globe02Icon}
 					/>
 				</div>
 			)}
 			<div className="space-y-1 p-3">
-				<p className="flex items-center gap-1.5 text-[10px] text-muted-foreground uppercase tracking-wide">
+				<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
 					{data?.siteName || hostname}
 				</p>
 				<p className="line-clamp-2 font-medium text-sm leading-5">
@@ -79,7 +116,10 @@ function WebsitePreviewCard({
 						{data.description}
 					</p>
 				) : null}
-				<p className="truncate pt-0.5 text-[10px] text-muted-foreground/70">
+				<p
+					className="truncate pt-0.5 text-muted-foreground/70 text-xs"
+					title={url}
+				>
 					{url}
 				</p>
 			</div>
@@ -87,27 +127,40 @@ function WebsitePreviewCard({
 	);
 }
 
-function FilePreviewCard({
+export function FilePreviewCard({
 	data,
 	path,
 }: {
-	data: FileLinkPreview | null | undefined;
+	data: LinkPreviewReadFields | null | undefined;
 	path: string;
 }) {
+	const tl = useLiteralMessages();
 	const name = data?.name ?? path.split(/[\\/]/).at(-1) ?? path;
 	return (
-		<div className="overflow-hidden rounded-2xl">
-			<div className="flex items-center gap-2 border-border/60 border-b px-3 py-2.5">
+		<div className="overflow-hidden rounded-xl">
+			<div className="flex items-center gap-2 border-border border-b px-3 py-2">
 				<FileTypeIcon className="size-5" path={path} />
 				<div className="min-w-0">
-					<p className="truncate font-medium text-sm">{name}</p>
-					<p className="truncate text-[10px] text-muted-foreground">{path}</p>
+					<p className="truncate font-medium text-sm" title={name}>
+						{name}
+					</p>
+					<p className="truncate text-muted-foreground text-xs" title={path}>
+						{path}
+					</p>
 				</div>
 			</div>
-			<div className="relative max-h-48 overflow-hidden bg-muted/35">
-				<pre className="overflow-hidden whitespace-pre-wrap p-3 font-mono text-[10px] text-foreground/75 leading-4">
-					{data?.snippet || "Preview unavailable"}
-				</pre>
+			<div className="relative max-h-48 overflow-hidden bg-muted">
+				{data?.snippet ? (
+					<pre className="overflow-hidden whitespace-pre-wrap p-3 font-mono text-muted-foreground text-xs leading-4">
+						{data.snippet}
+					</pre>
+				) : (
+					// Outside the <pre>: the DOM localizer skips <pre>, and the
+					// fallback follows the UI's direction rather than the file's.
+					<p className="p-3 text-muted-foreground text-xs leading-4">
+						{tl("Preview unavailable")}
+					</p>
+				)}
 				<div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-b from-transparent to-popover" />
 			</div>
 		</div>
@@ -172,24 +225,13 @@ export function LinkPreview({
 	return (
 		<HoverCard onOpenChange={setOpen} open={open}>
 			<HoverCardTrigger closeDelay={80} delay={220} render={children} />
-			<HoverCardContent
-				align="start"
-				className="w-80 max-w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-2xl p-0"
-				side="top"
-				sideOffset={8}
-			>
+			<LinkPreviewPopup>
 				{target.kind === "file" ? (
-					<FilePreviewCard
-						data={preview as FileLinkPreview | null | undefined}
-						path={target.value}
-					/>
+					<FilePreviewCard data={preview} path={target.value} />
 				) : (
-					<WebsitePreviewCard
-						data={preview as WebsiteLinkPreview | null | undefined}
-						url={target.value}
-					/>
+					<WebsitePreviewCard data={preview} url={target.value} />
 				)}
-			</HoverCardContent>
+			</LinkPreviewPopup>
 		</HoverCard>
 	);
 }

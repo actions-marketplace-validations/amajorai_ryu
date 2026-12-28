@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 
-if (typeof document === "undefined") {
+if (globalThis.document === undefined) {
 	GlobalRegistrator.register();
 }
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -22,7 +22,8 @@ const useStore = create<{ node: Node; getActiveNode: () => Node }>(
 );
 mock.module("@/src/store/useNodeStore.ts", () => ({ useNodeStore: useStore }));
 mock.module("@/src/lib/node-compat.ts", () => ({
-	isNodeCompatible: () => true,
+	CLIENT_ACCEPTED_RANGE: { max: 1, min: 0 },
+	negotiateProtocol: () => ({ compatible: true, protocol: 1 }),
 }));
 const reads: Array<{ url: string; signal: AbortSignal }> = [];
 mock.module("@/src/lib/api/system.ts", () => ({

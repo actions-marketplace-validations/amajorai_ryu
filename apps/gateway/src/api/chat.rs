@@ -8,107 +8,18 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::{
-    budget::BudgetDecision,
-    config::{BudgetAction, ProviderId},
+    config::ProviderId,
     error::GatewayError,
     pipeline::{self, authenticate, AuthInputs},
     state::SharedState,
 };
 
-/// Read an optional non-empty header value as an owned string.
-fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-/// Stable lowercase label for a budget action (response header value).
-fn budget_action_label(action: BudgetAction) -> &'static str {
-    match action {
-        BudgetAction::Notify => "notify",
-        BudgetAction::Downgrade => "downgrade",
-        BudgetAction::Restrict => "restrict",
-        BudgetAction::Stop => "stop",
-    }
-}
-
-/// Echo whether the node's routing preferences were looked at, on the same
-/// header name the request carried them on — mirroring `x-ryu-prompt-cache`'s
-/// existing two-way use.
-///
-/// Deliberately reports RECEIPT, not the per-entry drop reasons. The fallback
-/// clamp runs inside the chain-expansion helper (it needs the routed primary,
-/// which only exists after the Route stage) and threading its `DropReason`s back
-/// out to this handler would mean widening `run` / `run_stream` / `pre_process`
-/// return types across three call sites for a diagnostic. The drops are logged at
-/// `debug` where they happen; this header answers the question a caller actually
-/// has, which is "did the header reach a reader that understood it".
-fn apply_node_routing_header(
-    hdrs: &mut HeaderMap,
-    prefs: Option<&pipeline::node_routing::NodeRoutingPrefs>,
-) {
-    if prefs.is_some() {
-        hdrs.insert("x-ryu-node-routing", HeaderValue::from_static("accepted"));
-    }
-}
-
-/// Fold the caller's `anthropic-beta` header into the body as the private
-/// `ryu_anthropic_beta` field.
-///
-/// Anthropic betas (code execution, extended cache TTLs, …) are opted into on a
-/// REQUEST HEADER, but the only thing that reaches [`Provider::complete`] is the
-/// OpenAI-compat body — so the header rides along as a private `ryu_*` body
-/// field, exactly like `ryu_smart_route` does for the per-agent smart-routing
-/// override (see [`crate::pipeline`]). The Anthropic provider is its intended
-/// reader, and it builds its own whitelist payload from the body, so the field
-/// cannot leak upstream there whether or not it is read. Every other provider
-/// clones the body VERBATIM, so the field is stripped before dispatch
-/// (`pipeline::strip_anthropic_beta_for`) — an unknown top-level field 400s a
-/// strict OpenAI endpoint.
-///
-/// An absent or empty header inserts NOTHING, so a request that did not ask for a
-/// beta is byte-identical to what the caller sent.
-fn apply_anthropic_beta(headers: &HeaderMap, body: &mut Value) {
-    let Some(obj) = body.as_object_mut() else {
-        return;
-    };
-    // The field is private to the header seam, so a client-supplied one is
-    // always dropped first. Without this a caller could set arbitrary Anthropic
-    // betas by writing the private field straight into the JSON body, bypassing
-    // the header that is supposed to be its only source.
-    obj.remove(pipeline::ANTHROPIC_BETA_FIELD);
-    let Some(betas) = header_string(headers, "anthropic-beta") else {
-        return;
-    };
-    obj.insert(
-        pipeline::ANTHROPIC_BETA_FIELD.to_string(),
-        Value::String(betas),
-    );
-}
-
-/// Attach `x-budget-*` headers so the client can observe budget state and the
-/// action that was taken (U21 acceptance criterion: observable to the client).
-fn apply_budget_headers(hdrs: &mut HeaderMap, budget: &BudgetDecision) {
-    hdrs.insert(
-        "x-budget-scope",
-        HeaderValue::from_static(budget.scope.as_str()),
-    );
-    hdrs.insert(
-        "x-budget-action",
-        HeaderValue::from_static(budget_action_label(budget.action)),
-    );
-    if let Ok(v) = HeaderValue::from_str(&budget.used.to_string()) {
-        hdrs.insert("x-budget-used", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&budget.limit.to_string()) {
-        hdrs.insert("x-budget-limit", v);
-    }
-    hdrs.insert("x-budget-currency", HeaderValue::from_static("USD"));
-    hdrs.insert("x-budget-unit", HeaderValue::from_static("micro_usd"));
-}
+mod headers;
+mod side_call;
+use headers::{
+    apply_anthropic_beta, apply_budget_headers, apply_node_routing_header, header_string,
+    host_conversation_headers, purpose_header, untrusted_caller_header,
+};
 
 pub async fn chat_completions(
     State(state): State<SharedState>,
@@ -129,6 +40,15 @@ pub async fn chat_completions(
     let tools_header = header_string(&headers, "x-ryu-tools");
     let tools_header_present = tools_header.is_some();
     let tool_actions = tools_header;
+    // Core's automatic, turn-scoped capability suggestions. This is discovery
+    // metadata only; the Gateway still checks every execution against the
+    // allowlist below.
+    let capability_hints = header_string(&headers, "x-ryu-capability-hints");
+    // Core marks a turn spoken by an unverified phone caller. The header only
+    // removes tool surfaces (always-on tools, `tool_search`, hint grants, and
+    // the managed loops when no explicit allowlist is present), so a client can
+    // use it only to restrict its own request; it needs no authentication.
+    let untrusted_caller = untrusted_caller_header(&headers);
     // Explicit opt-in to the unified search-based tool loop (#475). `on`/`true`/`1`
     // flips the chat path to the buffered tool loop even without an allowlist
     // header (so the model can discover tools via `tool_search`). Core's ACP
@@ -152,11 +72,18 @@ pub async fn chat_completions(
     let slot_model = header_string(&headers, "x-ryu-slot-chat-model");
     // Core conversation/session id for per-run audit correlation (M4 / #176).
     let session_id = header_string(&headers, "x-ryu-session-id");
+    // Core's host conversation and the process-local proof it minted for it.
+    // Caller input here: `authenticate` keeps it only for a trusted forwarder.
+    let host_conversation = host_conversation_headers(&headers);
     // Product surface that originated this request (profiles / usage-points):
     // `chat` | `island` | `predict` | `agent`. Recorded on the audit row so the
     // reporter can build the per-feature daily usage breakdown. Absent on
     // self-hosted / legacy callers.
     let feature = header_string(&headers, "x-ryu-feature");
+    // Background feature that issued this call (`compaction`, `auto_title`,
+    // `plugin:<id>`, ...). Attribution only: it never changes routing or
+    // policy, and a value outside the shared contract is dropped to NULL.
+    let purpose = purpose_header(&headers);
     // Companion-sourced flag (M7 / #199): true when Core has tagged this request as
     // originating from the screen-capture companion path. Triggers unconditional
     // Gateway DLP/PII redaction before the provider call.
@@ -190,7 +117,7 @@ pub async fn chat_completions(
         .unwrap_or(false);
 
     // Per-request provider prompt-cache override (`off` | `auto` | `explicit`)
-    // and TTL. An unparseable value is ignored rather than guessed — a typo must
+    // and TTL. An unparseable value is ignored rather than guessed, a typo must
     // not silently start billing cache writes. The node can refuse overrides
     // entirely via `[prompt_cache].allow_request_override = false`.
     let prompt_cache_mode = header_string(&headers, "x-ryu-prompt-cache")
@@ -199,38 +126,44 @@ pub async fn chat_completions(
 
     // The node's own routing preferences (`v1.<base64url-nopad(JSON)>`). Same
     // discipline as the prompt-cache block above: an unparseable value is ignored
-    // rather than guessed at, for the same reason — a typo must not change
+    // rather than guessed at, for the same reason, a typo must not change
     // routing, and must not fail the turn either. What survives here is still
     // RAW; every knob is clamped against the fleet's own decision before it can
     // touch anything (see `pipeline::node_routing`).
     let node_routing = header_string(&headers, "x-ryu-node-routing")
         .and_then(|v| pipeline::node_routing::parse(&v, &state.config.node_routing));
 
-    let ctx = authenticate(
+    let mut ctx = authenticate(
         &state,
         AuthInputs {
             raw_api_key: raw_key,
             user_id,
+            user_jwt: header_string(&headers, "x-ryu-user-jwt"),
             agent_id,
+            agent_provider_access: header_string(&headers, "x-ryu-agent-provider-access"),
             agent_proof,
             skill_ids,
             tool_actions,
             tools_header_present,
+            capability_hints,
             slot_provider,
             slot_model,
             session_id,
             feature,
             companion_source,
             tool_search_requested,
+            untrusted_caller,
             priority,
             tool_profile,
             raw_tools,
             prompt_cache_mode,
             prompt_cache_ttl,
             node_routing,
+            host_conversation,
         },
     )
     .await?;
+    ctx.purpose = purpose;
     debug!(request_id = %ctx.request_id, "chat_completions: authenticated");
 
     // Caller-requested Anthropic betas, carried to the provider on the body.
@@ -263,7 +196,7 @@ pub async fn chat_completions(
         }
         // What the prompt-cache stage did. Read/write token counts are not
         // available yet on a stream (they arrive in the terminal usage frame,
-        // after the headers are on the wire) — the observer records them into
+        // after the headers are on the wire), the observer records them into
         // metrics at stream end instead.
         response.headers_mut().insert(
             "x-ryu-prompt-cache",
@@ -280,6 +213,12 @@ pub async fn chat_completions(
         Ok(response)
     } else {
         let output = pipeline::run(state, ctx, body).await?;
+        // A side-model call never gets partial text back (see `side_call`).
+        if let Some(refused) =
+            side_call::incomplete_side_answer(output.context.purpose.as_deref(), &output.response)
+        {
+            return Ok(refused);
+        }
 
         let budget = output.budget.clone();
         let degraded = output.degraded.clone();
@@ -320,7 +259,7 @@ pub async fn chat_completions(
         // the aggregate `/metrics` counters: what we did (`x-ryu-prompt-cache`)
         // and what the provider reported back (`x-ryu-cache-read` / `-write`).
         // Together these are how a caller verifies markers actually reached the
-        // provider and hit — note `x-cache: HIT` above means this gateway's own
+        // provider and hit, note `x-cache: HIT` above means this gateway's own
         // response cache answered instead, so the two are never both meaningful.
         hdrs.insert(
             "x-ryu-prompt-cache",
@@ -393,65 +332,4 @@ async fn agent_chat_completions_inner(
         headers.insert("x-ryu-agent-proof", value);
     }
     chat_completions(State(state), headers, Json(body)).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn headers_with(name: &'static str, value: &'static str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(name, HeaderValue::from_static(value));
-        headers
-    }
-
-    #[test]
-    fn anthropic_beta_header_becomes_the_private_body_field() {
-        let mut body = json!({ "model": "claude-sonnet-4-5", "messages": [] });
-        apply_anthropic_beta(
-            &headers_with("anthropic-beta", "code-execution-2025-05-22"),
-            &mut body,
-        );
-        assert_eq!(
-            body[pipeline::ANTHROPIC_BETA_FIELD],
-            json!("code-execution-2025-05-22")
-        );
-    }
-
-    #[test]
-    fn multiple_betas_pass_through_as_the_comma_separated_string() {
-        // The provider consumes one comma-separated string, so the header value is
-        // forwarded verbatim rather than split and re-joined here.
-        let mut body = json!({ "model": "claude-sonnet-4-5" });
-        apply_anthropic_beta(
-            &headers_with(
-                "anthropic-beta",
-                "code-execution-2025-05-22,files-api-2025-04-14",
-            ),
-            &mut body,
-        );
-        assert_eq!(
-            body[pipeline::ANTHROPIC_BETA_FIELD],
-            json!("code-execution-2025-05-22,files-api-2025-04-14")
-        );
-    }
-
-    #[test]
-    fn no_header_leaves_the_body_byte_identical() {
-        let original = json!({ "model": "gpt-4o", "messages": [], "stream": true });
-        let mut body = original.clone();
-        apply_anthropic_beta(&HeaderMap::new(), &mut body);
-        assert_eq!(body, original, "an untouched request must stay untouched");
-    }
-
-    #[test]
-    fn blank_header_inserts_nothing() {
-        // A whitespace-only value is not an opt-in; inserting it would send an
-        // empty `anthropic-beta` to the provider.
-        let original = json!({ "model": "claude-sonnet-4-5" });
-        let mut body = original.clone();
-        apply_anthropic_beta(&headers_with("anthropic-beta", "   "), &mut body);
-        assert_eq!(body, original);
-    }
 }

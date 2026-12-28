@@ -3,7 +3,7 @@
 // "Here is exactly what leaves this machine." The panel the Publish dialog shows
 // above the listing form when the thing being published is an agent.
 //
-// It renders the DESCRIPTOR that is about to be sent — not a description of it.
+// It renders the DESCRIPTOR that is about to be sent, not a description of it.
 // `buildAgentDescriptor` is the single place the wire shape is built, and this
 // component reads its output field by field, so a field added to the payload
 // shows up here or it shows up nowhere. A disclosure assembled from prose next
@@ -22,9 +22,16 @@ import {
 	Share08Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { formatList } from "@ryu/i18n";
+import {
+	type LiteralMessage,
+	useLiteralMessages,
+	useOptionalI18n,
+} from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import type { ReactNode } from "react";
+import { AGENT_IDENTITY_MODE_OPTIONS } from "@/src/components/agents/AgentIdentityModePicker.tsx";
 import type {
 	AgentDescriptor,
 	AgentPublishNotes,
@@ -36,16 +43,17 @@ const MAX_CHIPS = 8;
 function ChipRow({ values }: { values: string[] }) {
 	const shown = values.slice(0, MAX_CHIPS);
 	const rest = values.length - shown.length;
+	const tl = useLiteralMessages();
 	return (
 		<div className="flex flex-wrap gap-1">
 			{shown.map((value) => (
-				<Badge className="font-normal" key={value} variant="outline">
+				<Badge key={value} typography="normal" variant="outline">
 					{value}
 				</Badge>
 			))}
 			{rest > 0 ? (
-				<Badge className="font-normal" variant="outline">
-					+{rest} more
+				<Badge typography="normal" variant="outline">
+					{tl("+{rest} more", { rest })}
 				</Badge>
 			) : null}
 		</div>
@@ -84,11 +92,13 @@ export function AgentPublishDisclosure({
 	const connectionProviders = descriptor.connections.map(
 		(connection) => connection.provider
 	);
-	const avatarLabel = describeAvatar(descriptor);
+	const tl = useLiteralMessages();
+	const locale = useOptionalI18n()?.locale;
+	const avatarLabel = describeAvatar(descriptor, tl, locale);
 
 	return (
 		<div className="flex flex-col gap-3">
-			<section className="rounded-2xl bg-secondary/60 p-4">
+			<section className="rounded-xl bg-muted p-4">
 				<h4 className="flex items-center gap-2 font-medium text-sm">
 					<HugeiconsIcon className="size-4" icon={Share08Icon} />
 					Shared with everyone who installs it
@@ -97,8 +107,10 @@ export function AgentPublishDisclosure({
 					<SharedRow label="Instructions">
 						{promptChars > 0 ? (
 							<span className="text-muted-foreground">
-								{formatNumber(promptChars)} characters, shared in full — read
-								them before publishing.
+								{tl(
+									"{characterCount} characters, shared in full — read them before publishing.",
+									{ characterCount: formatNumber(promptChars) }
+								)}
 							</span>
 						) : (
 							<span className="text-status-destructive">None</span>
@@ -106,12 +118,21 @@ export function AgentPublishDisclosure({
 					</SharedRow>
 					<SharedRow label="Model">
 						{modelLabel ? (
-							<span className="font-mono">{modelLabel}</span>
+							<span className="font-medium">{modelLabel}</span>
 						) : (
 							<span className="text-muted-foreground">
 								No preference — it runs on the installer's default.
 							</span>
 						)}
+					</SharedRow>
+					<SharedRow label="Identity">
+						<span>
+							{AGENT_IDENTITY_MODE_OPTIONS[descriptor.identity_mode].title}
+						</span>
+						<p className="mt-1 text-muted-foreground">
+							Whose accounts it works with, not which ones. Installers choose
+							which of their own accounts it may use.
+						</p>
 					</SharedRow>
 					<SharedRow label="Tools">
 						{descriptor.tools.length > 0 ? (
@@ -155,7 +176,7 @@ export function AgentPublishDisclosure({
 				</div>
 			</section>
 
-			<section className="rounded-2xl border border-border/60 p-4">
+			<section className="pt-2">
 				<h4 className="flex items-center gap-2 font-medium text-sm">
 					<HugeiconsIcon className="size-4" icon={Key01Icon} />
 					Stays on this machine
@@ -172,7 +193,7 @@ export function AgentPublishDisclosure({
 					))}
 				</ul>
 				{notes.droppedAvatarImage || notes.droppedLocalCommand ? (
-					<ul className="mt-3 flex flex-col gap-1.5 border-border/60 border-t pt-3 text-muted-foreground text-xs">
+					<ul className="mt-4 flex flex-col gap-1.5 text-muted-foreground text-xs">
 						{notes.droppedAvatarImage ? (
 							<li>
 								Your uploaded avatar image is stored inline on this node, so it
@@ -204,46 +225,83 @@ export function AgentPublishDisclosure({
  *  Deliberately says nothing about Space NAMES: when this agent reads a Space,
  *  its name is published (the row above says so, and says why). Claiming here
  *  that "which Spaces they are" stays put would contradict the shared column on
- *  the same screen — and a disclosure that contradicts itself is worse than a
+ *  the same screen, and a disclosure that contradicts itself is worse than a
  *  terse one. */
 const STAYS_HERE = [
 	"API keys and provider credentials — an agent record never holds one.",
 	"Identity Vault profiles this agent is bound to.",
+	"Which of your accounts this agent may use (its account access).",
 	"The contents of your Spaces — every document, note, and file in them.",
 	"Stored memories and the memory scopes this agent can recall from.",
 	"Chat history, conversations, and anything this agent has run.",
 	"The Gateway policy this agent runs under (firewall, DLP, budget).",
 ];
 
-/** A one-line summary of the glyph the listing will carry, or null for none. */
-function describeAvatar(descriptor: AgentDescriptor): string | null {
+/** A one-line summary of the glyph the listing will carry, or null for none.
+ *
+ *  Every part is a whole catalog phrase and the parts are joined the way the
+ *  reader's language writes a list, so no English fragment or comma survives
+ *  into a translated disclosure. */
+export function describeAvatar(
+	descriptor: AgentDescriptor,
+	tl: LiteralMessage,
+	locale?: string
+): string | null {
 	const avatar = descriptor.avatar;
 	if (!avatar) {
 		return null;
 	}
 	const parts: string[] = [];
 	if (avatar.emoji) {
-		parts.push(`emoji ${avatar.emoji}`);
+		parts.push(tl("emoji {emoji}", { emoji: avatar.emoji }));
 	}
 	if (avatar.icon) {
-		parts.push("a custom icon");
+		parts.push(tl("a custom icon"));
 	}
 	if (avatar.dicebear) {
-		parts.push("a generated avatar");
+		parts.push(tl("a generated avatar"));
 	}
 	if (avatar.dither) {
-		parts.push("a dither gradient");
+		parts.push(tl("a dither gradient"));
 	}
 	if (avatar.expressive) {
+		parts.push(describeExpressive(avatar.expressive, tl));
+	}
+	if (avatar.avatar_style) {
 		parts.push(
-			`an expressive ${avatar.expressive.expression ?? "random"} ghost avatar${avatar.expressive.animation ? ` with ${avatar.expressive.animation} animation` : ""}`
+			tl("a Marketplace avatar style ({style})", {
+				style: avatar.avatar_style.style,
+			})
 		);
 	}
 	if (avatar.avatar_url) {
-		parts.push("a linked image");
+		parts.push(tl("a linked image"));
 	}
 	if (avatar.tone) {
-		parts.push(`tone "${avatar.tone}"`);
+		parts.push(tl('tone "{tone}"', { tone: avatar.tone }));
 	}
-	return parts.length > 0 ? parts.join(", ") : null;
+	return parts.length > 0 ? formatList(parts, "conjunction", locale) : null;
+}
+
+function describeExpressive(
+	expressive: { animation?: string | null; expression?: string | null },
+	tl: LiteralMessage
+): string {
+	const { animation, expression } = expressive;
+	if (expression) {
+		return animation
+			? tl(
+					"an expressive {expression} ghost avatar with {animation} animation",
+					{
+						animation,
+						expression,
+					}
+				)
+			: tl("an expressive {expression} ghost avatar", { expression });
+	}
+	return animation
+		? tl("an expressive random ghost avatar with {animation} animation", {
+				animation,
+			})
+		: tl("an expressive random ghost avatar");
 }

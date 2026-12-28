@@ -7,10 +7,10 @@
   "termsOfServiceUrl": "https://ryuhq.com/terms",
   "id": "@ryu/meetings",
   "name": "Meetings",
-  "version": "0.1.14",
+  "version": "0.2.0",
   "stability": "experimental",
   "category": "Communication",
-  "description": "Meeting notes: record → live transcript → AI notes, auto-saved into the Meetings Space so they stay editable and RAG-searchable.",
+  "description": "Records your meetings, shows a live transcript, and writes notes with AI. Notes are saved in the Meetings Space, where you can edit and search them. It also hosts Recaps, which only you can see, started from a phone or watch.",
   "tagline": "Record, transcribe, and write up your meetings",
   "keywords": ["meetings", "transcription", "notes", "recording"],
   "icon": "mic-01",
@@ -65,6 +65,107 @@
         "mount": "/api/meetings",
         "public_mount": "/api/meetings",
         "routes": [
+          { "path": "/recaps", "method": "GET", "permission": "meetings.view" },
+          {
+            "path": "/recaps",
+            "method": "POST",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps",
+            "method": "DELETE",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/settings",
+            "method": "GET",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/settings",
+            "method": "PUT",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/availability",
+            "method": "PUT",
+            "permission": "recaps.admin"
+          },
+          {
+            "path": "/recaps/consent",
+            "method": "POST",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/consent",
+            "method": "DELETE",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/daily",
+            "method": "GET",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/daily/regenerate",
+            "method": "POST",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/search",
+            "method": "POST",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/export",
+            "method": "GET",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/:id/detail",
+            "method": "GET",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/:id/detail",
+            "method": "PATCH",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/detail",
+            "method": "DELETE",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/confirm",
+            "method": "POST",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/chunks",
+            "method": "GET",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/chunks/:seq",
+            "method": "PUT",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/finalize",
+            "method": "POST",
+            "permission": "recaps.record"
+          },
+          {
+            "path": "/recaps/:id/events",
+            "method": "GET",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/recaps/:id/interim",
+            "method": "GET",
+            "permission": "recaps.record"
+          },
           { "path": "/stream", "permission": "meetings.view" },
           { "path": "/detect", "permission": "meetings.record" },
           {
@@ -88,6 +189,26 @@
             "permission": "meetings.record"
           },
           { "path": "/import", "permission": "meetings.record" },
+          {
+            "path": "/resolve",
+            "method": "POST",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/ambient/chunk",
+            "method": "POST",
+            "permission": "meetings.record"
+          },
+          {
+            "path": "/data/count",
+            "method": "POST",
+            "permission": "meetings.view"
+          },
+          {
+            "path": "/data/purge",
+            "method": "POST",
+            "permission": "meetings.record"
+          },
           { "path": "/", "method": "GET", "permission": "meetings.view" },
           { "path": "/", "method": "POST", "permission": "meetings.record" },
           { "path": "/:id", "method": "GET", "permission": "meetings.view" },
@@ -108,8 +229,62 @@
         ]
       },
       "host_api": {
-        "grants": ["spaces:docs"]
-      }
+        "grants": ["spaces:docs", "crypto:seal", "notifications:send-to-user"]
+      },
+      "lazy": false
+    },
+    {
+      "name": "ryu-diarize",
+      "process": {
+        "kind": "local",
+        "command": "ryu-diarize",
+        "command_env": "RYU_DIARIZE_BIN",
+        "port_env": "RYU_DIARIZE_PORT"
+      },
+      "port": 8020,
+      "health_path": "/health"
+    }
+  ],
+  "provides": [
+    {
+      "capability": "meetings.get",
+      "version": "1.0.0",
+      "title": "Meeting lookup",
+      "sidecar": "ryu-meetings",
+      "route": "/resolve",
+      "grant": "meetings:ambient"
+    },
+    {
+      "capability": "meetings.start",
+      "version": "1.0.0",
+      "title": "Meeting start",
+      "sidecar": "ryu-meetings",
+      "route": "/",
+      "grant": "meetings:ambient"
+    },
+    {
+      "capability": "meetings.appendAudio",
+      "version": "1.0.0",
+      "title": "Meeting audio ingest",
+      "sidecar": "ryu-meetings",
+      "route": "/ambient/chunk",
+      "grant": "meetings:ambient"
+    },
+    {
+      "capability": "data.count",
+      "version": "1.1.0",
+      "title": "App data count",
+      "sidecar": "ryu-meetings",
+      "route": "/data/count",
+      "grant": "meetings:data"
+    },
+    {
+      "capability": "data.purge",
+      "version": "1.1.0",
+      "title": "App data purge",
+      "sidecar": "ryu-meetings",
+      "route": "/data/purge",
+      "grant": "meetings:data"
     }
   ],
   "requires": {
@@ -125,7 +300,10 @@
     "spaces:docs",
     "meetings:crud",
     "ui:toast",
-    "ui:declarative-http"
+    "ui:declarative-http",
+    "app:http",
+    "assistant:context",
+    "notifications:send-to-user"
   ],
   "permission_levels": [
     {
@@ -138,6 +316,17 @@
       "label": "Can record",
       "description": "Start and stop meeting capture, which records audio and transcribes everyone in the room.",
       "implies": ["meetings.view"]
+    },
+    {
+      "id": "recaps.record",
+      "label": "Can record recaps",
+      "description": "Start personal recaps from a phone or watch: records conversations around the member, transcribes and summarizes them into notes only that member can see. Not implied by any other level, so org members do not get it until an admin grants it.",
+      "implies": ["meetings.view"]
+    },
+    {
+      "id": "recaps.admin",
+      "label": "Can turn on Recaps",
+      "description": "Turn the Recaps feature on or off for everyone on this node. Not implied by any other level."
     }
   ],
   "companion": {
@@ -169,9 +358,48 @@
     ],
     "hook_events": [
       {
+        "id": "@ryu/meetings#recap.started",
+        "title": "Recap started",
+        "description": "A member started a recap session from a phone or watch. Carries ids and the local day only - never a title or transcript, because recaps are private to their owner.",
+        "payload_example": {
+          "recap_id": "rcp_9f0c2a1b4d3e4f5a8b7c6d5e4f3a2b1c",
+          "source": "phone",
+          "local_day": "2026-11-08",
+          "started_at": "2026-11-08T14:02:11Z"
+        }
+      },
+      {
+        "id": "@ryu/meetings#recap.ready",
+        "title": "Recap ready",
+        "description": "A recap was transcribed, redacted and summarized. The owner gets a generic notice; read the recap through the owner-scoped /recaps routes.",
+        "payload_example": {
+          "recap_id": "rcp_9f0c2a1b4d3e4f5a8b7c6d5e4f3a2b1c",
+          "local_day": "2026-11-08",
+          "duration_ms": 1260000,
+          "partial": false,
+          "ended_at": "2026-11-08T14:23:11Z"
+        }
+      },
+      {
+        "id": "@ryu/meetings#recap.digest.ready",
+        "title": "Daily recap ready",
+        "description": "A member's daily recap digest was built after their digest time. Fires once per member per day, only when that day has at least one recap.",
+        "payload_example": { "day": "2026-11-08", "count": 3 }
+      },
+      {
+        "id": "@ryu/meetings#meeting.detected",
+        "title": "Meeting detected",
+        "description": "A meeting app started using the microphone. Debounced: the same app does not re-fire within two minutes, so one call raises it once. No meeting record exists yet - it fires before the user (or auto-record) starts one.",
+        "payload_example": {
+          "app": "zoom",
+          "title": "Zoom call",
+          "detected_at": "2026-08-01T14:01:55Z"
+        }
+      },
+      {
         "id": "@ryu/meetings#meeting.started",
         "title": "Meeting started",
-        "description": "A meeting record was created and audio ingest began. Fires once per meeting on both paths: a live recording (Shadow capture is starting) and a file import, where it is followed within the same request by the transcription pass and meeting.ended — `app` is \"import\" in that case.",
+        "description": "A meeting record was created and audio ingest began. Fires once per meeting on both paths: a live recording (Shadow capture is starting) and a file import, where it is followed within the same request by the transcription pass and meeting.ended: `app` is \"import\" in that case.",
         "payload_example": {
           "meeting_id": "mtg_9f0c2a1b4d3e4f5a8b7c6d5e4f3a2b1c",
           "title": "Zoom call",
@@ -183,7 +411,7 @@
       {
         "id": "@ryu/meetings#meeting.ended",
         "title": "Meeting ended",
-        "description": "A meeting was finalized: capture stopped, notes were generated from the transcript, and the auto-title was applied — so the title here is the one the user sees. Fires again if the same meeting is finalized a second time (finalizing is not one-shot), and not at all when note generation failed. The transcript is NOT in the payload; read it from GET /api/meetings/{id}/transcript.",
+        "description": "A meeting was finalized: capture stopped, notes were generated from the transcript, and the auto-title was applied, so the title here is the one the user sees. Fires again if the same meeting is finalized a second time (finalizing is not one-shot), and not at all when note generation failed. The transcript is NOT in the payload; read it from GET /api/meetings/{id}/transcript.",
         "payload_example": {
           "meeting_id": "mtg_9f0c2a1b4d3e4f5a8b7c6d5e4f3a2b1c",
           "title": "Pricing review with Acme",
@@ -197,7 +425,7 @@
       {
         "id": "@ryu/meetings#notes.ready",
         "title": "Meeting notes filed",
-        "description": "The generated notes landed in the Meetings Space as an editable, RAG-searchable document, immediately after meeting.ended. Filing is best-effort, so this does NOT fire when the Space save failed — the notes still exist on the meeting record, they are just not mirrored. Subscribe here (not to meeting.ended) when you need a document to link to.",
+        "description": "The generated notes landed in the Meetings Space as an editable, RAG-searchable document, immediately after meeting.ended. Filing is best-effort, so this does NOT fire when the Space save failed. The notes still exist on the meeting record, they are just not mirrored. Subscribe here (not to meeting.ended) when you need a document to link to.",
         "payload_example": {
           "meeting_id": "mtg_9f0c2a1b4d3e4f5a8b7c6d5e4f3a2b1c",
           "title": "Pricing review with Acme",
@@ -218,7 +446,7 @@
       {
         "id": "meeting-templates",
         "title": "Meeting Notes",
-        "subtitle": "Note styles tuned to the kind of meeting you're in — pick the one that fits.",
+        "subtitle": "Note styles tuned to the kind of meeting you're in. Pick the one that fits.",
         "icon": "lucide:notebook-pen",
         "group": "catalog",
         "order": 70,
@@ -241,7 +469,7 @@
             { "value": "recurring", "label": "Team rituals" },
             { "value": "revenue", "label": "Sales & customers" },
             { "value": "hiring", "label": "Hiring" },
-            { "value": "delivery", "label": "Delivery" },
+            { "value": "delivery", "label": "Project delivery" },
             { "value": "research", "label": "Research" },
             { "value": "leadership", "label": "Leadership" }
           ],
@@ -296,7 +524,7 @@
         "spec": {
           "view": "list-detail",
           "items": [],
-          "emptyText": "No meetings yet — record one from the desktop app.",
+          "emptyText": "No meetings yet. Record one from the desktop app.",
           "source": {
             "http": { "method": "GET", "path": "/api/meetings" },
             "items": "meetings",

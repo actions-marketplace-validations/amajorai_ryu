@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 async function measureAction(
 	page: Page,
@@ -60,13 +61,20 @@ test("warm switching avoids unrelated route renders and preserves working state"
 	page,
 	browserName,
 }, testInfo) => {
-	const proofDir = path.resolve(
-		import.meta.dirname,
-		"../../../docs/proof/navigation-performance",
-		process.env.RYU_NAV_PROOF_RUN ?? "",
-		browserName === "chromium" ? "" : browserName,
-		testInfo.repeatEachIndex === 0 ? "" : `run-${testInfo.repeatEachIndex}`
-	);
+	// Ordinary runs write the ledger and screenshot to this test's Playwright
+	// output directory so the committed proof is never rewritten as a side
+	// effect. Set RYU_REFRESH_NAV_PROOF=1 to deliberately regenerate it.
+	const proofDir =
+		process.env.RYU_REFRESH_NAV_PROOF === "1"
+			? proofEvidencePath(
+					"navigation-performance",
+					process.env.RYU_NAV_PROOF_RUN ?? "",
+					browserName === "chromium" ? "" : browserName,
+					testInfo.repeatEachIndex === 0
+						? ""
+						: `run-${testInfo.repeatEachIndex}`
+				)
+			: testInfo.outputPath("navigation-performance");
 	const errors: string[] = [];
 	page.on("pageerror", (error) => errors.push(error.message));
 	page.on("console", (message) => {
@@ -74,6 +82,10 @@ test("warm switching avoids unrelated route renders and preserves working state"
 			errors.push(message.text());
 		}
 	});
+	// The installed full Chromium build (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)
+	// requests /favicon.ico, which the harness does not serve; the headless
+	// shell does not. Answer it so the console-error check covers the app only.
+	await page.route("**/favicon.ico", (route) => route.fulfill({ status: 204 }));
 	await page.goto("/navigation-performance-proof.html");
 	await expect(page.locator("[data-workspace]")).toHaveCount(12);
 	const draft = page.getByRole("textbox", { name: "Working draft" });
@@ -149,9 +161,11 @@ test("warm switching avoids unrelated route renders and preserves working state"
 		page.getByRole("heading", { name: "New workspace", exact: true })
 	).toBeVisible();
 	await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-	const saved = await page.evaluate(() =>
-		JSON.parse(localStorage.getItem("ryu_session_tabs") ?? "{}")
-	);
+	const saved = await page.evaluate(() => {
+		// Sealed since content-seal.ts: read through the app's sealed storage.
+		const read = Reflect.get(window, "__readSessionTabs");
+		return JSON.parse(typeof read === "function" ? (read() ?? "{}") : "{}");
+	});
 	expect(saved.tabs[saved.activeIndex].title).toBe("New workspace");
 	expect(errors).toEqual([]);
 	await mkdir(proofDir, { recursive: true });

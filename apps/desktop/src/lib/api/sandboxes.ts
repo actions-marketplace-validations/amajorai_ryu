@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { gatewayJsonValueSchema } from "@/src/lib/api/gateway-json-contracts.ts";
 // apps/desktop/src/lib/api/sandboxes.ts
 //
 // Typed client for the sandboxes currently running on a node
@@ -8,7 +10,7 @@
 //
 // Sandbox membership is already org-scoped: a managed (Ryu Cloud) node is bound
 // to one org, so "which sandboxes run here" is implicitly "this org's sandboxes
-// on this node". No client-side org filter is applied — we render what the node
+// on this node". No client-side org filter is applied, we render what the node
 // returns.
 //
 // Soft dependency: an older Core without the surface (or an unreachable node)
@@ -16,6 +18,32 @@
 // empty list, which shows "No sandboxes running").
 
 import { type ApiTarget, request } from "./client.ts";
+
+const specResponseSchema = z.looseObject({
+	gpu: z.union([z.null(), z.string()]).optional(),
+	mem_gib: z.union([z.null(), z.number()]).optional(),
+	os: z.union([z.null(), z.string()]).optional(),
+	vcpu: z.union([z.null(), z.number()]).optional(),
+});
+const sandboxesResponseSchema = z.looseObject({
+	elapsed_seconds: z.number().optional(),
+	org_id: z.union([z.null(), z.string()]).optional(),
+	run_id: z.string().optional(),
+	spec: z.union([z.null(), specResponseSchema]).optional(),
+});
+const rawResponseSchema = z.looseObject({
+	sandboxes: z.array(sandboxesResponseSchema).optional(),
+});
+const rawResponseSchema2 = z.looseObject({
+	backend: z.string().optional(),
+	run_id: z.string().optional(),
+	workspace_id: z.string().optional(),
+});
+const rawResponseSchema3 = z.looseObject({
+	exit_code: z.number().optional(),
+	stderr: z.string().optional(),
+	stdout: z.string().optional(),
+});
 
 /** Resource shape a sandbox was provisioned with (normalized to camelCase). */
 export interface SandboxSpec {
@@ -35,7 +63,7 @@ export interface SandboxRun {
 	elapsedSeconds: number;
 	/** Org the run is billed to, or null on a local (unmanaged) node. */
 	orgId: string | null;
-	/** Stable run id — the list key. */
+	/** Stable run id: the list key. */
 	runId: string;
 	spec: SandboxSpec;
 }
@@ -54,10 +82,6 @@ interface RawSandboxRun {
 	org_id?: string | null;
 	run_id?: string;
 	spec?: RawSandboxSpec | null;
-}
-
-interface RawSandboxes {
-	sandboxes?: RawSandboxRun[];
 }
 
 function normalizeSpec(raw: RawSandboxSpec | null | undefined): SandboxSpec {
@@ -89,7 +113,12 @@ export async function fetchNodeSandboxes(
 	target: ApiTarget,
 	signal?: AbortSignal
 ): Promise<SandboxRun[]> {
-	const raw = await request<RawSandboxes>(target, "/api/sandboxes", { signal });
+	const raw = await request(
+		target,
+		"/api/sandboxes",
+		{ signal },
+		rawResponseSchema
+	);
 	return Array.isArray(raw.sandboxes) ? raw.sandboxes.map(normalizeRun) : [];
 }
 
@@ -99,13 +128,13 @@ export async function fetchNodeSandboxes(
 // execs against it, destroy explicitly. It is metered per-second by Core's
 // heartbeat (registered on create, deregistered on destroy) and budget-killed if
 // it runs over cap. These three write ops are RYU_TOKEN-only on Core, which the
-// node bearer in `target.token` already carries — no JWT carve-out needed.
+// node bearer in `target.token` already carries, no JWT carve-out needed.
 
 /** A newly created persistent sandbox (normalized to camelCase). */
 export interface CreatedSandbox {
 	/** The remote backend that owns the workspace. */
 	backend: string;
-	/** Stable run id — pass this to {@link execSandbox} / {@link destroySandbox}. */
+	/** Stable run id: pass this to {@link execSandbox} / {@link destroySandbox}. */
 	runId: string;
 	/** The real provider workspace id backing the run. */
 	workspaceId: string;
@@ -117,18 +146,6 @@ export interface SandboxExecResult {
 	exitCode: number;
 	stderr: string;
 	stdout: string;
-}
-
-interface RawCreatedSandbox {
-	backend?: string;
-	run_id?: string;
-	workspace_id?: string;
-}
-
-interface RawSandboxExecResult {
-	exit_code?: number;
-	stderr?: string;
-	stdout?: string;
 }
 
 /**
@@ -146,10 +163,15 @@ export async function createSandbox(
 		opts?.budgetMicroUsd === undefined
 			? {}
 			: { budget_micro_usd: opts.budgetMicroUsd };
-	const raw = await request<RawCreatedSandbox>(target, "/api/sandboxes", {
-		method: "POST",
-		body,
-	});
+	const raw = await request(
+		target,
+		"/api/sandboxes",
+		{
+			method: "POST",
+			body,
+		},
+		rawResponseSchema2
+	);
 	return {
 		backend: raw.backend ?? "unknown",
 		runId: raw.run_id ?? "",
@@ -166,7 +188,7 @@ export async function execSandbox(
 	runId: string,
 	req: { args?: string[]; command: string; timeoutSecs?: number }
 ): Promise<SandboxExecResult> {
-	const raw = await request<RawSandboxExecResult>(
+	const raw = await request(
 		target,
 		`/api/sandboxes/${encodeURIComponent(runId)}/exec`,
 		{
@@ -176,7 +198,8 @@ export async function execSandbox(
 				args: req.args ?? [],
 				timeout_secs: req.timeoutSecs,
 			},
-		}
+		},
+		rawResponseSchema3
 	);
 	return {
 		exitCode: raw.exit_code ?? 0,
@@ -193,7 +216,12 @@ export async function destroySandbox(
 	target: ApiTarget,
 	runId: string
 ): Promise<void> {
-	await request<void>(target, `/api/sandboxes/${encodeURIComponent(runId)}`, {
-		method: "DELETE",
-	});
+	await request(
+		target,
+		`/api/sandboxes/${encodeURIComponent(runId)}`,
+		{
+			method: "DELETE",
+		},
+		gatewayJsonValueSchema
+	);
 }

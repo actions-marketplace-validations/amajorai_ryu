@@ -1,9 +1,12 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { cn } from "@ryu/ui/lib/utils.ts";
+import type { CSSProperties as LayoutCSSProperties } from "react";
 import { useSidebarTodoProgress } from "@/src/hooks/useSidebarTodoProgress.ts";
 import type { TodoProgressMessage } from "@/src/lib/todo-progress.ts";
 import type { Conversation } from "@/types/chat.ts";
+import layoutStyles from "./SidebarTodoProgress.module.css";
 
 export interface SidebarTodoProgressProps {
 	/** Only session rows may show the completed-unread celebration. */
@@ -21,6 +24,7 @@ export function SidebarTodoProgress({
 	loadMessages,
 	nodeUrl,
 }: SidebarTodoProgressProps): React.ReactNode {
+	const tl = useLiteralMessages();
 	const progress = useSidebarTodoProgress({
 		conversationId: conversation?.id,
 		loadMessages,
@@ -35,8 +39,14 @@ export function SidebarTodoProgress({
 		return null;
 	}
 
-	const label = `${progress.completed} of ${progress.total} steps complete`;
+	const label = tl("{completed} of {total} steps complete", {
+		completed: progress.completed,
+		total: progress.total,
+	});
 	const showCelebration = celebrate && progress.isComplete;
+	const cssVariables1: LayoutCssVariables = {
+		"--desktop-inline1-width": `${progress.percentage}%`,
+	};
 	return (
 		<>
 			{progress.hasInProgress ? (
@@ -49,11 +59,11 @@ export function SidebarTodoProgress({
 			{showCelebration ? (
 				<span
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-gradient-to-l from-success/20 via-success/10 to-transparent"
+					className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-gradient-to-l from-success/20 via-success/10 to-transparent rtl:bg-gradient-to-r"
 					data-testid="sidebar-todo-complete"
 				>
 					<HugeiconsIcon
-						className="absolute top-1/2 right-0 size-9 -translate-y-1/2 text-status-success/15"
+						className="absolute end-0 top-1/2 size-9 -translate-y-1/2 text-status-success/15"
 						icon={Tick02Icon}
 						strokeWidth={3}
 					/>
@@ -64,18 +74,28 @@ export function SidebarTodoProgress({
 				aria-valuemax={100}
 				aria-valuemin={0}
 				aria-valuenow={progress.percentage}
-				className="pointer-events-none absolute right-2 bottom-0 left-2 z-10 h-0.5 overflow-hidden rounded-full bg-border/60"
+				className="pointer-events-none absolute start-2 end-2 bottom-0 z-10 h-0.5 overflow-hidden rounded-full bg-track/60"
 				data-testid="sidebar-todo-progress"
 				role="progressbar"
 			>
 				<span
 					className={cn(
-						"block h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none",
-						progress.isComplete ? "bg-success" : "bg-primary/80"
+						cn(
+							cn(
+								"block h-full rounded-full duration-300 ease-out motion-reduce:transition-none",
+								layoutStyles.authored1
+							),
+							progress.isComplete ? "bg-success" : "bg-primary/80"
+						),
+						layoutStyles.inline1
 					)}
-					style={{ width: `${progress.percentage}%` }}
+					style={cssVariables1}
 				/>
 			</div>
 		</>
 	);
+}
+
+interface LayoutCssVariables extends LayoutCSSProperties {
+	"--desktop-inline1-width"?: string | number;
 }

@@ -7,6 +7,7 @@ import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { LiteralMessage } from "@ryu/i18n/react";
 import {
 	currentPlatform,
 	groupForKey,
@@ -41,8 +42,8 @@ function readAllSource(): string {
 }
 
 /**
- * Keys that must never be syncable. Not an exhaustive denylist — the allowlist
- * is what enforces the boundary — but a tripwire for the specific mistakes that
+ * Keys that must never be syncable. Not an exhaustive denylist, the allowlist
+ * is what enforces the boundary, but a tripwire for the specific mistakes that
  * would be worst: shipping a credential, or a value that is meaningless on
  * another machine.
  */
@@ -64,7 +65,9 @@ const MUST_NEVER_SYNC = [
 	"ryu_workspace_projects_v1",
 	"ryu_default_microphone",
 	"ryu_default_speaker",
+	"ryu:sound-volume",
 	"ryu_session_tabs",
+	"ryu_workbench_layout_v2",
 	"ryu_pinned_dock_tabs",
 	"ryu_client_id",
 	"ryu:analytics-install-id",
@@ -73,6 +76,9 @@ const MUST_NEVER_SYNC = [
 	"ryu:pinned-convs",
 	"ryu:unread-convs",
 	"ryu:auto-imported-thread-ids",
+	// Sealed with this device's key (content-seal.ts)
+	"ryu:bot-feed-engagement:v1",
+	"prompt-studio-tests:agent-1",
 	"ryu_picker_recents",
 	"ryu_desktop_onboarding_complete",
 	"ryu_onboarding_complete",
@@ -119,6 +125,12 @@ describe("the sync allowlist", () => {
 		}
 	});
 
+	it("syncs UI sound choices but keeps the volume on this device", () => {
+		expect(isSyncableKey("ryu:sound-prefs")).toBe(true);
+		expect(groupForKey("ryu:sound-prefs")).toBe("behavior");
+		expect(isSyncableKey("ryu:sound-volume")).toBe(false);
+	});
+
 	it("includes the composer send shortcut in chat sync", () => {
 		expect(isSyncableKey("ryu:composer-send-shortcut")).toBe(true);
 		expect(groupForKey("ryu:composer-send-shortcut")).toBe("chat");
@@ -141,6 +153,11 @@ describe("per-OS shortcut slots", () => {
 	it("names the OS in the label so a conflict row is unambiguous", () => {
 		expect(labelForKey("keybindings:darwin")).toContain("macOS");
 		expect(labelForKey("keybindings:win32")).toContain("Windows");
+		const tl: LiteralMessage = (source, values) =>
+			`[${source}]${values ? JSON.stringify(values) : ""}`;
+		expect(labelForKey("keybindings:darwin", tl)).toBe(
+			'[Keyboard shortcuts ({platform})]{"platform":"macOS"}'
+		);
 	});
 
 	it("groups shortcut keys under shortcuts", () => {
@@ -148,7 +165,7 @@ describe("per-OS shortcut slots", () => {
 	});
 
 	it("detects a platform from the user agent", () => {
-		// Whatever the test runner reports, it must be one of the three slots —
+		// Whatever the test runner reports, it must be one of the three slots,
 		// an unrecognized platform silently sharing another's shortcuts would be
 		// the bug this guards.
 		expect(["darwin", "win32", "linux"]).toContain(currentPlatform());

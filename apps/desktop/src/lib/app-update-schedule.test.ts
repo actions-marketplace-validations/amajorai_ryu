@@ -7,17 +7,22 @@
 //
 // The DST cases are asserted as an INVARIANT SWEEP rather than two hardcoded
 // nights, because the local zone is whatever the machine running the suite is
-// in — a fixture pinned to Europe/Berlin would silently pass by being skipped
+// in, a fixture pinned to Europe/Berlin would silently pass by being skipped
 // everywhere else. Sweeping a full year crosses both transitions in any zone
 // that has them, and still asserts something true in a zone that does not.
 
 import { describe, expect, it } from "bun:test";
+import { formatMessage } from "@ryu/i18n";
+import type { LiteralMessage } from "@ryu/i18n/react";
 import {
 	describePendingAppUpdate,
 	localTimeZone,
 	nextQuietWindow,
 	type PendingAppUpdate,
 } from "./app-update-schedule.ts";
+
+const tl: LiteralMessage = (source, values) =>
+	formatMessage(source, values ?? {});
 
 const QUIET_HOUR = 3;
 const MINUTE_MS = 60 * 1000;
@@ -80,7 +85,7 @@ describe("nextQuietWindow", () => {
 		// The spring-forward failure this guards: `new Date(y, m, d, 3, …)` on a
 		// date whose 03:00 does not exist NORMALISES to a real hour, which would
 		// book an install at an hour nobody was offered. A skipped day must roll
-		// forward instead — so the resolved hour is 03 on every day of the year.
+		// forward instead, so the resolved hour is 03 on every day of the year.
 		let cursor = new Date(2026, 0, 1, 12, 0, 0);
 		const end = new Date(2027, 0, 1, 12, 0, 0).getTime();
 		while (cursor.getTime() < end) {
@@ -103,10 +108,10 @@ describe("describePendingAppUpdate", () => {
 		// The node surface may say "will install at <time>" because a node is a
 		// server that is genuinely up then. This app cannot: nothing registers a
 		// wake or a calendar launch, so a laptop asleep at 03:00 installs when it
-		// is next opened. Claiming the hour would be a promise it cannot keep —
+		// is next opened. Claiming the hour would be a promise it cannot keep,
 		// which is the exact failure the whole deferred-actions design exists to
 		// avoid.
-		const sentence = describePendingAppUpdate(pending());
+		const sentence = describePendingAppUpdate(pending(), tl);
 		expect(sentence).toContain("the next time you open Ryu after");
 		expect(sentence).not.toMatch(/will install at \d/);
 	});
@@ -114,7 +119,7 @@ describe("describePendingAppUpdate", () => {
 	it("names the version and the zone", () => {
 		// The zone is not decoration: a booked instant rendered without one is the
 		// ambiguity deferring exists to remove.
-		const sentence = describePendingAppUpdate(pending());
+		const sentence = describePendingAppUpdate(pending(), tl);
 		expect(sentence).toContain("v0.1.5");
 		expect(sentence).toContain("Europe/Berlin");
 	});

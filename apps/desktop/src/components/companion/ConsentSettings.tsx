@@ -1,6 +1,6 @@
 // apps/desktop/src/components/companion/ConsentSettings.tsx
 //
-// Companion consent settings panel — lets the user independently opt-in to
+// Companion consent settings panel, lets the user independently opt-in to
 // each companion capability (context read, proactive, do-it), manage a per-app
 // allowlist, and toggle pause/incognito mode.
 //
@@ -10,6 +10,7 @@
 //
 // No telemetry; purely local storage. Disabled by default per CLAUDE.md.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { formatCount } from "@ryu/ui/lib/number-format.ts";
 import { useCallback, useEffect, useState } from "react";
 import type { CaptureControl } from "@/src/lib/api/shadow.ts";
@@ -123,6 +124,7 @@ export default function ConsentSettings({
 	onConsentChange,
 	onPausedChange,
 }: ConsentSettingsProps) {
+	const tl = useLiteralMessages();
 	const [consent, setConsent] = useState<CompanionConsent>(CONSENT_DEFAULTS);
 	const [paused, setPaused] = useState(false);
 	const [allowlistRaw, setAllowlistRaw] = useState("");
@@ -196,7 +198,7 @@ export default function ConsentSettings({
 
 	if (!ready) {
 		return (
-			<div className="animate-pulse px-4 py-3 text-muted-foreground text-xs">
+			<div className="animate-skeleton px-4 py-3 text-muted-foreground text-xs">
 				Loading consent settings…
 			</div>
 		);
@@ -248,9 +250,14 @@ export default function ConsentSettings({
 				<p className="text-muted-foreground text-xs">
 					Comma-separated list of app names. Leave empty to allow all apps.
 					{allowlist.length > 0 && (
-						<span className="ml-1 font-medium text-foreground">
-							Active ({formatCount(allowlist.length) ?? "—"} app
-							{allowlist.length === 1 ? "" : "s"}).
+						<span className="ms-1 font-medium text-foreground">
+							{tl(
+								"Active ({appCount, plural, one {{appLabel} app} other {{appLabel} apps}}).",
+								{
+									appCount: allowlist.length,
+									appLabel: formatCount(allowlist.length) ?? "—",
+								}
+							)}
 						</span>
 					)}
 				</p>
@@ -292,10 +299,10 @@ export default function ConsentSettings({
 					</span>
 				</div>
 				<button
-					className={`rounded-md border px-3 py-1.5 font-medium text-sm transition-colors ${
+					className={`rounded-lg px-3 py-1.5 font-medium text-sm transition-colors ${
 						paused
-							? "border-warning/50 bg-warning/10 text-status-warning hover:bg-warning/20 dark:text-status-warning"
-							: "hover:bg-accent hover:text-accent-foreground"
+							? "bg-warning/10 text-status-warning hover:bg-warning/20 dark:text-status-warning"
+							: "bg-background hover:bg-accent hover:text-accent-foreground"
 					}`}
 					onClick={() => handlePauseToggle().catch(() => undefined)}
 					type="button"
@@ -304,7 +311,7 @@ export default function ConsentSettings({
 				</button>
 			</div>
 
-			{/* Shadow control status — show when Shadow is unreachable */}
+			{/* Shadow control status: show when Shadow is unreachable */}
 			{shadowControl === null && (
 				<p className="text-muted-foreground text-xs">
 					Shadow is not running — consent settings will take effect when it

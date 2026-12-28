@@ -1,6 +1,7 @@
+import { appResponseValueSchema } from "@ryuhq/core-client/app-request-json";
 // The real {@link CoreApi} bundle: the typed core-client plugin-lifecycle calls
 // plus the tui's own SSE chat client. Handlers receive this via the CliContext, so
-// nothing here is imported by them directly — that indirection is the test seam
+// nothing here is imported by them directly, that indirection is the test seam
 // (bun tests pass a fake CoreApi and never touch the network). The `ryu init`
 // scaffold runner rides the same seam for the same reason: it is injected, so the
 // tests exercise the command without ever spawning a process.
@@ -11,7 +12,12 @@ import {
 	callAction,
 } from "@ryuhq/core-client/actions";
 import type { ApiTarget } from "@ryuhq/core-client/client";
-import { apiUrl, makeHeaders, request } from "@ryuhq/core-client/client";
+import {
+	apiUrl,
+	fetchForTarget,
+	makeHeaders,
+	request,
+} from "@ryuhq/core-client/client";
 import {
 	disableApp,
 	enableApp,
@@ -23,7 +29,14 @@ import {
 	uninstallApp,
 } from "@ryuhq/core-client/plugins";
 import { streamChat } from "../core/chatStream.ts";
-import type { CoreApi, ScaffoldResult, ScaffoldRunner } from "./types.ts";
+import { tf } from "../i18n/translate.ts";
+import { LocalizedError, localize } from "./localizedText.ts";
+import type {
+	CoreApi,
+	ProcessRunner,
+	ScaffoldResult,
+	ScaffoldRunner,
+} from "./types.ts";
 
 /** HTTP verbs that carry a request body; the rest encode args in the query. */
 const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
@@ -31,7 +44,7 @@ const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
 /** Route one `ryu <app> <cmd> [args…]` call to the app's sidecar through Core's
  *  generic `ext_proxy` (`/api/ext/<pluginId><path>`). Args-passthrough convention:
  *  body methods send `{ args }` as JSON; query methods append
- *  `?args=<json>`. Never throws on a non-2xx — returns the raw status + text so
+ *  `?args=<json>`. Never throws on a non-2xx, returns the raw status + text so
  *  the dispatcher owns the exit-code mapping. */
 async function execAppCommand(
 	target: ApiTarget,
@@ -42,11 +55,13 @@ async function execAppCommand(
 	// Defence-in-depth (the manifest loader + toAppCommands already drop unsafe
 	// paths): never build a request URL from a traversal path. A `..`/`%2e`/`\`
 	// path would be normalized by the URL parser to escape `/api/ext/<id>/` and hit
-	// an arbitrary internal route with the node bearer — refuse it before fetch.
+	// an arbitrary internal route with the node bearer, refuse it before fetch.
 	if (!isSafeCommandPath(cmd.path)) {
 		return {
 			status: 400,
-			body: `refusing to run command: unsafe path '${cmd.path}'`,
+			body: tf("refusing to run command: unsafe path '{path}'", {
+				path: cmd.path,
+			}),
 		};
 	}
 	const method = cmd.method.toUpperCase();
@@ -54,16 +69,16 @@ async function execAppCommand(
 	const path = hasBody
 		? `/api/ext/${pluginId}${cmd.path}`
 		: `/api/ext/${pluginId}${cmd.path}?args=${encodeURIComponent(JSON.stringify(args))}`;
-	const resp = await fetch(apiUrl(target, path), {
+	const resp = await fetchForTarget(target)(apiUrl(target, path), {
 		method,
-		headers: makeHeaders(target.token),
+		headers: makeHeaders(target.token, target.userJwt),
 		body: hasBody ? JSON.stringify({ args }) : undefined,
 	});
 	return { status: resp.status, body: await resp.text() };
 }
 
 /** The scaffolder invoked by `ryu init`, as a user would run it themselves.
- *  `create-ryu-app` owns every template; shelling out keeps it that way — importing
+ *  `create-ryu-app` owns every template; shelling out keeps it that way, importing
  *  it would give the tui a build-time dependency on a package it does not own and
  *  would freeze that package's template list into this binary at release time, so a
  *  template added upstream would silently not exist here. */
@@ -78,7 +93,7 @@ function scaffoldCommand(): string[] {
 	return override ? [override] : SCAFFOLD_CMD;
 }
 
-/** Spawn the scaffolder and CAPTURE its output (never inherit — see
+/** Spawn the scaffolder and CAPTURE its output (never inherit, see
  *  {@link ScaffoldResult}). `argv` elements are passed as separate arguments with
  *  no shell, so a project name can never be interpreted as a command. A spawn
  *  failure (no Bun on PATH) is rethrown with the fix in the message rather than a
@@ -102,9 +117,19 @@ const runScaffold: ScaffoldRunner = async (
 		// different fix from a missing Bun, and a message naming the wrong one sends
 		// them off installing something they already have.
 		const fix = process.env.RYU_CREATE_APP_BIN
-			? "Check RYU_CREATE_APP_BIN."
-			: "Install Bun (https://bun.sh), or set RYU_CREATE_APP_BIN to a local scaffolder.";
-		throw new Error(`could not run '${cmd[0]}': ${String(err)}. ${fix}`);
+			? localize(
+					"Check that RYU_CREATE_APP_BIN points to a working scaffolder."
+				)
+			: localize(
+					"Install Bun (https://bun.sh), or set RYU_CREATE_APP_BIN to a local scaffolder."
+				);
+		throw new LocalizedError(
+			localize("could not run '{command}': {error}. {fix}", {
+				command: cmd[0],
+				error: String(err),
+				fix,
+			})
+		);
 	}
 	const [stdout, stderr, exitCode] = await Promise.all([
 		new Response(proc.stdout).text(),
@@ -114,6 +139,93 @@ const runScaffold: ScaffoldRunner = async (
 	return { exitCode, stdout, stderr };
 };
 
+/** Run a child with inherited stdio and an explicit environment (`ryu secrets
+ *  run`). The argv is passed without a shell, so values in the environment are
+ *  never interpolated into a command line, and nothing here prints them. */
+export const runProcess: ProcessRunner = async (cmd, env, options = {}) => {
+	let proc: Bun.Subprocess<"inherit", "inherit", "inherit">;
+	try {
+		proc = Bun.spawn({
+			cmd,
+			env,
+			stdin: "inherit",
+			stdout: "inherit",
+			stderr: "inherit",
+		});
+	} catch (err) {
+		throw new LocalizedError(
+			localize("could not run '{command}': {error}", {
+				command: cmd[0],
+				error: String(err),
+			})
+		);
+	}
+	const { signal } = options;
+	if (!signal) {
+		return await proc.exited;
+	}
+	return await stopOnAbort(proc, signal);
+};
+
+/** Grace period between SIGTERM and SIGKILL for a child stopped by abort. */
+const STOP_GRACE_MS = 10_000;
+
+async function stopOnAbort(
+	proc: Pick<Bun.Subprocess, "exited" | "kill">,
+	signal: AbortSignal
+): Promise<number> {
+	let forceKill: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		proc.kill("SIGTERM");
+		forceKill = setTimeout(() => proc.kill("SIGKILL"), STOP_GRACE_MS);
+	};
+	if (signal.aborted) {
+		stop();
+	} else {
+		signal.addEventListener("abort", stop, { once: true });
+	}
+	try {
+		return await proc.exited;
+	} finally {
+		signal.removeEventListener("abort", stop);
+		clearTimeout(forceKill);
+	}
+}
+
+/** Read piped stdin as text; null when stdin is an interactive terminal. */
+export async function readStdin(): Promise<string | null> {
+	if (process.stdin.isTTY) {
+		return null;
+	}
+	return await Bun.stdin.text();
+}
+
+/**
+ * Ask one question on the terminal; null when stdin or stdout is not an
+ * interactive terminal, or when input ends (Ctrl+D / Ctrl+C), so an
+ * interactive command can stop instead of acting on an answer never given.
+ */
+export async function promptLine(question: string): Promise<string | null> {
+	if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+		return null;
+	}
+	const { createInterface } = await import("node:readline/promises");
+	const readline = createInterface({
+		input: process.stdin,
+		output: process.stdout,
+	});
+	const ended = new Promise<null>((resolve) => {
+		readline.once("close", () => resolve(null));
+	});
+	try {
+		return await Promise.race([readline.question(question), ended]);
+	} catch {
+		return null;
+	} finally {
+		readline.close();
+	}
+}
+
 /** The production CoreApi wired to a live Core node over HTTP. */
 export const realCoreApi: CoreApi = {
 	callAction: (
@@ -121,7 +233,8 @@ export const realCoreApi: CoreApi = {
 		actionId: string,
 		input: ActionCallInput
 	): Promise<ActionCallResult> => callAction(target, actionId, input),
-	call: (target, path, options) => request<unknown>(target, path, options),
+	call: (target, path, options) =>
+		request(target, path, options, appResponseValueSchema),
 	disableApp,
 	enableApp,
 	execAppCommand,

@@ -1,7 +1,7 @@
 // apps/desktop/src/lib/api/capability-layers.ts
 //
-// Typed client for Core's CAPABILITY LAYER surface — `/api/capabilities` (the
-// read model) and `/api/capabilities/bindings` (the user's override map).
+// Typed client for Core's capability-layer read model and binding map:
+// `/api/capabilities` and `/api/capabilities/bindings`.
 //
 // A "layer" here is one capability (`web.search`, `browser.control`, `memory`, …)
 // that several enabled apps may provide at once. Core resolves it with a ladder:
@@ -13,7 +13,7 @@
 // per capability: a non-selectable capability with 2+ providers resolves to
 // nothing at all, so offering a picker for it would be a lie.
 //
-// NOT to be confused with `./capabilities.ts` + `useAgentCapabilities` — those
+// NOT to be confused with `./capabilities.ts` + `useAgentCapabilities`, those
 // describe one AGENT's tool/vision report and share nothing with this module.
 //
 // # Why the PUT is not a plain `request()` call
@@ -21,10 +21,19 @@
 // `PUT /api/capabilities/bindings` REPLACES the whole override map (there is no
 // PATCH), and it answers 409 with `{error, plugin, binding_error}` when the new
 // map would leave an enabled consumer unbound. `request()`'s `ApiError` only
-// carries `error`, dropping `plugin` and `binding_error` — the two fields that
+// carries `error`, dropping `plugin` and `binding_error`, the two fields that
 // say WHICH app broke and HOW. So the write goes through a raw fetch composed of
 // the same authenticated raw-fetch seam as every other Core call and throws a
 // typed {@link CapabilityBindingConflictError} instead.
+
+import type { LiteralMessage } from "@ryu/i18n/react";
+import { z } from "zod";
+import {
+	type CapabilityProviderWire,
+	capabilityBindingsReplySchema,
+	capabilityErrorReplySchema,
+	capabilityReadModelSchema,
+} from "./capability-layer-contracts.ts";
 
 import { type ApiTarget, authenticatedFetch, request } from "./client.ts";
 
@@ -33,7 +42,7 @@ const BINDINGS_PATH = "/api/capabilities/bindings";
 
 /** One candidate provider of a capability (an enabled app that declares it). */
 export interface CapabilityProvider {
-	/** The provider app's manifest id (`com.ryu.exa`) — the override value. */
+	/** The provider app's manifest id (`com.ryu.exa`), the override value. */
 	id: string;
 	/** Whether the provider declares itself the default pick for this capability. */
 	isDefault: boolean;
@@ -53,11 +62,11 @@ export interface CapabilityProvider {
 	/**
 	 * Whether this provider serves any verb at all.
 	 *
-	 * A provider may declare a capability with no verb bindings — selecting one makes
+	 * A provider may declare a capability with no verb bindings, selecting one makes
 	 * every verb of that layer vanish with no error, so the picker must not offer it
 	 * as an equal choice.
 	 *
-	 * NOT the whole answer to "can this be picked" — see {@link servesRoute} and
+	 * NOT the whole answer to "can this be picked", see {@link servesRoute} and
 	 * {@link canServe}. Zero verbs is a fault only when there is also no route, and
 	 * assuming otherwise is exactly what broke the parser picker.
 	 */
@@ -68,7 +77,7 @@ export interface CapabilityProvider {
 	 *
 	 * Not decoration. Within one capability, providers that differ here are not
 	 * interchangeable in the way "swap" implies: `computer.control`'s two providers
-	 * type on two different computers — `ghost` on this one, `bytebot` on the
+	 * type on two different computers, `ghost` on this one, `bytebot` on the
 	 * desktop its daemon runs on. Rendering that swap like a search-provider swap
 	 * tells the user something false.
 	 */
@@ -79,7 +88,7 @@ export interface CapabilityProvider {
 	version: string;
 }
 
-/** What a provider acts on — see {@link CapabilityProvider.target}. */
+/** What a provider acts on, see {@link CapabilityProvider.target}. */
 export type ProviderTarget = "local-machine" | "remote-desktop";
 
 /** One capability plus everything a picker needs to render and change it. */
@@ -98,6 +107,8 @@ export interface CapabilityLayer {
 	bound: string | null;
 	/** The capability name (`"web.search"`, `"memory"`, …). */
 	capability: string;
+	/** Whether this is a separately presented Decision Models layer. */
+	decisionModel: boolean;
 	/** True when the current binding comes from an explicit override, not the auto-pick. */
 	overridden: boolean;
 	/** Every candidate provider, sorted by id. */
@@ -120,7 +131,7 @@ export interface CapabilityLayer {
 	 *
 	 * Computed by Core, never declared in a manifest. The picker used to filter on
 	 * {@link CapabilityLayer.selectable}, which is the binder's tie-break flag and is
-	 * trivially true for a capability with a single provider — so `news.crud`,
+	 * trivially true for a capability with a single provider, so `news.crud`,
 	 * `plan.review`, `reasoning.check` and `tuition.crud` all showed up as toolkits.
 	 */
 	toolkit: boolean;
@@ -139,35 +150,6 @@ export interface CapabilityVerb {
 export interface CapabilityReadModel {
 	capabilities: CapabilityLayer[];
 	verbs: CapabilityVerb[];
-}
-
-interface CapabilityProviderWire {
-	id: string;
-	is_default?: boolean;
-	name?: string;
-	serves_route?: boolean;
-	serves_verbs?: boolean;
-	target?: string;
-	verbs?: string[];
-	version?: string;
-}
-
-interface CapabilityLayerWire {
-	available?: CapabilityProviderWire[];
-	bound?: string | null;
-	capability: string;
-	overridden?: boolean;
-	providers?: CapabilityProviderWire[];
-	selectable?: boolean;
-	title?: string;
-	toolkit?: boolean;
-}
-
-interface CapabilityVerbWire {
-	capability?: string;
-	id: string;
-	provider?: string;
-	target?: string;
 }
 
 /**
@@ -195,18 +177,28 @@ export class CapabilityBindingConflictError extends Error {
  * the blocking plugin visible. Lives here so every surface words a refusal the
  * same way instead of stringifying the error and losing both fields.
  */
+const nativeErrorSchema = z.instanceof(Error);
+
+export function describeBindingConflict(
+	error: CapabilityBindingConflictError
+): string {
+	const where = error.plugin ? ` (${error.plugin})` : "";
+	return `${error.message}${where} · ${error.bindingError}`;
+}
+
 export function describeBindingFailure(
-	error: unknown,
-	providerName: string
+	error: Parameters<typeof nativeErrorSchema.parse>[0],
+	providerName: string,
+	tl: LiteralMessage
 ): string {
 	if (error instanceof CapabilityBindingConflictError) {
-		const where = error.plugin ? ` (${error.plugin})` : "";
-		return `${error.message}${where} · ${error.bindingError}`;
+		return describeBindingConflict(error);
 	}
-	if (error instanceof Error) {
-		return error.message;
+	const nativeError = nativeErrorSchema.safeParse(error);
+	if (nativeError.success) {
+		return nativeError.data.message;
 	}
-	return `Couldn't switch to ${providerName}`;
+	return tl("Couldn't switch to {providerName}", { providerName });
 }
 
 /**
@@ -215,13 +207,13 @@ export function describeBindingFailure(
  * The question every layer picker means to ask, and the one no surface should
  * re-derive: a capability is served EITHER by verb bindings (`web.search` and
  * friends) OR by a broker-proxyable sidecar route (`document.parse`), and a picker
- * that checks only the first disables every provider of the second — which is what
+ * that checks only the first disables every provider of the second, which is what
  * shipped, greying out all five document parsers and leaving that layer unswappable.
  *
  * False is reachable today, and not only by a third-party manifest: the news and
  * tuition apps each provide a capability with no `route` and no `tools`, so both come
- * back unservable. Neither reaches this function any more — they are app-private
- * wiring and no longer pass the picker's `toolkit` filter — but the guard is what a
+ * back unservable. Neither reaches this function any more, they are app-private
+ * wiring and no longer pass the picker's `toolkit` filter, but the guard is what a
  * manifest declaring a capability it cannot actually serve must trip, rather than
  * binding and turning the layer off in silence.
  */
@@ -242,7 +234,7 @@ function toProvider(p: CapabilityProviderWire): CapabilityProvider {
 		// No client-side fallback is possible: the route lives in the provider's
 		// manifest, which only Core reads. A Core too old to send the flag therefore
 		// keeps the pre-fix behaviour for route-backed layers rather than gaining a
-		// guess — and the guess that would "help" here is `true`, which would offer a
+		// guess, and the guess that would "help" here is `true`, which would offer a
 		// pick that resolves to nothing on every verb-backed provider that omits the
 		// field.
 		servesRoute: p.serves_route ?? false,
@@ -264,10 +256,14 @@ export async function fetchCapabilityLayers(
 	target: ApiTarget,
 	signal?: AbortSignal
 ): Promise<CapabilityReadModel> {
-	const json = await request<{
-		capabilities?: CapabilityLayerWire[];
-		verbs?: CapabilityVerbWire[];
-	}>(target, CAPABILITIES_PATH, { signal });
+	const json = capabilityReadModelSchema.parse(
+		await request(
+			target,
+			CAPABILITIES_PATH,
+			{ signal },
+			capabilityReadModelSchema
+		)
+	);
 	return {
 		capabilities: (json.capabilities ?? []).map(
 			(c): CapabilityLayer => ({
@@ -288,6 +284,10 @@ export async function fetchCapabilityLayers(
 				// capability as a toolkit. Showing no layers is recoverable by
 				// updating Core; showing wrong ones is what shipped.
 				toolkit: c.toolkit ?? false,
+				// Like `toolkit`, this is computed by Core from known manifests. An
+				// older Core does not identify Decision Models, so do not infer it from
+				// capability names or `selectable`.
+				decisionModel: c.decisionModel ?? false,
 			})
 		),
 		verbs: (json.verbs ?? []).map(
@@ -305,9 +305,13 @@ export async function fetchCapabilityLayers(
 export async function fetchCapabilityBindings(
 	target: ApiTarget
 ): Promise<Record<string, string>> {
-	const json = await request<{ overrides?: Record<string, string> }>(
-		target,
-		BINDINGS_PATH
+	const json = capabilityBindingsReplySchema.parse(
+		await request(
+			target,
+			BINDINGS_PATH,
+			undefined,
+			capabilityBindingsReplySchema
+		)
 	);
 	return json.overrides ?? {};
 }
@@ -315,25 +319,26 @@ export async function fetchCapabilityBindings(
 /** Decode Core's 409 body into a typed conflict, or fall back to a plain Error. */
 async function bindingWriteError(resp: Response): Promise<Error> {
 	const status = resp.status;
+	// An unreadable body still yields an error: the status line below.
 	const text = await resp.text().catch(() => "");
 	try {
-		const body = JSON.parse(text) as {
-			binding_error?: string;
-			error?: string;
-			plugin?: string;
-		};
-		if (status === 409 && typeof body.binding_error === "string") {
+		const body = capabilityErrorReplySchema.parse(JSON.parse(text));
+		if (
+			status === 409 &&
+			body.binding_error !== undefined &&
+			body.binding_error !== null
+		) {
 			return new CapabilityBindingConflictError(
 				body.error ?? "Core refused this layer change",
 				body.plugin ?? "",
 				body.binding_error
 			);
 		}
-		if (typeof body.error === "string") {
+		if (body.error !== undefined && body.error !== null) {
 			return new Error(body.error);
 		}
 	} catch {
-		// Non-JSON error body — fall through to the status line.
+		// Non-JSON error body: fall through to the status line.
 	}
 	return new Error(`${BINDINGS_PATH} failed: ${status}`);
 }
@@ -359,9 +364,10 @@ async function replaceCapabilityBindings(
 		return overrides;
 	}
 	try {
-		const body = JSON.parse(text) as { overrides?: Record<string, string> };
+		const body = capabilityBindingsReplySchema.parse(JSON.parse(text));
 		return body.overrides ?? overrides;
 	} catch {
+		// The PUT succeeded; an echo we cannot read means Core stored what we sent.
 		return overrides;
 	}
 }
@@ -372,7 +378,7 @@ async function replaceCapabilityBindings(
  * interleave their GET/PUT and silently drop one. `NodeLayerMenu` only blocks
  * concurrent clicks WITHIN one submenu, so the cross-layer case is real.
  */
-let writeQueue: Promise<unknown> = Promise.resolve();
+let writeQueue: Promise<void> = Promise.resolve();
 
 function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
 	const run = writeQueue.then(task, task);
@@ -417,7 +423,7 @@ export function setCapabilityBinding(
  * capability's override in place.
  *
  * The mirror image of {@link setCapabilityBinding} and, like it, a
- * read-merge-write through the same {@link serializeWrite} queue — for the same
+ * read-merge-write through the same {@link serializeWrite} queue, for the same
  * reason: `PUT /api/capabilities/bindings` REPLACES the map, so "reset this one
  * layer" implemented anywhere else would wipe the rest. It existed only as a
  * concept until a surface needed it (the Document parsing panel's "Reset to
@@ -427,7 +433,7 @@ export function setCapabilityBinding(
  * Clearing an absent key is a no-op that costs one GET and no write, so a surface
  * may call it unconditionally.
  *
- * Throws {@link CapabilityBindingConflictError} when Core refuses — resetting is
+ * Throws {@link CapabilityBindingConflictError} when Core refuses, resetting is
  * refusable too: with two providers enabled and neither declared default, the
  * automatic pick is `Ambiguous`, which leaves an enabled consumer unbound.
  */

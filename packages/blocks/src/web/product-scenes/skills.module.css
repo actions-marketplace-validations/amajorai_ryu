@@ -1,0 +1,150 @@
+/*
+ * Skills card motion, one 8s loop that starts and ends on the still (the hand
+ * fanned open, SKILL.md lifted with its instructions showing).
+ *   20-28%  the instructions fold away and the top skill settles
+ *   28-38%  the hand closes into a stack
+ *   38-50%  a new skill flies in from skills.sh and joins the stack
+ *   50-62%  the hand fans open
+ *   62-72%  the top skill lifts and its instructions unfold, line by line
+ * Base rules are the still; keyframes animate transform and opacity only.
+ */
+
+.sheet {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+	stroke-linejoin: round;
+}
+
+.fold {
+	fill: none;
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+	stroke-linecap: round;
+}
+
+.pill {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.pocket {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+}
+
+/* Every sheet pivots on one point below the folder, like a hand of cards. */
+.fan {
+	transform: rotate(var(--fan));
+	transform-origin: 148px 176px;
+	transform-box: view-box;
+}
+
+.lift {
+	transform: translateY(-10px);
+}
+
+.bar {
+	opacity: 0.55;
+	fill: currentColor;
+}
+
+.install {
+	opacity: 0;
+	transform: translate(-96px, -48px) scale(0.35);
+	transform-origin: 148px 96px;
+	transform-box: view-box;
+}
+
+@keyframes fan {
+	0%,
+	28%,
+	62%,
+	100% {
+		transform: rotate(var(--fan));
+	}
+	38%,
+	50% {
+		transform: rotate(calc(var(--fan) * 0.12));
+	}
+}
+
+@keyframes lift {
+	0%,
+	20%,
+	72%,
+	100% {
+		transform: translateY(-10px);
+	}
+	28%,
+	62% {
+		transform: translateY(0);
+	}
+}
+
+@keyframes bar {
+	0%,
+	18%,
+	72%,
+	100% {
+		opacity: 0.55;
+	}
+	24%,
+	64% {
+		opacity: 0;
+	}
+}
+
+@keyframes install {
+	0%,
+	38% {
+		opacity: 0;
+		transform: translate(-96px, -48px) scale(0.35);
+	}
+	40% {
+		opacity: 1;
+	}
+	48% {
+		opacity: 1;
+		transform: translate(0, 0) scale(1);
+	}
+	54%,
+	100% {
+		opacity: 0;
+		transform: translate(0, 0) scale(1);
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .fan,
+	.root[data-inview] .lift,
+	.root[data-inview] .bar,
+	.root[data-inview] .install {
+		animation-duration: 8s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .fan {
+		animation-name: fan;
+	}
+
+	.root[data-inview] .lift {
+		animation-name: lift;
+	}
+
+	.root[data-inview] .bar {
+		animation-name: bar;
+		animation-delay: var(--delay, 0s);
+	}
+
+	.root[data-inview] .install {
+		animation-name: install;
+	}
+}

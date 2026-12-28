@@ -24,9 +24,38 @@
 // checkout the UI re-fetches the wallet (the balance may lag a moment behind a
 // completed payment).
 
+import {
+	CREDIT_TOPUP_MAX_CENTS,
+	CREDIT_TOPUP_MIN_CENTS,
+	CREDIT_TOPUP_PACKS_USD,
+	type CreditTopupPackUsd,
+} from "@ryu/auth/lib/plans";
 import { formatMicroUsd as formatSharedMicroUsd } from "@ryu/ui/lib/number-format.ts";
 import { openSse, SseConnectError, type SseMessage } from "@ryuhq/protocol/sse";
-import { BACKEND_URL, TOKEN_KEY } from "@/lib/auth-client.ts";
+import { z } from "zod";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
+import type {
+	AutoTopupInput,
+	AutoTopupSettings,
+	CreditAlertInput,
+	CreditAlertSettings,
+} from "./credits-settings.ts";
+import type {
+	UsageFilters,
+	UsageResponse,
+	WalletResponse,
+} from "./credits-wallet.ts";
+import {
+	autoTopupSettingsSchema,
+	creditAlertEventSchema,
+	creditAlertSettingsSchema,
+	creditsErrorWireSchema,
+	creditsSettingsWireSchema,
+	topupCheckoutSchema,
+	usageResponseSchema,
+	walletResponseSchema,
+	walletUpdateSchema,
+} from "./credits-wire-contracts.ts";
 
 /** Micro-USD (millionths of a dollar) per US cent; the server's wallet unit. */
 export const MICRO_USD_PER_DOLLAR = 1_000_000;
@@ -42,178 +71,45 @@ export function formatMicroUsd(microUsd: number, currency = "usd"): string {
 }
 
 /** The named credit packs the top-up checkout offers, in whole dollars. */
-export const CREDIT_PACKS = [10, 25, 100] as const;
-export type CreditPack = (typeof CREDIT_PACKS)[number];
+export const CREDIT_PACKS = CREDIT_TOPUP_PACKS_USD;
+export type CreditPack = CreditTopupPackUsd;
 
 /** Custom top-up bounds, mirroring the server's 500–100000 cents clamp. */
-export const MIN_TOPUP_DOLLARS = 5;
-export const MAX_TOPUP_DOLLARS = 1000;
+export const MIN_TOPUP_DOLLARS = CREDIT_TOPUP_MIN_CENTS / 100;
+export const MAX_TOPUP_DOLLARS = CREDIT_TOPUP_MAX_CENTS / 100;
 
-/**
- * Why a ledger entry was written. Mirrors the server's `LedgerReason` in
- * `@ryu/db/models/credits.model`. Nothing enforces the mirror — this union
- * narrows JSON the server already sent, it does not validate it — so a reason
- * added there and forgotten here renders as an UNLABELED row rather than a type
- * error. Adding a `LEDGER_REASONS` member is therefore always a two-file edit.
- */
-export type LedgerReason =
-	| "topup"
-	| "plan_grant"
-	| "gateway_usage"
-	| "openrouter"
-	| "composio"
-	| "treg"
-	| "subscription_offset"
-	| "adjustment"
-	| "campaign_grant"
-	| "referral_grant"
-	| "gift_credit"
-	| "gift_card"
-	| "gift_expired"
-	| "gift_reversal";
-
-/** Reasons that CREDIT the wallet (positive delta). Mirrors the server's
- * `CREDIT_REASONS`; used so the ledger badges a credit consistently. */
-export const CREDIT_LEDGER_REASONS: readonly LedgerReason[] = [
-	"topup",
-	"plan_grant",
-	"campaign_grant",
-	"referral_grant",
-	"gift_credit",
-	"gift_card",
-];
-
-/** Human label for each ledger reason, for the ledger list. */
-export const LEDGER_REASON_LABELS: Record<LedgerReason, string> = {
-	topup: "Top-up",
-	plan_grant: "Plan credit",
-	gateway_usage: "Gateway usage",
-	openrouter: "OpenRouter usage",
-	composio: "Composio action",
-	treg: "Treg tool",
-	subscription_offset: "Subscription offset",
-	adjustment: "Adjustment",
-	// Campaign and referral money is POOL-RESTRICTED, but the label deliberately
-	// does not say which pool: the pool is a supply-side fact, and the user-facing
-	// promise is one Ryu-native unit. The per-pool breakdown lives on the balance
-	// card, not on every ledger row.
-	campaign_grant: "Campaign credit",
-	referral_grant: "Referral credit",
-	gift_credit: "Gift credits",
-	gift_card: "Gift card",
-	gift_expired: "Gift credits expired",
-	gift_reversal: "Gift credit reversal",
-};
-
-/** The materialized prepaid balance for the caller's active org. */
-export interface CreditWallet {
-	/** False when Polar returns only the aggregate meter balance. */
-	balanceBreakdownAvailable?: boolean;
-	balanceMicroUsd: number;
-	currency: string;
-	/** Remaining redeemed gift credit; each gift has its own expiry. */
-	giftBalanceMicroUsd?: number | null;
-	id: string;
-	ownerId: string;
-	ownerType: string;
-	providerAllocations?: CreditProviderAllocation[];
-	/** `polar` means Polar owns the provider balance; `local` is legacy mode. */
-	source?: "local" | "polar";
-	/** Remaining included plan credit for the current billing period. */
-	subscriptionBalanceMicroUsd: number | null;
-	/** Remaining purchased credit; this balance rolls over. */
-	topupBalanceMicroUsd: number | null;
-	/** Polar aggregate meter balance available for any provider. */
-	unrestrictedBalanceMicroUsd?: number;
-	updatedAt: string;
-}
-
-export interface CreditProviderAllocation {
-	expiresAt: string | null;
-	isFreeProvider: boolean;
-	label: string;
-	poolId: string;
-	remainingMicroUsd: number;
-}
-
-/** One append-only ledger entry (credit or debit). */
-export interface LedgerEntry {
-	balanceAfter: number;
-	createdAt: string;
-	/** Signed micro-USD change: positive for top-ups, negative for usage. */
-	delta: number;
-	/** Wall-clock ms the billed work took; null when not measured. */
-	durationMs: number | null;
-	/** Whether the amount came from a provider/catalog estimate. */
-	estimated: boolean | null;
-	id: string;
-	inputTokens: number | null;
-	/** Model or resource id that produced the charge. */
-	model: string | null;
-	orgId: string | null;
-	outputTokens: number | null;
-	/** Upstream provider that served the work. NOT the credit pool. */
-	provider: string | null;
-	reason: LedgerReason;
-	refId: string | null;
-	/** Human-facing label for what the spend was for. */
-	taskLabel: string | null;
-	userId: string | null;
-	walletId: string;
-}
-
-/** One grouped row of a usage breakdown. */
-export interface UsageBreakdownRow {
-	/** Micro-USD SPENT, as a positive number. */
-	amountMicroUsd: number;
-	count: number;
-	key: string | null;
-}
-
-/** Aggregates for a usage window. */
-export interface UsageStats {
-	byModel: UsageBreakdownRow[];
-	byProvider: UsageBreakdownRow[];
-	byReason: UsageBreakdownRow[];
-	creditedMicroUsd: number;
-	durationMs: number;
-	inputTokens: number;
-	outputTokens: number;
-	spentMicroUsd: number;
-	transactions: number;
-}
-
-/** The `/usage` response: one keyset page plus the window's aggregates. */
-export interface UsageResponse {
-	entries: LedgerEntry[];
-	/** Pass back as `before` for the next page; null when exhausted. */
-	nextCursor: string | null;
-	stats: UsageStats;
-}
-
-/** Filters accepted by `/usage`. All optional. */
-export interface UsageFilters {
-	before?: string | null;
-	limit?: number;
-	model?: string | null;
-	provider?: string | null;
-	reason?: string | null;
-	since?: string | null;
-	until?: string | null;
-}
-
-/** The `/wallet` response: balance + a newest-first window of the ledger. */
-export interface WalletResponse {
-	ledger: LedgerEntry[];
-	wallet: CreditWallet;
-}
+export {
+	CREDIT_LEDGER_REASONS,
+	isCreditLedgerReason,
+	LEDGER_REASON_LABELS,
+	type LedgerReason,
+	ledgerReasonLabel,
+} from "./credits-ledger.ts";
+export type {
+	AutoTopupInput,
+	AutoTopupSettings,
+	CreditAlertInput,
+	CreditAlertRecipients,
+	CreditAlertSettings,
+} from "./credits-settings.ts";
+export {
+	type CreditProviderAllocation,
+	type CreditWallet,
+	type LedgerEntry,
+	type UsageBreakdownRow,
+	type UsageFilters,
+	type UsageResponse,
+	type UsageStats,
+	unrestrictedCreditBalanceMicroUsd,
+	type WalletResponse,
+} from "./credits-wallet.ts";
 
 /** The Better-Auth session bearer token, or null when signed out / no storage. */
 function authToken(): string | null {
 	try {
-		return localStorage.getItem(TOKEN_KEY);
+		return getActiveToken();
 	} catch {
-		// No storage — treated as signed out.
+		// No storage: treated as signed out.
 		return null;
 	}
 }
@@ -223,13 +119,11 @@ export function hasCreditsAuth(): boolean {
 	return Boolean(authToken());
 }
 
-function authHeaders(): Record<string, string> {
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
+function authHeaders() {
+	const headers = new Headers({ "Content-Type": "application/json" });
 	const token = authToken();
 	if (token) {
-		headers.Authorization = `Bearer ${token}`;
+		headers.set("Authorization", `Bearer ${token}`);
 	}
 	return headers;
 }
@@ -240,10 +134,17 @@ const BASE = `${BACKEND_URL.replace(/\/$/, "")}/api/credits`;
  * Distinguishes the degrade-cleanly states (per the hard rules) from generic
  * failures so the UI can render a tailored message:
  *   - "auth":   401, not signed in.
+ *   - "access_policy": 403, the organization's access policy (IP allowlist,
+ *     required 2FA, session age) refused this session.
  *   - "no_org": 409, the active org is missing (wallets are org-level).
  *   - "billing": 503, the payment provider is not configured (top-up disabled).
  */
-export type CreditsErrorKind = "auth" | "no_org" | "billing" | "unknown";
+export type CreditsErrorKind =
+	| "auth"
+	| "access_policy"
+	| "no_org"
+	| "billing"
+	| "unknown";
 
 export class CreditsError extends Error {
 	readonly kind: CreditsErrorKind;
@@ -259,12 +160,19 @@ export class CreditsError extends Error {
  * used for both the request path ({@link toError}) and the SSE connect path
  * (`openWalletStream`), which has no body to read a server message from.
  */
-function classifyStatus(status: number): {
+interface CreditsFailureStatus {
 	kind: CreditsErrorKind;
 	message: string;
-} {
+}
+function classifyStatus(status: number): CreditsFailureStatus {
 	if (status === 401) {
 		return { kind: "auth", message: "Sign in to view credits." };
+	}
+	if (status === 403) {
+		return {
+			kind: "access_policy",
+			message: "Your organization's access policy blocked this request.",
+		};
 	}
 	if (status === 409) {
 		return {
@@ -282,21 +190,31 @@ function classifyStatus(status: number): {
 	return { kind: "unknown", message: `Request failed: ${status}` };
 }
 
-/** True when this failure will keep failing until the ACCOUNT changes — a retry
- *  loop must not treat it as a transient blip. `no_org` and `auth` are both
- *  fixed by user action elsewhere (create/select an org, sign in), never by
- *  reconnecting. */
-export function isTerminalCreditsError(e: unknown): boolean {
+/** True when this failure will keep failing until the ACCOUNT changes, a retry
+ *  loop must not treat it as a transient blip. `no_org`, `auth` and
+ *  `access_policy` are all fixed by user action elsewhere (create/select an
+ *  org, sign in, satisfy the org's policy), never by reconnecting. */
+const creditsFailureSchema = z.instanceof(CreditsError);
+export function isTerminalCreditsError(
+	e: Parameters<typeof creditsFailureSchema.safeParse>[0]
+): boolean {
+	const parsed = creditsFailureSchema.safeParse(e);
 	return (
-		e instanceof CreditsError && (e.kind === "no_org" || e.kind === "auth")
+		parsed.success &&
+		(parsed.data.kind === "no_org" ||
+			parsed.data.kind === "auth" ||
+			parsed.data.kind === "access_policy")
 	);
 }
 
 async function toError(resp: Response): Promise<CreditsError> {
 	let message: string | undefined;
 	try {
-		const body = (await resp.json()) as { message?: string; error?: string };
-		message = body.message ?? body.error;
+		const body = creditsErrorWireSchema.parse(await resp.json());
+		const detail = body.message ?? body.error;
+		if (detail !== undefined && detail !== null) {
+			message = String(detail);
+		}
 	} catch {
 		// Non-JSON body.
 	}
@@ -310,14 +228,14 @@ export async function fetchWallet(): Promise<WalletResponse> {
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	return (await resp.json()) as WalletResponse;
+	return walletResponseSchema.parse(await resp.json());
 }
 
 /**
  * One page of the org's usage statement.
  *
  * Keyset-paged on `createdAt`: pass the previous response's `nextCursor` as
- * `before`. Never a page NUMBER — the ledger grows at the head, so an offset page
+ * `before`. Never a page NUMBER, the ledger grows at the head, so an offset page
  * would repeat a row at every boundary as new spend lands mid-read.
  */
 export async function fetchUsage(
@@ -338,18 +256,22 @@ export async function fetchUsage(
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	return (await resp.json()) as UsageResponse;
+	return usageResponseSchema.parse(await resp.json());
 }
 
 /**
  * A live wallet-balance snapshot pushed by `GET /api/credits/wallet/stream`
- * (SSE `event: "wallet"`). This is the server's minimal, org-safe balance view —
+ * (SSE `event: "wallet"`). This is the server's minimal, org-safe balance view,
  * a SUBSET of {@link CreditWallet} (no `ownerType`), so consumers merge these
  * fields into the last full wallet rather than replacing it wholesale.
  */
 export interface WalletUpdate {
+	/** Sent on the snapshot frame only; balance-change frames omit it. */
+	availableMicroUsd?: number;
 	balanceMicroUsd: number;
 	currency: string;
+	/** Sent on the snapshot frame only; balance-change frames omit it. */
+	heldMicroUsd?: number;
 	id: string;
 	ownerId: string;
 	updatedAt: string;
@@ -362,6 +284,16 @@ export interface CreditAlertEvent {
 	level: "warning";
 	thresholdMicroUsd: number;
 	title: string;
+}
+
+/** Re-throw an SSE connect failure as the {@link CreditsError} kind its HTTP
+ *  status means, so a reconnect loop can tell a terminal refusal from a blip. */
+function toStreamError(e: unknown): unknown {
+	if (e instanceof SseConnectError) {
+		const classified = classifyStatus(e.status);
+		return new CreditsError(classified.kind, classified.message);
+	}
+	return e;
 }
 
 /**
@@ -380,32 +312,37 @@ export async function* openWalletStream(
 ): AsyncGenerator<SseMessage<WalletUpdate>> {
 	try {
 		yield* openSse<WalletUpdate>(`${BASE}/wallet/stream`, {
+			decode: walletUpdateSchema.parse,
 			token: authToken(),
 			signal,
 		});
 	} catch (e) {
-		if (e instanceof SseConnectError) {
-			const classified = classifyStatus(e.status);
-			throw new CreditsError(classified.kind, classified.message);
-		}
-		throw e;
+		throw toStreamError(e);
 	}
 }
 
-/** Open the edge-triggered cloud low-balance notification stream. */
+/**
+ * Open the edge-triggered cloud low-balance notification stream. A failed
+ * connect is re-thrown as a {@link CreditsError}, as in `openWalletStream`.
+ */
 export async function* openCreditAlertStream(
 	signal: AbortSignal
 ): AsyncGenerator<SseMessage<CreditAlertEvent>> {
-	yield* openSse<CreditAlertEvent>(`${BASE}/alert/stream`, {
-		token: authToken(),
-		signal,
-	});
+	try {
+		yield* openSse<CreditAlertEvent>(`${BASE}/alert/stream`, {
+			decode: creditAlertEventSchema.parse,
+			token: authToken(),
+			signal,
+		});
+	} catch (e) {
+		throw toStreamError(e);
+	}
 }
 
 export interface TopupInput {
-	/** A custom FACE amount in cents — credited to the wallet (clamped 500–100000). */
+	/** A custom FACE amount in cents, credited to the wallet (clamped 500–100000). */
 	amountCents?: number;
-	/** A named pack (10 | 25 | 100), or omit and pass `amountCents`. */
+	/** A named pack (100 | 250 | 1000), or omit and pass `amountCents`. */
 	pack?: CreditPack;
 	/** Where Polar returns the buyer; defaults to the web frontend's receipt page. */
 	successUrl?: string;
@@ -422,6 +359,10 @@ export interface TopupQuote {
 	feeCents: number;
 }
 
+interface TopupWireRequest extends Omit<TopupInput, "pack"> {
+	pack?: string;
+}
+
 export interface TopupResult {
 	quote: TopupQuote | null;
 	url: string;
@@ -435,7 +376,7 @@ export interface TopupResult {
  * return.
  */
 export async function createTopup(input: TopupInput): Promise<TopupResult> {
-	const body: Record<string, unknown> = {};
+	const body: TopupWireRequest = {};
 	if (input.pack !== undefined) {
 		body.pack = String(input.pack);
 	}
@@ -445,18 +386,17 @@ export async function createTopup(input: TopupInput): Promise<TopupResult> {
 	if (input.successUrl) {
 		body.successUrl = input.successUrl;
 	}
+	const headers = authHeaders();
+	headers.set("Idempotency-Key", crypto.randomUUID());
 	const resp = await fetch(`${BASE}/topup`, {
 		method: "POST",
-		headers: {
-			...authHeaders(),
-			"Idempotency-Key": crypto.randomUUID(),
-		},
+		headers,
 		body: JSON.stringify(body),
 	});
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	const json = (await resp.json()) as { url?: string; quote?: TopupQuote };
+	const json = topupCheckoutSchema.parse(await resp.json());
 	if (!json.url) {
 		throw new CreditsError("unknown", "Checkout session has no URL.");
 	}
@@ -471,72 +411,17 @@ export async function createTopup(input: TopupInput): Promise<TopupResult> {
 // monthly cap bounds total auto-recharge spend per calendar month (0 = no cap).
 // Enabling is ADMIN-ONLY and requires a saved payment method: enabling with no
 // Polar customer returns 409 ("make a manual top-up first"), and with the
-// product unconfigured returns 503 — both surfaced as tailored messages.
-
-/**
- * The org's auto-recharge settings as the server returns them
- * (`serializeAutoTopup`). All money fields are integer cents / micro-USD; status
- * fields report the last off-session attempt and the running monthly spend.
- */
-export interface AutoTopupSettings {
-	amountCents: number;
-	consecutiveFailures: number;
-	cooldownSec: number;
-	enabled: boolean;
-	lastAttemptAt: string | null;
-	lastError: string | null;
-	/** Total auto-recharge charged so far in the current `monthKey`, micro-USD. */
-	monthChargedMicroUsd: number;
-	/** Calendar-month bucket for {@link monthChargedMicroUsd}, e.g. "2026-07". */
-	monthKey: string | null;
-	/** Per-calendar-month spend cap in cents; 0 = no cap. */
-	monthlyCapCents: number;
-	thresholdCents: number;
-}
-
-/** The `PUT /autotopup` body: enable/disable + the recharge parameters. */
-export interface AutoTopupInput {
-	/** Fixed top-up amount charged each recharge, cents (bounds $5–$1000). */
-	amountCents: number;
-	/** Minimum seconds between off-session charges (server floors at 60). */
-	cooldownSec?: number;
-	enabled: boolean;
-	/** Per-calendar-month spend cap in cents; 0 = no cap. */
-	monthlyCapCents?: number;
-	/** Recharge fires when the balance falls below this, cents (must be > 0). */
-	thresholdCents: number;
-}
+// product unconfigured returns 503, both surfaced as tailored messages.
 
 /** Coerce the server's `{ settings }` envelope into a typed view (or null). */
-function toAutoTopupSettings(raw: unknown): AutoTopupSettings | null {
-	if (!raw || typeof raw !== "object") {
-		return null;
-	}
-	const s = raw as Record<string, unknown>;
-	const num = (value: unknown): number =>
-		typeof value === "number" && Number.isFinite(value) ? value : 0;
-	return {
-		amountCents: num(s.amountCents),
-		consecutiveFailures: num(s.consecutiveFailures),
-		cooldownSec: num(s.cooldownSec),
-		enabled: Boolean(s.enabled),
-		lastAttemptAt: typeof s.lastAttemptAt === "string" ? s.lastAttemptAt : null,
-		lastError: typeof s.lastError === "string" ? s.lastError : null,
-		monthChargedMicroUsd: num(s.monthChargedMicroUsd),
-		monthKey: typeof s.monthKey === "string" ? s.monthKey : null,
-		monthlyCapCents: num(s.monthlyCapCents),
-		thresholdCents: num(s.thresholdCents),
-	};
-}
-
 /** Fetch the active org's auto-recharge settings, or null when unset. */
 export async function fetchAutoTopup(): Promise<AutoTopupSettings | null> {
 	const resp = await fetch(`${BASE}/autotopup`, { headers: authHeaders() });
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	const json = (await resp.json()) as { settings?: unknown };
-	return toAutoTopupSettings(json.settings);
+	const json = creditsSettingsWireSchema.parse(await resp.json());
+	return autoTopupSettingsSchema.parse(json.settings);
 }
 
 /**
@@ -547,7 +432,7 @@ export async function fetchAutoTopup(): Promise<AutoTopupSettings | null> {
 export async function putAutoTopup(
 	input: AutoTopupInput
 ): Promise<AutoTopupSettings | null> {
-	const body: Record<string, unknown> = {
+	const body: AutoTopupInput = {
 		enabled: input.enabled,
 		amountCents: input.amountCents,
 		thresholdCents: input.thresholdCents,
@@ -566,8 +451,8 @@ export async function putAutoTopup(
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	const json = (await resp.json()) as { settings?: unknown };
-	return toAutoTopupSettings(json.settings);
+	const json = creditsSettingsWireSchema.parse(await resp.json());
+	return autoTopupSettingsSchema.parse(json.settings);
 }
 
 // --- Low-balance email alert -------------------------------------------------
@@ -575,56 +460,15 @@ export async function putAutoTopup(
 // drops below a threshold. `recipients: "none"` is the OFF state. Independent of
 // auto-recharge: no saved card required, and the threshold is its own line.
 
-/** Who is emailed on low balance. Mirrors the server's `CreditAlertRecipients`. */
-export type CreditAlertRecipients = "none" | "owners" | "owners_admins";
-
-/** The org's low-balance alert settings as the server returns them. */
-export interface CreditAlertSettings {
-	/** Non-null once an alert has fired for the current below-threshold episode. */
-	belowSince: string | null;
-	lastError: string | null;
-	notifiedAt: string | null;
-	recipients: CreditAlertRecipients;
-	thresholdCents: number;
-}
-
-/** The `PUT /alert` body: who to email + the balance threshold. */
-export interface CreditAlertInput {
-	recipients: CreditAlertRecipients;
-	/** Alert fires when the balance falls below this, cents (required unless "none"). */
-	thresholdCents: number;
-}
-
 /** Coerce the server's `{ settings }` envelope into a typed view (or null). */
-function toCreditAlertSettings(raw: unknown): CreditAlertSettings | null {
-	if (!raw || typeof raw !== "object") {
-		return null;
-	}
-	const s = raw as Record<string, unknown>;
-	const recipients =
-		s.recipients === "owners" || s.recipients === "owners_admins"
-			? s.recipients
-			: "none";
-	return {
-		recipients,
-		thresholdCents:
-			typeof s.thresholdCents === "number" && Number.isFinite(s.thresholdCents)
-				? s.thresholdCents
-				: 0,
-		notifiedAt: typeof s.notifiedAt === "string" ? s.notifiedAt : null,
-		belowSince: typeof s.belowSince === "string" ? s.belowSince : null,
-		lastError: typeof s.lastError === "string" ? s.lastError : null,
-	};
-}
-
 /** Fetch the active org's low-balance alert settings, or null when unset. */
 export async function fetchCreditAlert(): Promise<CreditAlertSettings | null> {
 	const resp = await fetch(`${BASE}/alert`, { headers: authHeaders() });
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	const json = (await resp.json()) as { settings?: unknown };
-	return toCreditAlertSettings(json.settings);
+	const json = creditsSettingsWireSchema.parse(await resp.json());
+	return creditAlertSettingsSchema.parse(json.settings);
 }
 
 /**
@@ -645,6 +489,6 @@ export async function putCreditAlert(
 	if (!resp.ok) {
 		throw await toError(resp);
 	}
-	const json = (await resp.json()) as { settings?: unknown };
-	return toCreditAlertSettings(json.settings);
+	const json = creditsSettingsWireSchema.parse(await resp.json());
+	return creditAlertSettingsSchema.parse(json.settings);
 }

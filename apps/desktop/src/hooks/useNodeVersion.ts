@@ -8,12 +8,13 @@
 // local node, and the node's own `POST /api/update/apply` for a remote one.
 // Gated on `enabled` so it never fires at an unreachable node.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 
 import { sileo } from "sileo";
 import { applyReleaseUpdate } from "@/src/components/updater/AutoUpdater.tsx";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
-import { checkForUpdate, getVersionInfo } from "@/src/lib/api/update.ts";
+import { fetchNodeVersion } from "@/src/lib/api/node-version.ts";
 
 const REFRESH_MS = 60_000;
 
@@ -30,6 +31,7 @@ export function useNodeVersion(
 	target: ApiTarget,
 	enabled: boolean
 ): NodeVersion {
+	const tl = useLiteralMessages();
 	const { data } = useQuery({
 		queryKey: [
 			"node-version",
@@ -37,15 +39,9 @@ export function useNodeVersion(
 			target.token ?? null,
 			target.userJwt ?? null,
 		],
-		queryFn: async ({ signal }) => {
-			// Version is best-effort (an older Core may lack `/api/version`); the
-			// update check already fails soft to a "no update" verdict.
-			const [info, check] = await Promise.all([
-				getVersionInfo(target, signal).catch(() => null),
-				checkForUpdate(target, { signal }),
-			]);
-			return { info, check };
-		},
+		// Version is best-effort and the update check fails soft; the shared
+		// reader owns both rules (see `fetchNodeVersion`).
+		queryFn: ({ signal }) => fetchNodeVersion(target, { signal }),
 		enabled,
 		subscribed: enabled,
 		refetchInterval: REFRESH_MS,
@@ -66,7 +62,8 @@ export function useNodeVersion(
 				const message = await applyReleaseUpdate(
 					target,
 					{ url: target.url },
-					check
+					check,
+					tl
 				);
 				if (message) {
 					sileo.success({ title: "Update started", description: message });

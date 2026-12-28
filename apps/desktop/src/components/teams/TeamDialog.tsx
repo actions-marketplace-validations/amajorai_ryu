@@ -1,6 +1,7 @@
 import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages, useRichLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -8,18 +9,19 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
+} from "@ryu/ui/components/dialog.tsx";
 import type { GlyphValue } from "@ryu/ui/components/glyph.ts";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { type FormEvent, useEffect, useState } from "react";
+} from "@ryu/ui/components/select.tsx";
+import { type SubmitEvent, useEffect, useState } from "react";
+import { ErrorLine } from "@/src/components/agents/shared/error-line.tsx";
 import { AgentAvatar, engineForAgent } from "@/src/lib/agent-logos.tsx";
 import {
 	COORDINATION_OPTIONS,
@@ -31,7 +33,7 @@ export interface TeamDraft {
 	coordination: Coordination;
 	description: string | null;
 	leadAgentId: string | null;
-	/** Ordered member agent ids — order drives round-robin turns. */
+	/** Ordered member agent ids, order drives round-robin turns. */
 	members: string[];
 	name: string;
 }
@@ -66,6 +68,8 @@ export function TeamDialog({
 	/** Every agent that can be added to the team. */
 	agents: readonly TeamAgentOption[];
 }) {
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	const [name, setName] = useState("");
 	const [description, setDescription] = useState("");
 	const [coordination, setCoordination] = useState<Coordination>("broadcast");
@@ -90,6 +94,9 @@ export function TeamDialog({
 	// The lead only matters for strategies that designate one.
 	const needsLead =
 		coordination === "debate-synthesis" || coordination === "router";
+	const coordinationDescription = COORDINATION_OPTIONS.find(
+		(o) => o.value === coordination
+	)?.description;
 
 	const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 	const agentEngine = (id: string) => {
@@ -98,7 +105,7 @@ export function TeamDialog({
 	};
 
 	// Keep member order stable: append on add, filter on remove. Never derive
-	// from the agents list — that would silently reorder round-robin turns.
+	// from the agents list, that would silently reorder round-robin turns.
 	const addMember = (id: string) =>
 		setMembers((prev) => (prev.includes(id) ? prev : [...prev, id]));
 	const removeMember = (id: string) => {
@@ -109,7 +116,7 @@ export function TeamDialog({
 
 	const candidates = agents.filter((a) => !members.includes(a.id));
 
-	const handleSubmit = async (e: FormEvent) => {
+	const handleSubmit = async (e: SubmitEvent) => {
 		e.preventDefault();
 		if (!name.trim()) {
 			return;
@@ -146,8 +153,11 @@ export function TeamDialog({
 					<DialogHeader>
 						<DialogTitle>{isEdit ? "Edit group" : "New group"}</DialogTitle>
 						<DialogDescription>
-							A group is a set of agents you can call together with{" "}
-							<code>@group-name</code> in chat.
+							{tlRich(
+								"A group is a set of agents you can call together with <code>{mention}</code> in chat.",
+								{ mention: "@group-name" },
+								{ code: (children) => <code>{children}</code> }
+							)}
 						</DialogDescription>
 					</DialogHeader>
 					<div className="flex flex-col gap-4 py-4">
@@ -172,14 +182,14 @@ export function TeamDialog({
 						<div className="flex flex-col gap-1.5">
 							<Label>Members</Label>
 							{members.length === 0 ? (
-								<p className="text-muted-foreground text-xs">
+								<p className="text-detail text-muted-foreground">
 									No members yet. Add agents below.
 								</p>
 							) : (
 								<ul className="scroll-fade flex max-h-40 flex-col gap-1 overflow-y-auto">
 									{members.map((memberId) => (
 										<li
-											className="flex h-8 items-center gap-2 rounded-md bg-muted/40 px-2"
+											className="flex h-8 items-center gap-2 rounded-lg bg-muted px-2"
 											key={memberId}
 										>
 											<AgentAvatar
@@ -191,32 +201,41 @@ export function TeamDialog({
 												}
 												size="16px"
 											/>
-											<span className="min-w-0 flex-1 truncate text-sm">
+											<span
+												className="min-w-0 flex-1 truncate text-sm"
+												title={agentName(memberId)}
+											>
 												{agentName(memberId)}
 											</span>
-											<button
-												aria-label={`Remove ${agentName(memberId)}`}
-												className="shrink-0 rounded-sm p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+											<Button
+												aria-label={tl("Remove {agentName}", {
+													agentName: agentName(memberId),
+												})}
+												className="size-6 shrink-0"
 												onClick={() => removeMember(memberId)}
+												size="icon-sm"
 												type="button"
+												variant="ghost-muted"
 											>
 												<HugeiconsIcon
 													className="size-3.5"
 													icon={Cancel01Icon}
 												/>
-											</button>
+											</Button>
 										</li>
 									))}
 								</ul>
 							)}
 							{candidates.length > 0 ? (
 								<div className="flex flex-col gap-1">
-									<p className="text-muted-foreground text-xs">Add an agent</p>
+									<p className="text-detail text-muted-foreground">
+										Add an agent
+									</p>
 									<ul className="scroll-fade flex max-h-40 flex-col gap-1 overflow-y-auto">
 										{candidates.map((agent) => (
 											<li key={agent.id}>
 												<button
-													className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-muted"
+													className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-start transition-colors hover:bg-muted"
 													onClick={() => addMember(agent.id)}
 													type="button"
 												>
@@ -226,7 +245,10 @@ export function TeamDialog({
 														glyph={agent.avatarGlyph}
 														size="16px"
 													/>
-													<span className="min-w-0 flex-1 truncate text-sm">
+													<span
+														className="min-w-0 flex-1 truncate text-sm"
+														title={agent.name}
+													>
 														{agent.name}
 													</span>
 													<HugeiconsIcon
@@ -245,9 +267,9 @@ export function TeamDialog({
 							<Select
 								items={COORDINATION_OPTIONS.map((o) => ({
 									value: o.value,
-									label: o.label,
+									label: tl(o.label),
 								}))}
-								onValueChange={(v) => v && setCoordination(v as Coordination)}
+								onValueChange={(v) => v && setCoordination(v)}
 								value={coordination}
 							>
 								<SelectTrigger id="team-coordination">
@@ -256,16 +278,13 @@ export function TeamDialog({
 								<SelectContent>
 									{COORDINATION_OPTIONS.map((o) => (
 										<SelectItem key={o.value} value={o.value}>
-											{o.label}
+											{tl(o.label)}
 										</SelectItem>
 									))}
 								</SelectContent>
 							</Select>
 							<p className="text-muted-foreground text-xs">
-								{
-									COORDINATION_OPTIONS.find((o) => o.value === coordination)
-										?.description
-								}
+								{coordinationDescription ? tl(coordinationDescription) : null}
 							</p>
 						</div>
 						{needsLead && members.length > 0 ? (
@@ -299,9 +318,7 @@ export function TeamDialog({
 								</p>
 							</div>
 						) : null}
-						{error ? (
-							<p className="text-sm text-status-destructive">{error}</p>
-						) : null}
+						{error ? <ErrorLine message={error} /> : null}
 					</div>
 					<DialogFooter>
 						<Button onClick={onClose} type="button" variant="ghost">

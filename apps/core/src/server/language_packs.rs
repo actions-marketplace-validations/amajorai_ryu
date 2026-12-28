@@ -154,7 +154,7 @@ pub(crate) fn validate_language_pack_manifest(
     Ok(())
 }
 
-/// `GET /api/language-packs/installed` — validated installed pack data only.
+/// `GET /api/language-packs/installed`: validated installed pack data only.
 #[utoipa::path(
     get,
     path = "/api/language-packs/installed",
@@ -169,7 +169,7 @@ pub(crate) async fn installed(State(_state): State<ServerState>) -> Response {
             return super::json_error(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 error.to_string(),
-            )
+            );
         }
     };
     let mut packs = Vec::new();
@@ -225,7 +225,7 @@ pub(crate) struct LanguagePackImportBody {
     archive_base64: String,
 }
 
-/// `POST /api/language-packs/import` — install and activate a user-selected
+/// `POST /api/language-packs/import`: install and activate a user-selected
 /// data-only `.ryupack`. Local imports intentionally do not claim Marketplace
 /// provenance; they still pass the same ZIP/path/size/identity validation and
 /// can only contain the language artifact, with no capabilities or secrets.
@@ -272,7 +272,7 @@ pub(crate) async fn import(
                 return super::json_error(
                     StatusCode::BAD_REQUEST,
                     format!("archive_base64 is invalid: {error}"),
-                )
+                );
             }
         };
     let extracted = match crate::portable_packages::extract_archive(&archive) {
@@ -322,7 +322,7 @@ pub(crate) async fn import(
     ) {
         Ok(package) => package,
         Err(error) => {
-            return super::json_error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+            return super::json_error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string());
         }
     };
     let owner = super::spaces::owner_of(&super::caller_tenancy(&caller));

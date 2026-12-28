@@ -1,0 +1,20 @@
+.inline1 {
+	width: var(--range-slider-1-width);
+}
+/* Applied only with `fillColor`: this unlayered rule would otherwise override
+ * the neutral `bg-foreground/15` default fill. */
+.fillTint {
+	background-color: var(--range-slider-1-background-color);
+}
+.inline2 {
+	inset-inline-start: var(--range-slider-2-left);
+}
+.inline3 {
+	inset-inline-start: var(--range-slider-3-left);
+	translate: var(--range-slider-3-x) var(--range-slider-3-y);
+}
+/* The thumb's self-offset pulls it back toward the inline start, which is the
+ * physical right under RTL, so the horizontal half flips sign there. */
+.inline3:dir(rtl) {
+	translate: calc(var(--range-slider-3-x) * -1) var(--range-slider-3-y);
+}

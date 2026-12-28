@@ -1,4 +1,4 @@
-// The ONE full-composer slot shared by every non-ChatPage chat surface — the Ask
+// The ONE full-composer slot shared by every non-ChatPage chat surface, the Ask
 // Ryu floating/sidebar dock and the builder panes (agent · workflow · dashboard).
 // It produces the SAME composer the main chat page renders: the Agent · Model ·
 // Thinking settings menu (from `useComposerAgentControls` + `useComposerAcpSections`,
@@ -6,25 +6,23 @@
 // voice mode, image attachments (the "+"), and optional single-row compact layout
 // / compact agent-picker trigger. Before this, each surface hand-rolled a lighter
 // bar (or none), so the dock/builders silently lost the agent picker, thinking
-// selector, voice, and attachments — the exact drift the user kept hitting
+// selector, voice, and attachments, the exact drift the user kept hitting
 // ("still so different"). Route a surface through this and it can never drift
 // from the chat page again.
 //
 // The slot identity must stay stable across renders or the textarea loses focus on
-// every keystroke, so every injected prop rides a ref the memoized slot reads — the
+// every keystroke, so every injected prop rides a ref the memoized slot reads, the
 // same pattern as ChatPage's `councilInputBar`.
 
-import { createComposerDirectory } from "@ryu/blocks/composer/composer-directory";
-import { handleComposerSettingsShortcut } from "@ryu/blocks/composer/composer-shortcuts";
-import type {
-	ComposerMenuGroup,
-	ComposerMenuItem,
-} from "@ryu/blocks/desktop/agent-elements/input/composer-menu";
-import type { ChatVoiceMode } from "@ryu/blocks/desktop/agent-elements/types";
+import { createComposerDirectory } from "@ryu/blocks/composer/composer-directory.ts";
+import { handleComposerSettingsShortcut } from "@ryu/blocks/composer/composer-shortcuts.ts";
+import type { ChatVoiceMode } from "@ryu/blocks/desktop/agent-elements/types.ts";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { toast } from "@ryu/ui/components/sileo.tsx";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useComposerAgentControls } from "@/components/agent-elements/input/composer-agent-controls.tsx";
+import { agentPermissionsTab } from "@/components/agent-elements/input/composer-full-access-label.tsx";
 import type { ComposerSettingsSection } from "@/components/agent-elements/input/composer-settings-menu.tsx";
 import type {
 	GhostControls,
@@ -37,11 +35,8 @@ import {
 	type InputBarInfoBar,
 	type InputBarProps,
 } from "@/components/agent-elements/input-bar.tsx";
-import type {
-	MentionItem,
-	ModelOption,
-} from "@/components/agent-elements/types.ts";
-import { VoiceModeSurface } from "@/src/components/voice/VoiceModeSurface.tsx";
+import { useVoiceLiveCall } from "@/src/components/voice/VoiceCallComposer.tsx";
+import { useTabSelector } from "@/src/contexts/TabsContext.tsx";
 import { useAgents } from "@/src/hooks/useAgents.ts";
 import {
 	composerSelectionToastDescription,
@@ -51,165 +46,30 @@ import {
 import { useComposerShortcutBindings } from "@/src/hooks/useComposerShortcutBindings.ts";
 import { useInterfaceLevel } from "@/src/hooks/useInterfaceLevel.ts";
 import { useVoiceMode } from "@/src/hooks/useVoiceMode.ts";
-import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
 	getVoiceInputPrefs,
 	subscribePreferenceChanges,
 	VOICE_PREF_KEY,
 } from "@/src/lib/api/preferences.ts";
-import type { Team } from "@/src/lib/api/teams.ts";
-import { stageImageUpload } from "@/src/lib/api/uploads.ts";
 import { transcribeAudio } from "@/src/lib/api/voice.ts";
-import type { SimpleApprovalDefaults } from "@/src/lib/chat-routing.ts";
-import type { BrowserSurface } from "@/src/lib/extension-host.ts";
+import {
+	IMAGE_AND_TEXT_ACCEPT,
+	stageImageAndTextFiles,
+} from "@/src/lib/composer/attachments.ts";
 import { recordRecent } from "@/src/lib/picker-favorites.ts";
+import type {
+	ComposerRuntime,
+	ComposerSendFile,
+	ComposerSlot,
+	ComposerSlotOptions,
+} from "./useComposerSlot-types.ts";
 
-/** An AI-SDK file part, ready for `sendMessage({ text, files })`. */
-export interface ComposerSendFile {
-	filename: string;
-	mediaType: string;
-	type: "file";
-	url: string;
-}
-
-export interface ComposerSlot {
-	/**
-	 * Attach a Ryu Clip: stage its key-moment frames as image chips (they are
-	 * images, so they ride the existing image path with zero blocks changes) and
-	 * queue the clip's markdown context summary to be prepended to the next
-	 * outgoing turn. The surface's send handler calls {@link takeClipText} to
-	 * fold that text in. Stable identity, safe to call from an effect/handler.
-	 */
-	attachClip: (text: string, frames: ComposerSendFile[]) => void;
-	/** Pass to `<AgentChat attachments={...}>` so the composer "+" stages images. */
-	attachments: {
-		/**
-		 * Stage dropped files. `AgentChat` handles its own drop zone, so only a
-		 * surface that renders the `inputBar` directly (the launchpad) needs this.
-		 */
-		addFiles: (files: File[]) => void;
-		/** Drop the staged images (after a surface has carried them elsewhere). */
-		clear: () => void;
-		images: AttachedImage[];
-		onAttach: () => void;
-		onPaste: (e: React.ClipboardEvent) => void;
-		onRemoveImage: (id: string) => void;
-	};
-	/** Directory rows shared by the `+` menu and inline mention tokens. */
-	composerMenuGroups: ComposerMenuGroup[];
-	/** Stable `InputBar` slot for `AgentChat`'s `slots.InputBar`. */
-	inputBar: (props: InputBarProps) => ReactNode;
-	mentionItems: MentionItem[];
-	onComposerMenuSelect: (item: ComposerMenuItem) => void;
-	/**
-	 * The universal picker body (Ryu (providers nested) · External Agents) — pass
-	 * to `EmptyStateHeader`'s `renderBody` so its logo opens the identical grouped
-	 * dropdown as the composer's settings trigger.
-	 */
-	renderBody: (close: () => void) => ReactNode;
-	/**
-	 * The composed Agent · Model · Thinking sections — the SAME ones inside the
-	 * composer's settings menu.
-	 *
-	 * This is the FULL list, including contributed app pickers. It is what the
-	 * composer's keyboard shortcuts act on, and
-	 * what any surface rendering these as rows must use. A surface building its own
-	 * settings TRIGGER wants {@link triggerSections} instead.
-	 */
-	sections: ComposerSettingsSection[];
-	/**
-	 * Pull the queued clip context text (from {@link attachClip}) and clear it.
-	 * Call in the surface's send handler and prepend it to the outgoing text so
-	 * the agent reads it as one leading `type:"text"` part. Returns `""` when no
-	 * clip is queued, so the non-clip path is byte-identical.
-	 */
-	takeClipText: () => string;
-	/**
-	 * Pull the staged images as AI-SDK file parts and clear them. Call inside the
-	 * surface's send handler:
-	 * `const files = takeImages(); sendMessage(files ? { text, files } : { text });`
-	 */
-	takeImages: () => ComposerSendFile[] | undefined;
-	/**
-	 * {@link sections} narrowed to what a settings trigger should spell out — the
-	 * contributed pickers are dropped, so an empty-state logo summarises exactly
-	 * what the composer's own trigger does instead of listing one extra segment per
-	 * installed app.
-	 */
-	triggerSections: ComposerSettingsSection[];
-	/** Render the shared composer inside the active voice-mode call surface. */
-	voiceMode: ChatVoiceMode;
-}
-
-/**
- * The agent/model selection a composer drives. `BuilderRuntime` satisfies it, and
- * so does any surface that owns those agent/model bindings itself (the launchpad keeps
- * its pick in localStorage, not in a builder runtime) — the slot never needed the
- * rest of a runtime, and demanding one is what pushed the launchpad into
- * hand-rolling its own bar.
- */
-export interface ComposerRuntime {
-	agentId: string | null;
-	effectiveModel: string | null;
-	modelOptions: ModelOption[];
-	setAgentId: (id: string) => void;
-	setModel: (id: string) => void;
-	setSimpleApprovalDefaults?: (defaults: SimpleApprovalDefaults | null) => void;
-}
-
-export interface ComposerSlotOptions {
-	/** Single-row compact layout (used once the thread has history). */
-	compact?: boolean;
-	/**
-	 * Compact the agent-picker trigger only (`[logo] agent [usage]`), keeping the
-	 * roomy stacked textarea. Used by the narrow Ask Ryu floating/docked panel.
-	 */
-	compactTrigger?: boolean;
-	/** Bind voice-mode turns to this conversation so history persists. */
-	conversationId?: string;
-	/**
-	 * Temporary-chat toggle for the "+" dropdown. Only a new-chat surface
-	 * can offer it — an existing thread can't retroactively become unsaved — so it's
-	 * opt-in per surface, not derived here.
-	 */
-	ghost?: GhostControls;
-	/** Whether this surface currently has an agent turn in flight. */
-	isWorking?: boolean;
-	/**
-	 * Use the floating assistant's quiet composer: one compact row, no visible
-	 * agent/model summary, and no secondary generation/voice-mode buttons. The
-	 * full settings menu remains available from the floating header.
-	 */
-	minimal?: boolean;
-	/**
-	 * Offer "Create new agent" in the agent picker. The surface routes it (a tab, a
-	 * dialog), so it's a callback rather than a slot-owned navigation.
-	 */
-	onCreateAgent?: () => void;
-	/**
-	 * Text-to-image generation. When provided, the composer's toolbar gains an
-	 * image button (the SAME one ChatPage wires) that takes the composer text as
-	 * the prompt, generates via Core's `/api/images/generate`, and clears the
-	 * draft — the host surfaces the result inline. Omit to hide the button (e.g.
-	 * builder panes, where free-form image-gen doesn't belong). Mirrors `voice`:
-	 * the draft text is owned by the InputBar, so the host receives only the prompt.
-	 */
-	onGenerateImage?: (prompt: string) => void | Promise<void>;
-	/** Handle a group pick. Omit to hide the picker's Groups section entirely. */
-	onSelectTeam?: (teamId: string) => void;
-	/** Composer placeholder override (builders use "Describe what to build…"). */
-	placeholder?: string;
-	/** Plugin-registered toggle rows for this composer. */
-	pluginControls?: PluginComposerControlRow[];
-	/** Browser model-selection namespace for this shared composer surface. */
-	surface?: BrowserSurface;
-	/** Node target for voice STT + realtime voice mode. */
-	target: ApiTarget;
-	/** The picked team, when the surface can target one instead of an agent. */
-	teamId?: string | null;
-	/** Live groups for the picker's Groups section. */
-	teams?: Team[];
-}
+export type {
+	ComposerRuntime,
+	ComposerSendFile,
+	ComposerSlot,
+	ComposerSlotOptions,
+} from "./useComposerSlot-types.ts";
 
 /**
  * The shared full composer for the Ask Ryu dock + builder panes. Returns a stable
@@ -238,8 +98,11 @@ export function useComposerSlot(
 		teamId,
 		teams,
 		pluginControls,
+		voiceMode: voiceModeEnabled = true,
 	} = options;
+	const tl = useLiteralMessages();
 	const { agents } = useAgents();
+	const openTab = useTabSelector((state) => state.openTab);
 	const interfaceLevel = useInterfaceLevel();
 	const selectableAgents = useMemo(
 		() => agents.filter((agent) => agent.lifecycleStatus !== "draft"),
@@ -305,7 +168,7 @@ export function useComposerSlot(
 
 	// The shared composer controls, driven by this surface's runtime selection.
 	// Record every pick so the picker can offer "Recents" (see
-	// `lib/picker-favorites.ts`). Purely local UI state — it never gates or
+	// `lib/picker-favorites.ts`). Purely local UI state, it never gates or
 	// changes the selection, so a storage failure cannot break picking an agent.
 	const handleSelectAgent = useCallback(
 		(nextAgentId: string) => {
@@ -354,6 +217,14 @@ export function useComposerSlot(
 		onModelChange: handleModelChange,
 		modelSection: acp.modelSection,
 		extraSections: acp.extraSections,
+		fullAccessPick: acp.fullAccessPick,
+		onOpenAgentPermissions: (id) => {
+			const tab = agentPermissionsTab({
+				id,
+				name: selectableAgents.find((agent) => agent.id === id)?.name,
+			});
+			openTab(tab.path, tab.options);
+		},
 		compact,
 		compactTrigger,
 		surface,
@@ -363,33 +234,35 @@ export function useComposerSlot(
 		[sections]
 	);
 
-	// Staged image attachments (the composer "+"). Data URL for the model turn;
-	// also persisted into the Uploads system space (best-effort), matching ChatPage.
+	// Staged attachments (the composer "+"): images as data URLs (also persisted
+	// into the Uploads system space, best-effort) and readable text files as
+	// `text/plain` parts, matching ChatPage.
 	const [images, setImages] = useState<AttachedImage[]>([]);
 	const addImages = useCallback(
 		(files: File[]) => {
-			const imageFiles = files.filter((f) => f.type.startsWith("image/"));
-			for (const file of imageFiles) {
-				void stageImageUpload(target, file).then(({ dataUrl, upload }) => {
-					setImages((prev) => [
-						...prev,
-						{
-							id: upload?.id ?? `img-${Date.now()}-${Math.random()}`,
-							filename: file.name,
-							url: dataUrl,
-							mimeType: file.type,
-							size: file.size,
-						},
-					]);
+			const unsupported = stageImageAndTextFiles(
+				target,
+				files,
+				(item) => setImages((prev) => [...prev, item]),
+				(message) =>
+					toast.error({ title: "Could not attach file", description: message }),
+				tl
+			);
+			if (unsupported.length > 0) {
+				toast.error({
+					title: "Can't attach these files yet",
+					description: tl("{files} — images and text files are supported.", {
+						files: unsupported.join(", "),
+					}),
 				});
 			}
 		},
-		[target]
+		[target, tl]
 	);
 	const onAttach = useCallback(() => {
 		const input = document.createElement("input");
 		input.type = "file";
-		input.accept = "image/*";
+		input.accept = IMAGE_AND_TEXT_ACCEPT;
 		input.multiple = true;
 		input.onchange = () => {
 			if (input.files) {
@@ -470,6 +343,8 @@ export function useComposerSlot(
 						setVoiceInputEngine(prefs.engine);
 					}
 				})
+				// Without the saved engine, dictation sends none and Core uses its
+				// selected STT runtime; a later preference change reloads it.
 				.catch(() => undefined);
 		};
 		load();
@@ -494,7 +369,7 @@ export function useComposerSlot(
 		[voiceInputEngine]
 	);
 
-	// ChatGPT-style continuous voice mode — its own entry point, separate from the
+	// ChatGPT-style continuous voice mode, its own entry point, separate from the
 	// push-to-talk dictation above. The active call surface receives the exact
 	// composer node owned by AgentChat.
 	const voiceModeState = useVoiceMode(target, {
@@ -504,6 +379,7 @@ export function useComposerSlot(
 		agentName: agents.find((agent) => agent.id === runtime.agentId)?.name,
 		conversationId,
 		sttEngine: voiceInputEngine,
+		onCallEnded: options.onCallEnded,
 	});
 	const composerShortcuts = useComposerShortcutBindings();
 
@@ -514,7 +390,7 @@ export function useComposerSlot(
 		left: ReactNode;
 		minimal: boolean;
 		onGenerateImage?: (prompt: string) => void | Promise<void>;
-		onStartVoiceMode: () => void;
+		onStartVoiceMode: (() => void) | undefined;
 		infoBar: InputBarInfoBar | undefined;
 		placeholder?: string;
 		pluginControls?: PluginComposerControlRow[];
@@ -530,7 +406,7 @@ export function useComposerSlot(
 		left: leftActions,
 		minimal,
 		onGenerateImage,
-		onStartVoiceMode: voiceModeState.start,
+		onStartVoiceMode: voiceModeEnabled ? voiceModeState.start : undefined,
 		placeholder,
 		pluginControls,
 		right: rightActions,
@@ -544,7 +420,7 @@ export function useComposerSlot(
 		left: leftActions,
 		minimal,
 		onGenerateImage,
-		onStartVoiceMode: voiceModeState.start,
+		onStartVoiceMode: voiceModeEnabled ? voiceModeState.start : undefined,
 		placeholder,
 		pluginControls,
 		right: rightActions,
@@ -581,7 +457,9 @@ export function useComposerSlot(
 						rightActions={live.minimal ? null : live.right}
 						voice={{ transcribe }}
 						voiceMode={
-							live.minimal ? undefined : { onStart: live.onStartVoiceMode }
+							live.minimal || !live.onStartVoiceMode
+								? undefined
+								: { onStart: live.onStartVoiceMode }
 						}
 					/>
 				);
@@ -589,14 +467,7 @@ export function useComposerSlot(
 		[transcribe]
 	);
 
-	const voiceMode: ChatVoiceMode = voiceModeState.active
-		? {
-				active: true,
-				render: (composer) => (
-					<VoiceModeSurface composer={composer} voice={voiceModeState} />
-				),
-			}
-		: { active: false };
+	const voiceMode: ChatVoiceMode = useVoiceLiveCall(voiceModeState);
 
 	return {
 		attachClip,

@@ -1,5 +1,6 @@
+import { Add01Icon, Attachment01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@ryu/ui/components/button";
-import { IconPaperclip, IconPlus } from "@tabler/icons-react";
 import { memo, type ReactNode } from "react";
 
 export type AttachmentButtonIcon = "plus" | "paperclip";
@@ -17,7 +18,7 @@ export interface AttachmentButtonProps {
 	onClick?: () => void;
 }
 
-function isIconName(value: unknown): value is AttachmentButtonIcon {
+function isIconName<T>(value: T): value is T & AttachmentButtonIcon {
 	return value === "plus" || value === "paperclip";
 }
 
@@ -25,14 +26,14 @@ export const AttachmentButton = memo(function AttachmentButton({
 	onClick,
 	icon = "plus",
 }: AttachmentButtonProps) {
-	const iconClassName = "w-4 h-4 text-muted-foreground";
+	const iconClassName = "size-4 text-muted-foreground";
 	let iconNode: ReactNode;
 	if (isIconName(icon)) {
 		iconNode =
 			icon === "paperclip" ? (
-				<IconPaperclip className={iconClassName} strokeWidth={2} />
+				<HugeiconsIcon className={iconClassName} icon={Attachment01Icon} />
 			) : (
-				<IconPlus className={iconClassName} strokeWidth={2} />
+				<HugeiconsIcon className={iconClassName} icon={Add01Icon} />
 			);
 	} else {
 		iconNode = icon;
@@ -40,10 +41,10 @@ export const AttachmentButton = memo(function AttachmentButton({
 
 	return (
 		<Button
+			appearance="composer-icon"
 			aria-label="Attach"
-			className="size-7 rounded-full"
 			onClick={onClick}
-			size="icon"
+			size="icon-sm"
 			type="button"
 			variant="ghost"
 		>

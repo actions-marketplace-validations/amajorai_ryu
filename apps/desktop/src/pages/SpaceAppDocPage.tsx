@@ -1,17 +1,18 @@
 // Renders a Space DOCUMENT owned by a Ryu App (kind `app:<pluginId>`) by mounting
 // that app's Companion UI and handing it the document via the mount context. This is
 // what lets a feature (e.g. the whiteboard) be a Ryu App while staying a first-class
-// Space document — persisted, search-embedded, backlinked, versioned — instead of a
+// Space document (persisted, search-embedded, backlinked, versioned) instead of a
 // hardcoded editor. The app loads/saves the doc from inside its sandbox via
 // `window.ryu.spaces.getDoc/updateDoc` using the `{ spaceId, docId }` mount context.
 //
 // Route: `/spaces/:spaceId/app/:pluginId/:documentId` (the owning plugin id is in the
-// path, so this page needs no document fetch to resolve the app — it just finds the
+// path, so this page needs no document fetch to resolve the app, it just finds the
 // enabled companion and mounts it).
 
 import { Package01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { useRichLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyContent,
@@ -19,9 +20,9 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
+} from "@ryu/ui/components/empty.tsx";
 import { useTabSelector } from "@/src/contexts/TabsContext.tsx";
-import { PluginHostPanel } from "@/src/contributions/host/PluginHostPanel.tsx";
+import { PluginHostPanel } from "@/src/contributions/host/LazyPluginHostPanel.tsx";
 import { usePluginContributions } from "@/src/hooks/usePluginContributions.ts";
 
 export default function SpaceAppDocPage({
@@ -33,6 +34,7 @@ export default function SpaceAppDocPage({
 	pluginId: string;
 	documentId: string;
 }) {
+	const tlRich = useRichLiteralMessages();
 	const { companions } = usePluginContributions();
 	const openTab = useTabSelector((state) => state.openTab);
 	// The owning app's companion (its UI bundle carries the editor). Resolve by the
@@ -58,13 +60,19 @@ export default function SpaceAppDocPage({
 					</EmptyMedia>
 					<EmptyTitle>App not available</EmptyTitle>
 					<EmptyDescription>
-						This document is owned by the app <code>{pluginId}</code>, which is
-						not installed or enabled. Enable it from the Apps store to open this
-						document.
+						{tlRich(
+							"This document is owned by the app <code>{pluginId}</code>, which is not installed or enabled. Enable it from the Apps store to open this document.",
+							{ pluginId },
+							{ code: (children) => <code>{children}</code> }
+						)}
 					</EmptyDescription>
 				</EmptyHeader>
 				<EmptyContent>
-					<Button onClick={() => openTab("/apps", { title: "Apps" })} size="sm">
+					<Button
+						onClick={() => openTab("/apps", { title: "Apps" })}
+						size="sm"
+						variant="outline"
+					>
 						Open Apps
 					</Button>
 				</EmptyContent>

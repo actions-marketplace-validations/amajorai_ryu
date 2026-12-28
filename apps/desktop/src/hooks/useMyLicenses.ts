@@ -8,14 +8,14 @@
 //
 // Because a purchase grants the license asynchronously (the Stripe webhook fires
 // after the buyer returns from hosted checkout), the hook refetches when the
-// window regains focus — so landing back in the app after paying picks up the
+// window regains focus, so landing back in the app after paying picks up the
 // newly granted license without a manual reload.
 
 import { useCallback, useEffect, useState } from "react";
 import {
 	fetchLicenses,
 	hasMarketplaceAuth,
-	type MarketplaceError,
+	MarketplaceError,
 	type OwnedLicense,
 } from "@/src/lib/api/marketplace.ts";
 
@@ -50,12 +50,20 @@ export function useMyLicenses(): UseMyLicenses {
 			setLicenses(data);
 			setError(null);
 		} catch (e) {
-			setError(e as MarketplaceError);
+			setError(
+				e instanceof MarketplaceError
+					? e
+					: new MarketplaceError(
+							"unknown",
+							e instanceof Error ? e.message : "Could not load licenses."
+						)
+			);
 		} finally {
 			setLoading(false);
 		}
 	}, []);
 
+	// `refresh` records its own failure in `error`, so these catches see nothing.
 	useEffect(() => {
 		refresh().catch(() => undefined);
 	}, [refresh]);

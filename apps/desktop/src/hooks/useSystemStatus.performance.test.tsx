@@ -3,7 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 
-if (typeof document === "undefined") {
+if (globalThis.document === undefined) {
 	GlobalRegistrator.register();
 }
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -45,6 +45,12 @@ mock.module("@/src/lib/core-refresh.ts", () => ({
 mock.module("@/src/lib/tauri-ready.ts", () => ({
 	isTauriReady: () => false,
 	invokeWhenReady: async () => ({}),
+}));
+// The release gate keeps Island out of the build, and the hook then skips the
+// probe. This file covers the probe itself, so it runs with the gate open.
+mock.module("@/src/lib/island-availability.ts", () => ({
+	ISLAND_ENABLED: true,
+	ISLAND_UNAVAILABLE_NOTE: "",
 }));
 const { useSystemStatus } = await import("./useSystemStatus.ts");
 let result: ReturnType<typeof useSystemStatus>;

@@ -20,9 +20,9 @@ test("keeps pinned-summary headers text-only", async ({ page }) => {
 	await page.waitForSelector("body[data-harness-ready='1']");
 
 	await expect(page.getByRole("button", { name: "Environment" })).toBeVisible();
-	await expect(
-		page.locator('[data-slot="bouncy-accordion-item-icon"]')
-	).toHaveCount(0);
+	await expect(page.locator('[data-slot="context-section-icon"]')).toHaveCount(
+		0
+	);
 	await expect(page.locator('[data-slot="cowork-section-count"]')).toHaveCount(
 		1
 	);
@@ -70,7 +70,7 @@ test("reveals Stop on hover and sends the process stop request", async ({
 		.poll(() =>
 			page.evaluate(
 				() =>
-					(
+					/* SAFETY: pinned-background-processes-story.tsx installs __backgroundFixture before this proof page is evaluated. */ (
 						window as Window & {
 							__backgroundFixture?: { stopRequests: string[] };
 						}

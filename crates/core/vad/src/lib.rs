@@ -3,15 +3,15 @@
 //!
 //! ## Two layers
 //!
-//! - [`VadGate`] — pure logic over probabilities. Hysteresis (separate speech /
+//! - [`VadGate`]: pure logic over probabilities. Hysteresis (separate speech /
 //!   silence thresholds) debounces onset; a silence *hangover* past confirmed
 //!   speech marks end-of-turn. This is what turns a noisy per-frame signal into
 //!   the clean `SpeechStart` / `SpeechEnd` events the session acts on. Always
 //!   compiled; fully tested.
-//! - [`SpeechProbe`] — turns one 16 kHz / 256-sample (16 ms) hop into a `0.0..=1.0`
+//! - [`SpeechProbe`]: turns one 16 kHz / 256-sample (16 ms) hop into a `0.0..=1.0`
 //!   speech probability. Two backends:
 //!     - **Energy** (default, always available): normalized RMS. Good enough to
-//!       make voice mode work — auto turn-taking + barge-in — with zero model deps.
+//!       make voice mode work (auto turn-taking + barge-in) with zero model deps.
 //!     - **TEN VAD** (`voice-vad` feature): the ONNX model, noise-robust. Wired as
 //!       a seam here; see [`tenvad`]. Falls back to Energy when the feature is off
 //!       or the model isn't present, so the loop never breaks.
@@ -21,7 +21,7 @@
 //!
 //! ## Extraction seam
 //!
-//! VAD is a per-frame HOT-path primitive — in-process FOREVER, never IPC. The one
+//! VAD is a per-frame HOT-path primitive, in-process FOREVER, never IPC. The one
 //! thing this crate cannot own is the active `~/.ryu` **data dir** the Silero model
 //! resolves against (dynamic; the user can relocate the data folder at runtime).
 //! That is injected through the narrow [`VadHost`] trait, installed once at boot via
@@ -36,7 +36,7 @@ use std::sync::{Arc, OnceLock};
 /// Silero model resolves against. Core implements this and installs it at boot via
 /// [`set_global_host`], before the first voice session can construct a [`Vad`].
 pub trait VadHost: Send + Sync {
-    /// The active `~/.ryu` data dir (dynamic — the user can relocate it at runtime).
+    /// The active `~/.ryu` data dir (dynamic, the user can relocate it at runtime).
     fn ryu_dir(&self) -> PathBuf;
 }
 
@@ -52,7 +52,7 @@ pub fn set_global_host(host: Arc<dyn VadHost>) {
 }
 
 /// Fetch the installed host. Strict by design: panics if [`set_global_host`] was not
-/// called (only reachable post-boot — the model path + download spec are resolved at
+/// called (only reachable post-boot, the model path + download spec are resolved at
 /// voice-session start / onboarding, never before Core wires the host).
 fn host() -> Arc<dyn VadHost> {
     host_slot()
@@ -131,7 +131,7 @@ impl VadGate {
         self.in_speech
     }
 
-    /// Reset to the resting (no-speech) state — e.g. at the start of a new turn.
+    /// Reset to the resting (no-speech) state, e.g. at the start of a new turn.
     pub fn reset(&mut self) {
         self.in_speech = false;
         self.speech_run_ms = 0.0;
@@ -233,7 +233,7 @@ pub struct Vad {
 
 impl Vad {
     /// Build the VAD, preferring Silero when built + the model is present, else the
-    /// energy backend. Never fails — degradation is silent (logged once).
+    /// energy backend. Never fails, degradation is silent (logged once).
     pub fn new() -> Self {
         let probe = Self::best_probe();
         tracing::info!("voice VAD backend: {}", probe.label());
@@ -309,7 +309,7 @@ impl Default for Vad {
 // model's ONNX is not usable standalone (its feature extraction lives in a closed
 // precompiled native lib), so Silero VAD (fully open) is used instead.
 
-/// Filename of the Silero VAD ONNX model in `~/.ryu/models/`.
+/// Filename of the Silero VAD ONNX model in `<data dir>/models/vad/`.
 pub const SILERO_MODEL_FILE: &str = "silero_vad_v4.onnx";
 
 /// Default Silero VAD v4 model URL (snakers4/silero-vad, MIT/Apache). This is the
@@ -323,11 +323,15 @@ pub const SILERO_MODEL_URL: &str =
 pub const SILERO_MODEL_SHA256: &str =
     "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28";
 
-/// Resolved path of the Silero VAD model on disk (`~/.ryu/models/…`). Resolves the
-/// data dir through the installed [`VadHost`] (panics if the host is not yet set —
+/// Resolved path of the Silero VAD model on disk (`models/vad/silero_vad_v4.onnx`). Resolves the
+/// data dir through the installed [`VadHost`] (panics if the host is not yet set,
 /// only reachable post-boot).
 pub fn silero_model_path() -> std::path::PathBuf {
-    host().ryu_dir().join("models").join(SILERO_MODEL_FILE)
+    ryu_sidecar_runtime::layout::models_dir(
+        &host().ryu_dir(),
+        ryu_sidecar_runtime::layout::Modality::Vad,
+    )
+    .join(SILERO_MODEL_FILE)
 }
 
 /// Download spec for the Silero VAD model (used by onboarding). Honors the
@@ -354,144 +358,8 @@ pub fn silero_download_spec() -> ryu_downloads::DownloadSpec {
     }
 }
 
-/// Number of samples per Silero VAD frame (30 ms @ 16 kHz). transcribe-rs's
-/// `SileroVad::speech_probability` requires exactly this many samples per call.
 #[cfg(feature = "voice-vad")]
-const SILERO_FRAME_SAMPLES: usize = 480;
-
-/// Silero VAD ONNX backend (feature `voice-vad`), via transcribe-rs's tested
-/// `SileroVad`. Our gate feeds 256-sample hops but Silero needs 480-sample
-/// windows, so we buffer hops into windows and cache the last windowed
-/// probability for the hops in between.
-#[cfg(feature = "voice-vad")]
-pub mod silero {
-    use anyhow::{Context, Result};
-    use transcribe_rs::vad::SileroVad;
-
-    use super::{silero_model_path, SILERO_FRAME_SAMPLES};
-
-    pub struct SileroModel {
-        vad: SileroVad,
-        /// f32 samples pending until a full 480-sample window is available.
-        buf: Vec<f32>,
-        /// Most recent windowed probability, returned for hops that do not yet
-        /// complete a new window (0.0 until the first window fills).
-        last_prob: f32,
-    }
-
-    impl SileroModel {
-        /// Load the model from `~/.ryu/models/silero_vad_v4.onnx`. Errors (missing
-        /// file, bad model) propagate so [`super::Vad`] falls back to energy.
-        pub fn load() -> Result<Self> {
-            let path = silero_model_path();
-            if !path.exists() {
-                anyhow::bail!("silero VAD model not present at {}", path.display());
-            }
-            let vad = SileroVad::new(&path, 0.5)
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .context("loading silero VAD onnx model")?;
-            Ok(Self {
-                vad,
-                buf: Vec::with_capacity(SILERO_FRAME_SAMPLES * 2),
-                last_prob: 0.0,
-            })
-        }
-
-        /// One hop (256 × i16 @ 16 kHz) → speech probability `0.0..=1.0`. Buffers
-        /// into Silero's 480-sample window and runs inference once a window fills,
-        /// returning the most recent windowed probability.
-        pub fn probability(&mut self, hop: &[i16]) -> Result<f32> {
-            for &s in hop {
-                self.buf.push(f32::from(s) / 32768.0);
-            }
-            while self.buf.len() >= SILERO_FRAME_SAMPLES {
-                let frame: Vec<f32> = self.buf.drain(0..SILERO_FRAME_SAMPLES).collect();
-                self.last_prob = self
-                    .vad
-                    .speech_probability(&frame)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-            Ok(self.last_prob)
-        }
-    }
-}
+pub mod silero;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Feed a sequence of probabilities one hop at a time; collect events.
-    fn run(gate: &mut VadGate, probs: &[f32]) -> Vec<VadEvent> {
-        probs.iter().filter_map(|&p| gate.push_prob(p)).collect()
-    }
-
-    #[test]
-    fn onset_fires_after_min_speech_debounce() {
-        // min_speech 120ms @ 16ms/hop => 8 hops to confirm.
-        let mut gate = VadGate::new(VadConfig::default());
-        // 7 speech hops: not yet confirmed.
-        assert!(run(&mut gate, &[1.0; 7]).is_empty());
-        // 8th confirms onset.
-        assert_eq!(gate.push_prob(1.0), Some(VadEvent::SpeechStart));
-        assert!(gate.in_speech());
-    }
-
-    #[test]
-    fn brief_blip_before_onset_does_not_fire() {
-        let mut gate = VadGate::new(VadConfig::default());
-        assert!(run(&mut gate, &[1.0, 1.0, 0.0, 1.0, 0.0]).is_empty());
-        assert!(!gate.in_speech());
-    }
-
-    #[test]
-    fn endpoint_fires_after_hangover() {
-        let mut gate = VadGate::new(VadConfig::default());
-        // Confirm speech (8 hops).
-        run(&mut gate, &[1.0; 8]);
-        assert!(gate.in_speech());
-        // hangover 800ms @ 16ms/hop => 50 silence hops to end.
-        let events = run(&mut gate, &[0.0; 50]);
-        assert_eq!(events, vec![VadEvent::SpeechEnd]);
-        assert!(!gate.in_speech());
-    }
-
-    #[test]
-    fn mid_sentence_pause_does_not_end_turn() {
-        let mut gate = VadGate::new(VadConfig::default());
-        run(&mut gate, &[1.0; 8]);
-        // A short 400ms silence (25 hops) then speech again — no SpeechEnd.
-        assert!(run(&mut gate, &[0.0; 25]).is_empty());
-        assert!(run(&mut gate, &[1.0; 5]).is_empty());
-        assert!(gate.in_speech());
-    }
-
-    #[test]
-    fn energy_probability_ranks_loud_over_quiet() {
-        let quiet = vec![0i16; HOP_SAMPLES];
-        let loud: Vec<i16> = (0..HOP_SAMPLES)
-            .map(|i| if i % 2 == 0 { 8000 } else { -8000 })
-            .collect();
-        assert!(energy_probability(&quiet) < 0.1);
-        assert!(energy_probability(&loud) > 0.9);
-    }
-
-    #[test]
-    fn vad_hops_across_unaligned_pushes() {
-        let mut vad = Vad {
-            probe: SpeechProbe::Energy,
-            gate: VadGate::new(VadConfig::default()),
-            pending: Vec::new(),
-        };
-        // Push 100 samples at a time (unaligned to 256); loud enough to be speech.
-        let chunk: Vec<i16> = (0..100)
-            .map(|i| if i % 2 == 0 { 8000 } else { -8000 })
-            .collect();
-        let mut saw_start = false;
-        for _ in 0..40 {
-            if vad.push(&chunk).contains(&VadEvent::SpeechStart) {
-                saw_start = true;
-            }
-        }
-        assert!(saw_start, "expected an onset from sustained loud audio");
-    }
-}
+mod tests;

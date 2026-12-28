@@ -10,7 +10,7 @@
 //
 // The fix is the one a phone's app grid uses: an app's icon is part of the INSTALL,
 // not part of the render. Each entry is keyed by `<id>@<version>`, so the bytes are
-// re-fetched exactly when the app's installed version moves and at no other time —
+// re-fetched exactly when the app's installed version moves and at no other time,
 // no TTL to tune and no revalidation request whose whole purpose is to be told
 // "unchanged". A publisher who swaps art without cutting a version keeps showing the
 // old icon until the next update, which is the deliberate trade: predictable and
@@ -18,21 +18,26 @@
 //
 // Bytes are stored as `data:` URIs so a cached icon needs no network at paint time
 // and survives a restart. `localStorage` is the store because the cache must be
-// readable SYNCHRONOUSLY during the first render — an async store (IndexedDB, the
+// readable SYNCHRONOUSLY during the first render, an async store (IndexedDB, the
 // Cache API) would still flash the placeholder on every launch, which is the exact
 // symptom this exists to remove.
 //
 // What is deliberately NOT cached: an already-inline `data:` URI (nothing to fetch)
-// and anything that fails to fetch (a failure must never be sticky — the next launch
+// and anything that fails to fetch (a failure must never be sticky, the next launch
 // retries).
 
+import {
+	isNativeNumber,
+	isNativeText,
+} from "@ryu/ui/lib/native-primitive-observation.ts";
 import { useEffect, useState } from "react";
+import { z } from "zod";
 
 /** localStorage key prefix. One entry per `<id>@<version>` per source URL. */
 const PREFIX = "ryu:icon-cache:";
 
 /** Hard cap on entries. At ~4 KB of base64 per glyph this keeps the whole cache
- *  around 500 KB — well inside the ~5 MB localStorage budget it SHARES with
+ *  around 500 KB, well inside the ~5 MB localStorage budget it SHARES with
  *  everything else the shell persists. Overflow evicts oldest-written first. */
 const MAX_ENTRIES = 120;
 
@@ -40,19 +45,19 @@ const MAX_ENTRIES = 120;
  *  at a 2 MB PNG would otherwise evict the entire cache to hold one icon. */
 const MAX_BYTES = 64 * 1024;
 
-interface CacheEntry {
-	/** The `data:` URI of the fetched art. */
-	data: string;
-	/** `Date.now()` at write, used only to pick an eviction victim. */
-	storedAt: number;
-	/** The source URL these bytes came from. A cache hit requires it to match, so
-	 *  an app that changes its icon URL within one version still repaints. */
-	url: string;
-}
+const cacheEntrySchema = z.object({
+	/** The fetched art and the original source URL. */
+	data: z.string(),
+	url: z.string(),
+	/** Legacy entries lacking a numeric write time are treated as oldest. */
+	storedAt: z.custom<number>(isNativeNumber).catch(0),
+});
+
+type CacheEntry = z.output<typeof cacheEntrySchema>;
 
 function storage(): Storage | null {
 	try {
-		return typeof localStorage === "undefined" ? null : localStorage;
+		return globalThis.localStorage === undefined ? null : localStorage;
 	} catch {
 		// Storage can throw outright (disabled cookies, sandboxed iframe).
 		return null;
@@ -83,13 +88,9 @@ function readEntry(key: string): CacheEntry | null {
 		return null;
 	}
 	try {
-		const parsed = JSON.parse(raw) as Partial<CacheEntry>;
-		if (typeof parsed.data === "string" && typeof parsed.url === "string") {
-			return {
-				data: parsed.data,
-				storedAt: typeof parsed.storedAt === "number" ? parsed.storedAt : 0,
-				url: parsed.url,
-			};
+		const parsed = cacheEntrySchema.safeParse(JSON.parse(raw));
+		if (parsed.success) {
+			return parsed.data;
 		}
 	} catch {
 		// A corrupt entry is a miss, not a crash.
@@ -108,8 +109,10 @@ function entriesByAge(store: Storage): { key: string; storedAt: number }[] {
 		}
 		let storedAt = 0;
 		try {
-			storedAt = (JSON.parse(store.getItem(key) ?? "{}") as CacheEntry)
-				.storedAt;
+			const parsed = cacheEntrySchema.safeParse(
+				JSON.parse(store.getItem(key) ?? "{}")
+			);
+			storedAt = parsed.success ? parsed.data.storedAt : 0;
 		} catch {
 			// Unparseable → treat as ancient so it is evicted first.
 		}
@@ -150,7 +153,7 @@ function writeEntry(key: string, entry: CacheEntry): void {
 	}
 }
 
-/** A cached `data:` URI for this key, or null. Synchronous by design — the first
+/** A cached `data:` URI for this key, or null. Synchronous by design, the first
  *  render must be able to paint real art with no network and no placeholder flash. */
 export function readCachedIcon(
 	key: string | null,
@@ -171,14 +174,14 @@ function toDataUri(blob: Blob): Promise<string | null> {
 		const reader = new FileReader();
 		reader.onerror = () => resolve(null);
 		reader.onload = () =>
-			resolve(typeof reader.result === "string" ? reader.result : null);
+			resolve(isNativeText(reader.result) ? reader.result : null);
 		reader.readAsDataURL(blob);
 	});
 }
 
 /**
  * Fetch `url` once and persist it under `key`. Resolves with the `data:` URI, or
- * null when it could not be cached — in which case the caller simply keeps
+ * null when it could not be cached, in which case the caller simply keeps
  * rendering the remote URL, so a failure costs nothing beyond staying uncached.
  *
  * A failed fetch is never written: the point of the cache is to survive being
@@ -213,6 +216,7 @@ export async function cacheIcon(
 			}
 			return data;
 		} catch {
+			// Optional cache: the remote URL still renders and the next launch retries.
 			return null;
 		} finally {
 			inFlight.delete(cacheId);
@@ -225,8 +229,8 @@ export async function cacheIcon(
 /**
  * Resolve one remote icon URL through the persistent, version-keyed cache.
  *
- * Returns the cached `data:` URI when there is one — read SYNCHRONOUSLY on every
- * render, so a warm icon paints with no network and no placeholder flash — and
+ * Returns the cached `data:` URI when there is one, read SYNCHRONOUSLY on every
+ * render, so a warm icon paints with no network and no placeholder flash, and
  * otherwise the original URL, warming the cache in the background. Passing no
  * `cacheKey` disables caching entirely and hands the URL straight back, which is
  * what every catalog-browse surface wants: those listings are not installed, have
@@ -237,8 +241,8 @@ export async function cacheIcon(
  * background result is stamped with the `(key, url)` it was fetched for. Both
  * exist for the same reason: this hook's inputs change on a component that does
  * NOT remount. The Installed tab's detail panel is one `AppIcon` whose props swap
- * as you click from app A to app B, so a `useState` initializer — which runs only
- * on mount — would keep returning A's bytes until an effect flushed, painting the
+ * as you click from app A to app B, so a `useState` initializer, which runs only
+ * on mount, would keep returning A's bytes until an effect flushed, painting the
  * wrong app's icon in B's hero. Deriving from the current props each render makes
  * that frame impossible.
  */
@@ -270,7 +274,7 @@ export function useCachedIconUrl(
 				}
 			})
 			.catch(() => {
-				// Uncached is not an error — the remote URL still renders.
+				// Uncached is not an error, the remote URL still renders.
 			});
 		return () => {
 			live = false;

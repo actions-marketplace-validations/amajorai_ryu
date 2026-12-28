@@ -2,6 +2,7 @@
 
 import type { TFootnoteElement } from "@platejs/footnote";
 import { FootnoteReferencePlugin } from "@platejs/footnote/react";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/editor/ui/button.tsx";
 import {
 	Command,
@@ -13,20 +14,12 @@ import {
 	HoverCard,
 	HoverCardContent,
 	HoverCardTrigger,
-} from "@ryu/ui/components/editor/ui/hover-card.tsx";
-import {
-	InlineCombobox,
-	InlineComboboxContent,
-	InlineComboboxEmpty,
-	InlineComboboxGroup,
-	InlineComboboxInput,
-	InlineComboboxItem,
-} from "@ryu/ui/components/editor/ui/inline-combobox.tsx";
+} from "@ryu/ui/components/hover-card.tsx";
 import {
 	Popover,
 	PopoverAnchor,
 	PopoverContent,
-} from "@ryu/ui/components/editor/ui/popover.tsx";
+} from "@ryu/ui/components/popover.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { type Path, PathApi } from "platejs";
 import type { PlateEditor, PlateElementProps } from "platejs/react";
@@ -38,9 +31,11 @@ import {
 	usePath,
 	useSelected,
 } from "platejs/react";
-import { type CSSProperties, useCallback, useState } from "react";
+import { type CSSProperties, useState } from "react";
 
-const NUMERIC_FOOTNOTE_QUERY = /^\d+$/;
+interface FootnoteNavigationStyle extends CSSProperties {
+	"--plate-nav-feedback-duration"?: string | undefined;
+}
 
 const getNavigationAttributes = (
 	attributes: PlateElementProps<TFootnoteElement>["attributes"],
@@ -56,32 +51,21 @@ const getNavigationAttributes = (
 		: undefined,
 	"data-nav-target": navigationHighlight ? "true" : undefined,
 	style: {
-		...(attributes.style as CSSProperties | undefined),
+		...attributes.style,
 		["--plate-nav-feedback-duration" as const]: navigationHighlight
 			? `${navigationHighlight.duration}ms`
 			: undefined,
-	} as CSSProperties,
+	} satisfies FootnoteNavigationStyle,
 });
-
-const getFootnotePreviewLabel = (text?: string) => {
-	const normalized = text?.replace(/\s+/g, " ").trim();
-
-	if (!normalized) {
-		return "Empty footnote";
-	}
-
-	return normalized.length > 48
-		? `${normalized.slice(0, 45).trimEnd()}...`
-		: normalized;
-};
 
 const getReferenceContextLabel = (
 	editor: PlateEditor,
 	path: Path,
-	index: number
+	index: number,
+	tl: LiteralMessage
 ) => {
 	const parentEntry = editor.api.parent(path);
-	const fallback = `Reference ${index + 1}`;
+	const fallback = tl("Reference {number}", { number: index + 1 });
 
 	if (!parentEntry) {
 		return fallback;
@@ -108,6 +92,7 @@ export function FootnoteReferenceElement(
 	const footnoteTransforms = editor.getTransforms(
 		FootnoteReferencePlugin
 	).footnote;
+	const tl = useLiteralMessages();
 	const [hoverOpen, setHoverOpen] = useState(false);
 	const focused = useFocused();
 	const path = usePath();
@@ -210,7 +195,7 @@ export function FootnoteReferenceElement(
 								</div>
 							) : (
 								<Button
-									className="h-6 rounded-xs px-2 text-[11px]"
+									className="type-caption h-6 rounded-xs px-2"
 									onMouseDown={(event) => {
 										event.preventDefault();
 										event.stopPropagation();
@@ -221,7 +206,7 @@ export function FootnoteReferenceElement(
 									type="button"
 									variant="outline"
 								>
-									Create definition for [^{identifier}]
+									{tl("Create definition for [^{identifier}]", { identifier })}
 								</Button>
 							)}
 						</div>
@@ -241,6 +226,7 @@ export function FootnoteDefinitionElement(
 	const footnoteTransforms = editor.getTransforms(
 		FootnoteReferencePlugin
 	).footnote;
+	const tl = useLiteralMessages();
 	const path = usePath();
 	const definitionState = useEditorSelector(() => {
 		const isDuplicateDefinition =
@@ -251,7 +237,7 @@ export function FootnoteDefinitionElement(
 						.references({ identifier })
 						.map((entry: any, index: number) => ({
 							index,
-							label: getReferenceContextLabel(editor, entry[1], index),
+							label: getReferenceContextLabel(editor, entry[1], index, tl),
 						}))
 				: [];
 
@@ -263,7 +249,7 @@ export function FootnoteDefinitionElement(
 			path,
 			referenceItems,
 		};
-	}, [identifier, path]);
+	}, [identifier, path, tl]);
 	const navigationHighlight = useNavigationHighlight(definitionState?.path);
 	const isDuplicateDefinition = !!definitionState?.isDuplicateDefinition;
 	const duplicateReplacementIdentifier =
@@ -301,7 +287,9 @@ export function FootnoteDefinitionElement(
 									hasMultipleReferences ? referencePickerOpen : undefined
 								}
 								aria-haspopup={hasMultipleReferences ? "dialog" : undefined}
-								aria-label={`Back to reference ${identifier}`}
+								aria-label={tl("Back to reference {identifier}", {
+									identifier,
+								})}
 								className="min-w-3 cursor-pointer rounded-xs text-muted-foreground text-xs tabular-nums underline-offset-2 hover:text-foreground focus:ring-2 focus:ring-ring focus:ring-offset-1"
 								onClick={(event) => {
 									event.preventDefault();
@@ -373,7 +361,7 @@ export function FootnoteDefinitionElement(
 					>
 						{duplicateReplacementIdentifier && path ? (
 							<Button
-								className="h-6 rounded-xs border-warning/40 px-2 text-[11px] text-status-warning hover:bg-warning/10 hover:text-status-warning"
+								className="type-caption h-6 rounded-xs border-warning/40 px-2 text-status-warning hover:bg-warning/10 hover:text-status-warning"
 								onClick={(event) => {
 									event.preventDefault();
 									event.stopPropagation();
@@ -390,7 +378,9 @@ export function FootnoteDefinitionElement(
 								type="button"
 								variant="outline"
 							>
-								Renumber to [^{duplicateReplacementIdentifier}]
+								{tl("Renumber to [^{duplicateReplacementIdentifier}]", {
+									duplicateReplacementIdentifier,
+								})}
 							</Button>
 						) : null}
 					</div>
@@ -401,107 +391,4 @@ export function FootnoteDefinitionElement(
 	);
 }
 
-export function FootnoteInputElement(props: PlateElementProps) {
-	const { editor, element } = props;
-	const [search, setSearch] = useState("");
-	const footnoteApi = editor.getApi(FootnoteReferencePlugin).footnote;
-	const insertTransforms = editor.getTransforms(FootnoteReferencePlugin).insert;
-
-	const identifiers = footnoteApi.identifiers?.() ?? [];
-	const nextIdentifier = footnoteApi.nextId?.() ?? "1";
-	const query = search.trim();
-	const numericQuery = NUMERIC_FOOTNOTE_QUERY.test(query) ? query : "";
-	const proposedIdentifier = numericQuery || nextIdentifier;
-	const showCreateOption = !identifiers.includes(proposedIdentifier);
-
-	const filteredIdentifiers = identifiers.filter((identifier: string) => {
-		if (!query) {
-			return true;
-		}
-
-		const preview = footnoteApi.definitionText?.({ identifier }) ?? "";
-
-		return (
-			identifier.includes(query) ||
-			preview.toLowerCase().includes(query.toLowerCase())
-		);
-	});
-
-	const insertSelectedFootnote = useCallback(
-		(identifier: string) => {
-			const before = editor.selection && editor.api.before(editor.selection);
-
-			if (before) {
-				const range = editor.api.range(before, editor.selection);
-
-				if (range && editor.api.string(range) === "[") {
-					editor.tf.deleteBackward("character");
-				}
-			}
-
-			insertTransforms.footnote({
-				focusDefinition: false,
-				identifier,
-			});
-		},
-		[editor, insertTransforms]
-	);
-
-	return (
-		<PlateElement {...props} as="span">
-			<InlineCombobox
-				element={element}
-				filter={false}
-				setValue={setSearch}
-				trigger="^"
-				value={search}
-			>
-				<InlineComboboxInput className="min-w-[1ch]" />
-
-				<InlineComboboxContent className="my-1.5 w-72">
-					{showCreateOption || filteredIdentifiers.length > 0 ? null : (
-						<InlineComboboxEmpty>No footnotes</InlineComboboxEmpty>
-					)}
-
-					<InlineComboboxGroup>
-						{showCreateOption && (!query || numericQuery) ? (
-							<InlineComboboxItem
-								onClick={() => insertSelectedFootnote(proposedIdentifier)}
-								value={`new-${proposedIdentifier}`}
-							>
-								<span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-									<span className="font-mono text-muted-foreground">
-										[^{proposedIdentifier}]
-									</span>
-									<span className="truncate">: New footnote...</span>
-								</span>
-							</InlineComboboxItem>
-						) : null}
-
-						{filteredIdentifiers.map((identifier: string) => (
-							<InlineComboboxItem
-								key={identifier}
-								onClick={() => insertSelectedFootnote(identifier)}
-								value={`footnote-${identifier}`}
-							>
-								<span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-									<span className="font-mono text-muted-foreground">
-										[^{identifier}]
-									</span>
-									<span className="truncate">
-										:{" "}
-										{getFootnotePreviewLabel(
-											footnoteApi.definitionText?.({ identifier })
-										)}
-									</span>
-								</span>
-							</InlineComboboxItem>
-						))}
-					</InlineComboboxGroup>
-				</InlineComboboxContent>
-			</InlineCombobox>
-
-			{props.children}
-		</PlateElement>
-	);
-}
+export { FootnoteInputElement } from "./footnote-node-input.tsx";

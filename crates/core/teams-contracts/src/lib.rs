@@ -1,5 +1,5 @@
-//! Wire contract for Ryu agent **teams** — the payloads that cross the loopback
-//! boundary between Core and the out-of-process `ryu-teams` sidecar.
+//! Wire contract for Ryu agent **teams**, the payloads that cross the boundary
+//! between Core and the out-of-process `ryu-teams` sidecar.
 //!
 //! A team is a persisted, ordered collection of agents addressed as one unit
 //! (`@team` in chat) plus a **coordination strategy** deciding how the members
@@ -10,8 +10,9 @@
 //!   `public_mount`;
 //! - **Core** owns the orchestration that *interprets* the strategy
 //!   (`sidecar::adapters::route_team_chat_stream` / `run_team_reply_text`) and the
-//!   `agent_builder.create_agent_team` roster minter, reaching the store over
-//!   loopback HTTP (`crate::teams_client::TeamsClient`).
+//!   `agent_builder.create_agent_team` roster minter, reaching the store through
+//!   the `teams.resolve` / `teams.create` capabilities the app `provides`
+//!   (Core's `agent_teams` module over its generic capability consumer).
 //!
 //! Both halves need the same three shapes, and neither may link the other. This
 //! crate is that shared middle: `serde`-only, no `apps/core` dependency, no
@@ -23,6 +24,15 @@
 //! they stay in `store.rs` rather than widening the contract.
 
 use serde::{Deserialize, Serialize};
+
+mod thread;
+
+/// Per-thread task ownership: the [`TeamThread`] record and the pure helpers
+/// that decide who answers a turn in an owned thread.
+pub use thread::{
+    asked_brief, asked_by_owner, mentioned_members, owner_brief, plan_thread_turn, OpenThread,
+    OwnedTurn, TeamThread, ThreadRunState, ThreadTurn,
+};
 
 // ── Coordination strategy ───────────────────────────────────────────────────────
 
@@ -103,7 +113,7 @@ where
 
 // ── Records ─────────────────────────────────────────────────────────────────────
 
-/// A persisted team configuration record — the READ shape served by
+/// A persisted team configuration record, the READ shape served by
 /// `GET /api/teams/:id` and consumed by Core's `@team` orchestration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamRecord {
@@ -135,9 +145,9 @@ pub struct TeamRecord {
 /// Fields a client may supply when creating a team. `id` is server-assigned.
 ///
 /// `Serialize` is part of the contract, not a convenience: Core's
-/// `TeamsClient::create` posts this struct directly, so a field added here reaches
+/// `teams.create` capability call posts this struct directly, so a field added here reaches
 /// the sidecar without anyone remembering to widen a hand-built `json!` body.
-/// Deliberately carries no `skip_serializing_if` — the emitted body must stay the
+/// Deliberately carries no `skip_serializing_if`, the emitted body must stay the
 /// full five keys the sidecar's handler expects.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateTeam {
@@ -221,7 +231,7 @@ mod tests {
         assert!(err.to_string().contains("swarm"), "{err}");
     }
 
-    /// `TeamsClient::create` posts this struct verbatim; the sidecar's handler
+    /// The `teams.create` capability call posts this struct verbatim; the sidecar's handler
     /// reads exactly these five keys.
     #[test]
     fn create_team_serializes_the_full_five_keys() {

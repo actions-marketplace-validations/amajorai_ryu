@@ -1,92 +1,47 @@
-// Real-browser spec for the chat-row menus story (`e2e/harness/
-// chat-row-menus-story.{html,tsx}`), which mounts the REAL sidebar `ChatRow`
-// against a stubbed `/api/plugins/contributions`.
-//
-// What it certifies, none of which a type-check can see:
-//   • the ⋯ dropdown and the right-click menu list the SAME app-contributed
-//     rows — the regression this story exists for was a context menu that
-//     rendered none of them, so an app's row was invisible to anyone who
-//     reaches for right-click;
-//   • the contributed section is anchored: a `space` row never leaks into a
-//     conversation's menu;
-//   • `order` sorts the contributed rows on BOTH surfaces, not just the one
-//     that happened to have the section;
-//   • a contributed row in the RIGHT-CLICK menu actually dispatches — same
-//     capability, same `conversation_id` — rather than merely rendering.
-
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import {
+	BROWSER_SURFACES,
+	COPY_ACTIONS,
+	menuItem,
+	menuLabels,
+	openContextMenu,
+	openDropdown,
+	openMenu,
+	ROW_TITLE,
+	readCalls,
+	row,
+	SESSION_ACTIONS,
+	STORY_URL,
+	UNREAD_COUNT_PROOF,
+} from "./chat-row-menus-story.fixture.ts";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 // The story pulls the full AppSidebar module graph; vite compiles it on first
 // navigation, so allow headroom over the 30s default for cold-start CI runs.
 test.describe.configure({ timeout: 90_000 });
 
-const STORY_URL = "/chat-row-menus-story.html";
-const BROWSER_SURFACES = ["web", "extension", "mobile"] as const;
-const ROW_TITLE = "Fix the flaky auth test";
-const SESSION_ACTIONS = [
-	"Pin chat",
-	"Rename chat",
-	"Remove from ryu",
-	"Archive chat",
-	"Open side chat",
-	"Quick reply",
-	"Copy",
-	"Fork…",
-	"Add scheduled task…",
-	"Open in new window",
-	"Mark as unread",
-];
-const COPY_ACTIONS = [
-	"Copy working directory",
-	"Copy session ID",
-	"Copy deeplink",
-	"Continue on another node",
-	"Copy as Markdown",
-];
-
-/** The row itself (the context-menu trigger), not the title span inside it. */
-function row(page: Page) {
-	return page.locator('div[role="button"]', { hasText: ROW_TITLE }).first();
-}
-
-/**
- * Open the ⋯ dropdown. Two quirks make this fiddlier than a click: the trigger
- * is `display:none` until the row is hovered, and that same hover opens the
- * row's HoverCard preview. So the pointer opens the trigger and the keyboard
- * activates it — the one combination that is not a race with the preview.
- */
-async function openDropdown(page: Page) {
-	await row(page).hover();
-	const trigger = page.locator('[data-slot="dropdown-menu-trigger"]').first();
-	await expect(trigger).toBeVisible();
-	await trigger.focus();
-	await page.keyboard.press("Enter");
-}
-
-/** Open the right-click menu on the row. Forced past the same HoverCard preview,
- *  which a right-click has no reason to wait out. */
-async function openContextMenu(page: Page) {
-	await row(page).click({ button: "right", force: true });
-}
-
-/**
- * Labels of one menu's rows, in render order. Scoped to the menu's own popup
- * (`data-slot`) rather than a bare `[role="menuitem"]`: a dismissed dropdown can
- * outlive its close animation in the DOM, and an unscoped query would then read
- * both menus at once and "agree" with itself.
- */
-async function menuLabels(
-	page: Page,
-	which: "context-menu" | "dropdown-menu"
-): Promise<string[]> {
-	const items = page.locator(
-		`[data-slot="${which}-content"] [role="menuitem"]`
-	);
-	await expect(items.first()).toBeVisible();
-	return (await items.allInnerTexts()).map((t) => t.trim());
-}
-
 test.describe("sidebar chat row — contributed rows on both menus", () => {
+	test("shows an accessible unread message count in the sidebar", async ({
+		page,
+	}) => {
+		await page.goto(`${STORY_URL}?unread-count`);
+		const badge = page.getByTestId("sidebar-unread-count-conv-alpha");
+		await expect(badge).toHaveText("3");
+		await expect(badge).toHaveAttribute("aria-label", "3 unread messages");
+		const overflowBadge = page.getByTestId(
+			"sidebar-unread-count-conv-overflow"
+		);
+		await expect(overflowBadge).toHaveText("99+");
+		await expect(overflowBadge).toHaveAttribute(
+			"aria-label",
+			"117 unread messages"
+		);
+		await page.screenshot({
+			clip: { x: 24, y: 24, width: 292, height: 112 },
+			path: UNREAD_COUNT_PROOF,
+		});
+	});
+
 	test("the item preview clears the sidebar edge", async ({ page }) => {
 		await page.goto(STORY_URL);
 		await row(page).hover();
@@ -193,7 +148,12 @@ test.describe("sidebar chat row — contributed rows on both menus", () => {
 				hasText: "Open side chat",
 			})
 			.click();
-		await expect(page.getByTestId("action")).toHaveText("side-chat:conv-alpha");
+		await expect
+			.poll(() => readCalls(page))
+			.toContainEqual({
+				args: ["conv-alpha"],
+				name: "onOpenNewSideChat",
+			});
 	});
 
 	test("right-click lists the same app-contributed rows", async ({
@@ -266,15 +226,247 @@ test.describe("sidebar chat row — contributed rows on both menus", () => {
 	test("a contributed row in the right-click menu actually dispatches", async ({
 		page,
 	}) => {
+		for (const surface of ["dropdown-menu", "context-menu"] as const) {
+			await page.goto(STORY_URL);
+			await openMenu(page, surface);
+			await menuItem(page, surface, "Make a skill from this chat").click();
+			await expect(page.getByTestId("invoked")).toHaveText(
+				"@ryu/learning :: skill.fromChat :: conv-alpha"
+			);
+		}
+	});
+
+	test("row click, Enter, middle click, and drag preserve their distinct effects", async ({
+		page,
+	}, testInfo) => {
+		const pageErrors: string[] = [];
+		const navigations: Array<{
+			url: string;
+			readyAfterMs: number;
+			completed: boolean;
+		}> = [];
+		page.on("pageerror", (error) => pageErrors.push(error.message));
+		const openReadyRow = async () => {
+			const started = Date.now();
+			const record = { url: STORY_URL, readyAfterMs: 0, completed: false };
+			navigations.push(record);
+			await page.goto(STORY_URL);
+			await expect(row(page)).toBeVisible();
+			await expect(page.getByTestId("selection-state")).toHaveText(
+				"No chat selected"
+			);
+			await expect.poll(() => readCalls(page)).toEqual([]);
+			record.readyAfterMs = Date.now() - started;
+			record.completed = true;
+		};
+		try {
+			await openReadyRow();
+			await row(page).click({ position: { x: 150, y: 14 } });
+			await expect(page.getByTestId("selection-state")).toHaveText(
+				"conv-alpha"
+			);
+			await expect.poll(readCalls.bind(null, page)).toContainEqual({
+				args: ["conv-alpha"],
+				name: "onSelectConversation",
+			});
+
+			await row(page).focus();
+			await page.keyboard.press("Enter");
+			await expect.poll(() => readCalls(page)).toHaveLength(2);
+			await openReadyRow();
+			await row(page).focus();
+			await page.keyboard.press("Space");
+			await expect(page.getByTestId("selection-state")).toHaveText(
+				"conv-alpha"
+			);
+			await expect
+				.poll(() => readCalls(page))
+				.toContainEqual({
+					args: ["conv-alpha"],
+					name: "onSelectConversation",
+				});
+
+			await openReadyRow();
+			await row(page).click({ button: "middle" });
+			await expect.poll(readCalls.bind(null, page)).toContainEqual({
+				args: ["conv-alpha"],
+				name: "onOpenInNewTab",
+			});
+
+			const dragPayload = await row(page).evaluate((element) => {
+				const transfer = new DataTransfer();
+				element.dispatchEvent(
+					new DragEvent("dragstart", { bubbles: true, dataTransfer: transfer })
+				);
+				return {
+					effectAllowed: transfer.effectAllowed,
+					types: [...transfer.types].sort(),
+					payload: transfer.getData("text/plain"),
+					chatPayload: transfer.getData(
+						"application/x-ryu-resource-visibility-chat"
+					),
+					sidebarChatsPayload: transfer.getData(
+						"application/x-ryu-sidebar-chats"
+					),
+				};
+			});
+			// The row also carries the multi-chat sidebar payload since
+			// 7c09ea06d2 (SIDEBAR_CHATS_DND_MIME in sidebar-chat-selection.tsx).
+			expect(dragPayload.types).toEqual([
+				"application/x-ryu-resource-visibility",
+				"application/x-ryu-resource-visibility-chat",
+				"application/x-ryu-sidebar-chats",
+				"text/plain",
+			]);
+			expect(JSON.parse(dragPayload.sidebarChatsPayload)).toEqual({
+				ids: ["conv-alpha"],
+			});
+			expect(JSON.parse(dragPayload.payload)).toEqual({
+				from: "private",
+				id: "conv-alpha",
+				name: ROW_TITLE,
+				resourceType: "chat",
+			});
+			expect(dragPayload.chatPayload).toBe("1");
+			expect(pageErrors).toEqual([]);
+		} finally {
+			await testInfo.attach("row-activation-navigation-readiness", {
+				body: JSON.stringify(
+					{ navigations, pageErrors, url: page.url() },
+					null,
+					2
+				),
+				contentType: "application/json",
+			});
+			if (testInfo.status !== testInfo.expectedStatus) {
+				await testInfo.attach("row-activation-failed-document", {
+					body: await page.content(),
+					contentType: "text/html",
+				});
+			}
+		}
+	});
+
+	test("expanded details lazily load messages and side chats and route nested selections", async ({
+		page,
+	}) => {
 		await page.goto(STORY_URL);
-		await openContextMenu(page);
+		await row(page)
+			.getByRole("button", { name: "Expand chat details" })
+			.click();
+		const messages = page.getByRole("button", { name: "Messages" });
+		await expect(messages).toHaveAttribute("aria-expanded", "true");
+		const messageLoads = () =>
+			page
+				.getByTestId("message-loads")
+				.evaluate((element) => JSON.parse(element.textContent ?? "[]"));
+		await expect.poll(messageLoads).toContain("conv-alpha");
+		const messageButton = page
+			.locator('[data-slot="hover-card-trigger"]')
+			.filter({ hasText: /Could you compare the auth test/ })
+			.first();
+		await expect(messageButton).toBeVisible();
+		await messageButton.click();
+		await expect.poll(readCalls.bind(null, page)).toContainEqual({
+			args: ["conv-alpha", "message-user-1"],
+			name: "onJumpToMessage",
+		});
+
+		const sideChats = page.getByRole("button", { name: "Side chats" });
+		await sideChats.click();
+		await expect(sideChats).toHaveAttribute("aria-expanded", "true");
+		await expect(
+			page.getByRole("button", {
+				name: "Open side chat: When does the token refresh?",
+			})
+		).toBeVisible();
+		await expect(page.getByTestId("api-calls")).toContainText(
+			"/api/conversations/conv-alpha/btw"
+		);
 		await page
-			.locator('[data-slot="context-menu-content"] [role="menuitem"]', {
-				hasText: "Make a skill from this chat",
+			.getByRole("button", {
+				name: "Open side chat: When does the token refresh?",
 			})
 			.click();
-		await expect(page.getByTestId("invoked")).toHaveText(
-			"@ryu/learning :: skill.fromChat :: conv-alpha"
-		);
+		await expect.poll(readCalls.bind(null, page)).toContainEqual({
+			args: [
+				"conv-alpha",
+				{
+					answer: "The token refresh happens after the first retry.",
+					conversation_id: "conv-alpha",
+					created_at: 1_777_000_000_010,
+					id: "btw-alpha",
+					kind: "btw",
+					question: "When does the token refresh?",
+				},
+			],
+			name: "onOpenSideChat",
+		});
+		const proofCard = page.getByTestId("sidebar-proof-card");
+		const proofBounds = await proofCard.boundingBox();
+		if (!proofBounds) {
+			throw new Error("Sidebar conversation proof card has no layout bounds");
+		}
+		await page.screenshot({
+			clip: proofBounds,
+			path: proofEvidencePath(
+				"test-coverage-sweep-20260924/sidebar-conversation-row-proof.png"
+			),
+		});
+		await row(page)
+			.getByRole("button", { name: "Collapse chat details" })
+			.click();
+		await expect(messages).toHaveCount(0);
+	});
+
+	test("inline rename commits trimmed titles and cancels without changing selection", async ({
+		page,
+	}) => {
+		await page.goto(STORY_URL);
+		await page.getByText(ROW_TITLE, { exact: true }).first().dblclick();
+		const input = row(page).locator("input");
+		await expect(input).toBeFocused();
+		await input.fill("  Review the flaky auth test  ");
+		await input.press("Enter");
+		await expect.poll(readCalls.bind(null, page)).toContainEqual({
+			args: ["conv-alpha", "Review the flaky auth test"],
+			name: "onRenameConversation",
+		});
+		await expect(page.getByTestId("selection-state")).toHaveText("conv-alpha");
+
+		await page.goto(STORY_URL);
+		await openDropdown(page);
+		await menuItem(page, "dropdown-menu", "Rename chat").click();
+		await input.fill("Do not save this title");
+		await input.press("Escape");
+		await expect(input).toHaveCount(0);
+		await expect(
+			(await readCalls(page)).filter(
+				(call) => call.name === "onRenameConversation"
+			)
+		).toHaveLength(0);
+
+		await openContextMenu(page);
+		await menuItem(page, "context-menu", "Rename chat").click();
+		await input.fill("   ");
+		await input.press("Enter");
+		await expect(input).toHaveCount(0);
+		await expect(
+			(await readCalls(page)).filter(
+				(call) => call.name === "onRenameConversation"
+			)
+		).toHaveLength(0);
+
+		await page.goto(STORY_URL);
+		await openContextMenu(page);
+		await menuItem(page, "context-menu", "Rename chat").click();
+		await input.fill("  Context menu title  ");
+		await page.getByText("Local row fixture", { exact: true }).click();
+		await expect
+			.poll(() => readCalls(page))
+			.toContainEqual({
+				args: ["conv-alpha", "Context menu title"],
+				name: "onRenameConversation",
+			});
 	});
 });

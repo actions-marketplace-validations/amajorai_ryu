@@ -1,5 +1,3 @@
-// packages/marketplace/src/catalog/detail/reviews-panel.tsx
-//
 // The Reviews detail tab: the item's rating aggregate, the user-submitted reviews,
 // and the caller's own write/edit/delete form.
 //
@@ -9,11 +7,9 @@
 // loading/error state instead of receiving reviews as props: the catalog's detail
 // fetch talks to Core and knows nothing about ratings.
 //
-// Failure posture: a signed-out or offline caller still sees whatever reviews
-// loaded, and the write form explains why it is unavailable rather than vanishing.
-// A paid item may reject non-purchasers server-side (403 + `requiresPurchase`)
-// for review eligibility only. That response is not an install/runtime gate; it
-// surfaces here as the message the server sent, and the client never pre-judges it.
+// Failure posture: signed-out or offline callers still see loaded reviews, and
+// the form says why it is unavailable. A paid item's 403 (`requiresPurchase`)
+// gates review eligibility only and shows the server's message, never pre-judged.
 
 import {
 	Alert02Icon,
@@ -21,6 +17,11 @@ import {
 	MessageMultiple01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import {
+	STORE_LOAD_ERROR_SENTENCE,
+	StoreErrorDetails,
+} from "@ryu/blocks/desktop/store-error-details.tsx";
+import { errorText } from "@ryu/i18n/error-text";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import { Button } from "@ryu/ui/components/button.tsx";
 import {
@@ -35,11 +36,12 @@ import { Input } from "@ryu/ui/components/input.tsx";
 import { Label } from "@ryu/ui/components/label.tsx";
 import { Spinner } from "@ryu/ui/components/spinner.tsx";
 import { Textarea } from "@ryu/ui/components/textarea.tsx";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
 	MarketplaceReview,
 	MarketplaceReviewsService,
 } from "../../host.tsx";
+import { formatRatingAverage } from "../../rating-format.ts";
 import { StarRating, StarRatingInput } from "../../star-rating.tsx";
 import type { MarketplaceKind } from "../../types.ts";
 import { formatDate } from "./detail-panels.tsx";
@@ -53,12 +55,13 @@ const REVIEWS_PAGE_SIZE = 20;
 const MAX_BODY_CHARS = 4000;
 const MAX_TITLE_CHARS = 120;
 
-/** The default rating a fresh form opens on — deliberately the top of the scale is
+/** The default rating a fresh form opens on, deliberately the top of the scale is
  *  NOT the default; an unset rating (0) forces a deliberate pick. */
 const UNRATED = 0;
 
 interface ReviewsState {
 	error: string | null;
+	hasLoaded: boolean;
 	loading: boolean;
 	loadingMore: boolean;
 	nextCursor: string | null;
@@ -69,6 +72,7 @@ interface ReviewsState {
 
 const EMPTY_STATE: ReviewsState = {
 	error: null,
+	hasLoaded: false,
 	loading: true,
 	loadingMore: false,
 	nextCursor: null,
@@ -83,7 +87,7 @@ const EMPTY_STATE: ReviewsState = {
  * `kind`/`id` address the item on the control plane. `service` is the injected
  * review client; when the host provides none this component is not rendered at all
  * (the tab is omitted upstream), so `service` is required here rather than
- * optional — an always-empty Reviews tab would be worse than no tab.
+ * optional, an always-empty Reviews tab would be worse than no tab.
  */
 export default function ReviewsPanel({
 	id,
@@ -94,11 +98,32 @@ export default function ReviewsPanel({
 	kind: MarketplaceKind;
 	service: MarketplaceReviewsService;
 }) {
+	return (
+		<ListingReviews
+			id={id}
+			key={`${kind}:${id}`}
+			kind={kind}
+			service={service}
+		/>
+	);
+}
+
+function ListingReviews({
+	id,
+	kind,
+	service,
+}: {
+	id: string;
+	kind: MarketplaceKind;
+	service: MarketplaceReviewsService;
+}) {
 	const [state, setState] = useState<ReviewsState>(EMPTY_STATE);
 	const [writing, setWriting] = useState(false);
+	const requestVersion = useRef(0);
 
 	const load = useCallback(
 		(cursor: string | null) => {
+			const version = ++requestVersion.current;
 			setState((prev) =>
 				cursor
 					? { ...prev, loadingMore: true, error: null }
@@ -107,8 +132,12 @@ export default function ReviewsPanel({
 			service
 				.list({ id, kind, cursor, limit: REVIEWS_PAGE_SIZE })
 				.then((page) => {
+					if (version !== requestVersion.current) {
+						return;
+					}
 					setState((prev) => ({
 						error: null,
+						hasLoaded: true,
 						loading: false,
 						loadingMore: false,
 						nextCursor: page.nextCursor,
@@ -119,21 +148,30 @@ export default function ReviewsPanel({
 						reviews: cursor ? [...prev.reviews, ...page.reviews] : page.reviews,
 					}));
 				})
-				.catch((e: unknown) => {
+				.catch((e) => {
+					if (version !== requestVersion.current) {
+						return;
+					}
 					setState((prev) => ({
 						...prev,
 						loading: false,
 						loadingMore: false,
-						error: e instanceof Error ? e.message : "Could not load reviews.",
+						error: errorText(e, "Could not load reviews."),
 					}));
 				});
 		},
 		[id, kind, service]
 	);
 
-	// Reload when the selected listing changes — the panel is remounted per
+	// Reload when the selected listing changes, the panel is remounted per
 	// selection in the side pane, but the dialog preview reuses it.
-	useEffect(() => load(null), [load]);
+	useEffect(() => {
+		setWriting(false);
+		load(null);
+		return () => {
+			requestVersion.current++;
+		};
+	}, [load]);
 
 	const mine = state.reviews.find((r) => r.mine) ?? null;
 
@@ -142,6 +180,26 @@ export default function ReviewsPanel({
 			<div className="flex items-center justify-center p-6">
 				<Spinner className="size-5" />
 			</div>
+		);
+	}
+
+	if (state.error && !state.hasLoaded) {
+		return (
+			<Empty inset="dense" role="alert">
+				<EmptyHeader>
+					<EmptyMedia variant="icon">
+						<HugeiconsIcon icon={Alert02Icon} />
+					</EmptyMedia>
+					<EmptyTitle>Could not load reviews</EmptyTitle>
+					<EmptyDescription>{STORE_LOAD_ERROR_SENTENCE}</EmptyDescription>
+				</EmptyHeader>
+				<EmptyContent>
+					<Button onClick={() => load(null)} size="sm" variant="outline">
+						Try again
+					</Button>
+					<StoreErrorDetails message={state.error} />
+				</EmptyContent>
+			</Empty>
 		);
 	}
 
@@ -155,7 +213,10 @@ export default function ReviewsPanel({
 			/>
 
 			{state.error ? (
-				<p className="flex items-center gap-1.5 text-sm text-status-destructive">
+				<p
+					className="flex items-center gap-1.5 text-sm text-status-destructive"
+					role="alert"
+				>
 					<HugeiconsIcon className="size-4" icon={Alert02Icon} />
 					{state.error}
 				</p>
@@ -176,7 +237,7 @@ export default function ReviewsPanel({
 			) : null}
 
 			{state.reviews.length === 0 ? (
-				<Empty className="p-6">
+				<Empty inset="dense">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<HugeiconsIcon icon={MessageMultiple01Icon} />
@@ -245,7 +306,7 @@ function RatingSummary({
 					<>
 						<div className="flex items-baseline gap-2">
 							<span className="font-medium text-3xl tabular-nums">
-								{(Math.round(average * 10) / 10).toFixed(1)}
+								{formatRatingAverage(average)}
 							</span>
 							<span className="text-muted-foreground text-sm">out of 5</span>
 						</div>
@@ -259,7 +320,7 @@ function RatingSummary({
 				</Button>
 			) : null}
 			{onWrite === null ? (
-				<p className="max-w-48 text-right text-muted-foreground text-xs">
+				<p className="max-w-48 text-end text-muted-foreground text-xs">
 					Sign in to your Ryu account to write a review.
 				</p>
 			) : null}
@@ -278,7 +339,7 @@ function ReviewRow({ review }: { review: MarketplaceReview }) {
 					{review.userName ?? "Anonymous"}
 				</span>
 				{review.verifiedPurchase ? (
-					<Badge className="shrink-0 gap-1 text-xs" variant="secondary">
+					<Badge className="shrink-0" variant="secondary">
 						<HugeiconsIcon
 							className="size-3 text-status-success"
 							icon={CheckmarkBadge01Icon}
@@ -287,12 +348,12 @@ function ReviewRow({ review }: { review: MarketplaceReview }) {
 					</Badge>
 				) : null}
 				{review.mine ? (
-					<Badge className="shrink-0 text-xs" variant="outline">
+					<Badge className="shrink-0" variant="outline">
 						Yours
 					</Badge>
 				) : null}
 				{date ? (
-					<span className="ml-auto shrink-0 text-muted-foreground text-xs">
+					<span className="ms-auto shrink-0 text-muted-foreground text-xs">
 						{date}
 					</span>
 				) : null}
@@ -350,12 +411,10 @@ function WriteReviewForm({
 				body: body.trim() || undefined,
 			})
 			.then(() => onSaved())
-			// The server's message is the useful one here — it distinguishes "verified
+			// The server's message is the useful one here, it distinguishes "verified
 			// purchasers only" from a transport failure, and only it knows which.
-			.catch((e: unknown) => {
-				setError(
-					e instanceof Error ? e.message : "Could not save your review."
-				);
+			.catch((e) => {
+				setError(errorText(e, "Could not save your review."));
 			})
 			.finally(() => setBusy(false));
 	};
@@ -366,12 +425,20 @@ function WriteReviewForm({
 		service
 			.remove({ id, kind })
 			.then(() => onSaved())
-			.catch((e: unknown) => {
-				setError(
-					e instanceof Error ? e.message : "Could not delete your review."
-				);
+			.catch((e) => {
+				setError(errorText(e, "Could not delete your review."));
 			})
 			.finally(() => setBusy(false));
+	};
+
+	const cancel = () => {
+		if (existing) {
+			setRating(existing.rating);
+			setTitle(existing.title ?? "");
+			setBody(existing.body ?? "");
+			setError(null);
+		}
+		onClose();
 	};
 
 	return (
@@ -410,12 +477,12 @@ function WriteReviewForm({
 				<Button loading={busy} onClick={submit} size="sm">
 					{existing ? "Update review" : "Post review"}
 				</Button>
-				<Button disabled={busy} onClick={onClose} size="sm" variant="ghost">
+				<Button disabled={busy} onClick={cancel} size="sm" variant="ghost">
 					Cancel
 				</Button>
 				{existing ? (
 					<Button
-						className="ml-auto"
+						className="ms-auto"
 						disabled={busy}
 						onClick={remove}
 						size="sm"

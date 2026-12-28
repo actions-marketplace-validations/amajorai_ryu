@@ -1,8 +1,6 @@
-// apps/desktop/src/lib/workflow-triggers.tsx
-//
 // Shared display helpers for a workflow's triggers (its inputs) and terminal
 // nodes (its outputs): an icon + label per trigger kind, a Composio-toolkit icon
-// map, a best-effort next-run estimate, and two small presentational pieces —
+// map, a best-effort next-run estimate, and two small presentational pieces:
 // `WorkflowTriggerIcons` (a sidebar row's trigger glyphs with a hover tooltip
 // that surfaces the next run) and `WorkflowFlowStrip` (a Library card preview:
 // trigger icons → output-node icons).
@@ -23,7 +21,9 @@ import {
 	CodeIcon,
 	Database01Icon,
 	GitBranchIcon,
+	GitForkIcon,
 	GoogleIcon,
+	Layers01Icon,
 	Mail01Icon,
 	Note01Icon,
 	PlayIcon,
@@ -38,10 +38,22 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+	activeLocale,
+	formatRelativeTime,
+	isEnglishLocale,
+} from "@ryu/i18n/core";
+import { formatMessage } from "@ryu/i18n/lite";
+import {
+	type LiteralMessage,
+	useLiteralMessages,
+	useOptionalI18n,
+} from "@ryu/i18n/react";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
+import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
-} from "@ryu/ui/components/tooltip";
+} from "@ryu/ui/components/tooltip.tsx";
 import type { ScheduledJob } from "@/src/lib/api/schedules.ts";
 import type {
 	WorkflowEdge,
@@ -54,24 +66,21 @@ import type {
 /** Composio toolkit slug → glyph. Only well-known toolkits with a confirmed
  * Hugeicon are mapped; everything else falls back to the generic Composio bolt.
  * Slugs are lower-cased before lookup so `Gmail`/`GMAIL` both resolve. */
-const COMPOSIO_TOOLKIT_ICONS: Record<string, IconSvgElement> = {
-	gmail: Mail01Icon,
-	googlemail: Mail01Icon,
-	googlecalendar: Calendar04Icon,
-	google_calendar: Calendar04Icon,
-	calendar: Calendar04Icon,
-	google: GoogleIcon,
-	googledrive: GoogleIcon,
-	googledocs: GoogleIcon,
-	googlesheets: GoogleIcon,
-};
+const COMPOSIO_TOOLKIT_ICONS = new Map<string, IconSvgElement>([
+	["gmail", Mail01Icon],
+	["googlemail", Mail01Icon],
+	["googlecalendar", Calendar04Icon],
+	["google_calendar", Calendar04Icon],
+	["calendar", Calendar04Icon],
+	["google", GoogleIcon],
+	["googledrive", GoogleIcon],
+	["googledocs", GoogleIcon],
+	["googlesheets", GoogleIcon],
+]);
 
 /** Icon + human label for a single trigger. Manual triggers are the default and
  * carry no external event, so callers usually skip rendering them. */
-export function triggerMeta(trigger: WorkflowTrigger): {
-	icon: IconSvgElement;
-	label: string;
-} {
+export function triggerMeta(trigger: WorkflowTrigger) {
 	switch (trigger.type) {
 		case "schedule":
 			return { icon: Clock01Icon, label: "Schedule" };
@@ -80,12 +89,12 @@ export function triggerMeta(trigger: WorkflowTrigger): {
 		case "composio": {
 			const slug = trigger.toolkit.toLowerCase();
 			return {
-				icon: COMPOSIO_TOOLKIT_ICONS[slug] ?? ZapIcon,
+				icon: COMPOSIO_TOOLKIT_ICONS.get(slug) ?? ZapIcon,
 				label: trigger.toolkit || "Composio event",
 			};
 		}
 		case "event":
-			// Label with the event NAME, not the fully-qualified id — the namespace
+			// Label with the event NAME, not the fully-qualified id: the namespace
 			// half is the app id and would blow out a badge.
 			return {
 				icon: ZapIcon,
@@ -103,31 +112,33 @@ export function triggerMeta(trigger: WorkflowTrigger): {
 /** Node-kind → glyph, mirroring the workflows-app canvas palette
  * (`packages/workflows-app/src/WorkflowCanvas.tsx`) so a card preview reads the
  * same as the canvas. Unmapped kinds fall back to a plain dot. */
-const NODE_KIND_ICONS: Record<string, IconSvgElement> = {
-	input: ArrowRight01Icon,
-	output: CircleIcon,
-	prompt: BotIcon,
-	condition: GitBranchIcon,
-	transform: CodeIcon,
-	set_state: Database01Icon,
-	tool: ZapIcon,
-	webhook: WebhookIcon,
-	delay: Clock01Icon,
-	sub_workflow: WorkflowCircle06Icon,
-	agent_delegate: CircleIcon,
-	note: Note01Icon,
-	while: RepeatIcon,
-	guardrails: Shield01Icon,
-	recipe: RecordIcon,
-	ghost_action: ZapIcon,
-	agent: BotIcon,
-	skill: PlugSocketIcon,
-	mcp: PlugSocketIcon,
-	plugin: PlugSocketIcon,
-};
+const NODE_KIND_ICONS = new Map<string, IconSvgElement>([
+	["input", ArrowRight01Icon],
+	["output", CircleIcon],
+	["prompt", BotIcon],
+	["condition", GitBranchIcon],
+	["transform", CodeIcon],
+	["set_state", Database01Icon],
+	["tool", ZapIcon],
+	["webhook", WebhookIcon],
+	["delay", Clock01Icon],
+	["sub_workflow", WorkflowCircle06Icon],
+	["for_each", Layers01Icon],
+	["parallel", GitForkIcon],
+	["agent_delegate", CircleIcon],
+	["note", Note01Icon],
+	["while", RepeatIcon],
+	["guardrails", Shield01Icon],
+	["recipe", RecordIcon],
+	["ghost_action", ZapIcon],
+	["agent", BotIcon],
+	["skill", PlugSocketIcon],
+	["mcp", PlugSocketIcon],
+	["plugin", PlugSocketIcon],
+]);
 
 function nodeKindIcon(type: string): IconSvgElement {
-	return NODE_KIND_ICONS[type] ?? CircleIcon;
+	return NODE_KIND_ICONS.get(type) ?? CircleIcon;
 }
 
 /** Terminal nodes = nodes whose id never appears as any edge's `from` (nothing
@@ -149,18 +160,20 @@ function terminalNodes(
 	if (explicit.length > 0) {
 		return explicit;
 	}
-	return [nodes.at(-1) as WorkflowNode];
+	return nodes.slice(-1);
 }
 
 // ── Next-run estimate (best-effort, `every` only) ───────────────────────────
 
 const INTERVAL_PATTERN = /^(\d+)\s*([smhd])$/;
-const UNIT_MS: Record<string, number> = {
+const UNIT_MS = {
 	s: 1000,
 	m: 60_000,
 	h: 3_600_000,
 	d: 86_400_000,
 };
+
+const INTERVAL_UNITS = new Map(Object.entries(UNIT_MS));
 
 /** Parse a fixed interval like `"5m"`, `"1h"`, `"1d"` into milliseconds. */
 function intervalMs(value: string): number | null {
@@ -168,33 +181,57 @@ function intervalMs(value: string): number | null {
 	if (!match) {
 		return null;
 	}
-	return Number(match[1]) * UNIT_MS[match[2]];
+	const unit = INTERVAL_UNITS.get(match[2] ?? "");
+	return unit === undefined ? null : Number(match[1]) * unit;
 }
 
-/** Compact relative time until `target` (e.g. "in 12m", "in 3h", "in 2d"). */
-function relativeUntil(target: number, now: number): string {
+/**
+ * Relative time until `target`: the locale's own phrase ("12 分後",
+ * "in 12 Minuten"), or the compact English form ("in 12m", "in 3h", "in 2d").
+ */
+function relativeUntil(
+	target: number,
+	now: number,
+	locale: string,
+	tl: LiteralMessage
+): string {
+	if (!isEnglishLocale(locale)) {
+		const phrase = formatRelativeTime(locale, target, { now });
+		if (phrase) {
+			return phrase;
+		}
+	}
 	const ms = target - now;
 	if (ms <= 0) {
-		return "now";
+		return tl("now");
 	}
 	if (ms < UNIT_MS.h) {
-		return `in ${Math.max(1, Math.round(ms / UNIT_MS.m))}m`;
+		return tl("in {minutes}m", {
+			minutes: Math.max(1, Math.round(ms / UNIT_MS.m)),
+		});
 	}
 	if (ms < UNIT_MS.d) {
-		return `in ${Math.round(ms / UNIT_MS.h)}h`;
+		return tl("in {hours}h", { hours: Math.round(ms / UNIT_MS.h) });
 	}
-	return `in ${Math.round(ms / UNIT_MS.d)}d`;
+	return tl("in {days}d", { days: Math.round(ms / UNIT_MS.d) });
 }
+
+/** English formatting for callers outside a React tree (tests, plain code). */
+const englishLiteral: LiteralMessage = (source, values) =>
+	formatMessage(source, values);
 
 /**
  * A one-line tooltip describing when a trigger fires. For `every` schedules we
  * estimate the next run from the job's `lastRunAt` (or now) plus the interval;
  * for cron we surface the raw expression; webhook/composio/manual describe the
- * source. Returns null when there is nothing useful to say.
+ * source. Returns null when there is nothing useful to say. `locale` picks
+ * the next-run phrase's language; it defaults to the active UI locale.
  */
 export function triggerTooltip(
 	trigger: WorkflowTrigger,
-	job: ScheduledJob | null
+	job: ScheduledJob | null,
+	tl: LiteralMessage = englishLiteral,
+	locale: string = activeLocale()
 ): string | null {
 	switch (trigger.type) {
 		case "schedule": {
@@ -209,25 +246,28 @@ export function triggerTooltip(
 					const elapsed = now - anchor;
 					const bumps = elapsed >= 0 ? Math.floor(elapsed / step) + 1 : 0;
 					const next = anchor + bumps * step;
-					return `Runs every ${trigger.every} · next ${relativeUntil(next, now)}`;
+					return tl("Runs every {every} · next {nextRun}", {
+						every: trigger.every,
+						nextRun: relativeUntil(next, now, locale, tl),
+					});
 				}
-				return `Runs every ${trigger.every}`;
+				return tl("Runs every {every}", { every: trigger.every });
 			}
 			if (trigger.cron) {
-				return `Cron: ${trigger.cron}`;
+				return tl("Cron: {cron}", { cron: trigger.cron });
 			}
-			return "Scheduled";
+			return tl("Scheduled");
 		}
 		case "webhook":
-			return "Runs on incoming webhook";
+			return tl("Runs on incoming webhook");
 		case "composio":
 			return `${trigger.toolkit || "Composio"} · ${trigger.trigger_slug || "event"}`;
 		case "event":
 			return trigger.event
-				? `Runs on ${trigger.event}`
-				: "Runs on an app event (none selected)";
+				? tl("Runs on {event}", { event: trigger.event })
+				: tl("Runs on an app event (none selected)");
 		default:
-			return "Runs manually";
+			return tl("Runs manually");
 	}
 }
 
@@ -236,7 +276,7 @@ export function triggerTooltip(
 /**
  * A row of trigger glyphs for a workflow, each wrapped in a tooltip that names
  * the trigger and (for schedules) estimates the next run. Manual-only workflows
- * render nothing — manual is the implicit default and needs no badge.
+ * render nothing: manual is the implicit default and needs no badge.
  */
 export function WorkflowTriggerIcons({
 	triggers,
@@ -247,6 +287,8 @@ export function WorkflowTriggerIcons({
 	job?: ScheduledJob | null;
 	className?: string;
 }) {
+	const tl = useLiteralMessages();
+	const locale = useOptionalI18n()?.locale;
 	const shown = triggers.filter((t) => t.type !== "manual");
 	if (shown.length === 0) {
 		return null;
@@ -255,7 +297,7 @@ export function WorkflowTriggerIcons({
 		<span className={className}>
 			{shown.map((trigger, i) => {
 				const { icon, label } = triggerMeta(trigger);
-				const tip = triggerTooltip(trigger, job) ?? label;
+				const tip = triggerTooltip(trigger, job, tl, locale) ?? label;
 				return (
 					<Tooltip key={`${trigger.type}-${i}`}>
 						<TooltipTrigger
@@ -304,7 +346,7 @@ export function WorkflowFlowStrip({
 			{inputIcons.map((icon, i) => (
 				<HugeiconsIcon className="size-3.5" icon={icon} key={`in-${i}`} />
 			))}
-			<HugeiconsIcon
+			<DirectionalIcon
 				className="size-3 shrink-0 text-muted-foreground/50"
 				icon={ArrowRight01Icon}
 			/>

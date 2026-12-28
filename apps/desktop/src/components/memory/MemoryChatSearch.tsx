@@ -5,10 +5,15 @@
 // current node's visibility checks; this component is the Memory Library's
 // user-facing window into that existing index.
 
-import { Message01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import {
+	Message01Icon,
+	Search01Icon,
+	SparklesIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyContent,
@@ -16,11 +21,10 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { Input } from "@ryu/ui/components/input";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
-import { Sparkles } from "lucide-react";
+} from "@ryu/ui/components/empty.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
@@ -32,6 +36,7 @@ import {
 	getChatMemoryEnabled,
 	setChatMemoryEnabled,
 } from "@/src/lib/api/preferences.ts";
+import { formatLocalDateTime } from "@/src/lib/locale-format.ts";
 
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -53,10 +58,7 @@ function formatTimestamp(timestamp: number): string {
 		return "Unknown time";
 	}
 	try {
-		return new Intl.DateTimeFormat(undefined, {
-			dateStyle: "medium",
-			timeStyle: "short",
-		}).format(timestamp);
+		return formatLocalDateTime(timestamp);
 	} catch {
 		return "Unknown time";
 	}
@@ -64,10 +66,11 @@ function formatTimestamp(timestamp: number): string {
 
 function hitLabel(
 	hit: MessageSearchHit,
-	conversationTitle?: (conversationId: string) => string
+	conversationTitle: ((conversationId: string) => string) | undefined,
+	tl: LiteralMessage
 ): string {
 	const title = conversationTitle?.(hit.conversationId)?.trim();
-	return title || "Conversation";
+	return title || tl("Conversation");
 }
 
 function ChatSearchHitRow({
@@ -79,17 +82,18 @@ function ChatSearchHitRow({
 	hit: MessageSearchHit;
 	onOpen: (conversationId: string) => void;
 }) {
-	const title = hitLabel(hit, conversationTitle);
+	const tl = useLiteralMessages();
+	const title = hitLabel(hit, conversationTitle, tl);
 	const relevance = Math.round(hit.score * 100);
 
 	return (
 		<li
-			className="rounded-lg border border-border/60 bg-muted/30"
+			className="rounded-lg border border-border bg-muted/30"
 			data-testid="memory-chat-result"
 		>
 			<Button
-				aria-label={`Open ${title}`}
-				className="h-auto w-full justify-start whitespace-normal px-4 py-3 text-left"
+				aria-label={tl("Open {title}", { title })}
+				className="h-auto w-full justify-start whitespace-normal text-start"
 				onClick={() => onOpen(hit.conversationId)}
 				variant="ghost"
 			>
@@ -105,7 +109,9 @@ function ChatSearchHitRow({
 							</span>
 							<Badge variant="secondary">{formatRole(hit.role)}</Badge>
 							{relevance > 0 ? (
-								<Badge variant="outline">{relevance}% match</Badge>
+								<Badge variant="outline">
+									{tl("{relevance}% match", { relevance })}
+								</Badge>
 							) : null}
 						</div>
 						<p className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
@@ -277,7 +283,7 @@ export function MemoryChatSearch({
 								size="sm"
 								variant="outline"
 							>
-								<Sparkles className="size-3.5" />
+								<HugeiconsIcon className="size-3.5" icon={SparklesIcon} />
 								Review in Dream
 							</Button>
 						</div>
@@ -294,13 +300,13 @@ export function MemoryChatSearch({
 
 			<div className="relative">
 				<HugeiconsIcon
-					className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+					className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 					icon={Search01Icon}
 				/>
 				<Input
 					aria-label="Search past chats"
-					className="pl-9"
 					disabled={loadingPreference || !rememberChats}
+					leadingAdornment="default"
 					onChange={(event) => setQuery(event.target.value)}
 					placeholder="Search past chats by meaning…"
 					ref={searchInputRef}
@@ -309,12 +315,10 @@ export function MemoryChatSearch({
 			</div>
 
 			{loadingPreference || loading ? (
-				<div className="flex justify-center py-16">
-					<Spinner />
-				</div>
+				<SkeletonRows spacing="review" />
 			) : rememberChats ? (
 				error ? (
-					<Empty className="py-12">
+					<Empty>
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<HugeiconsIcon icon={Message01Icon} />
@@ -337,7 +341,7 @@ export function MemoryChatSearch({
 						</EmptyContent>
 					</Empty>
 				) : result?.indexed === false ? (
-					<Empty className="py-12">
+					<Empty>
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<HugeiconsIcon icon={Message01Icon} />
@@ -360,7 +364,7 @@ export function MemoryChatSearch({
 						</EmptyContent>
 					</Empty>
 				) : trimmed.length < 2 ? (
-					<Empty className="py-12">
+					<Empty>
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<HugeiconsIcon icon={Message01Icon} />
@@ -378,7 +382,7 @@ export function MemoryChatSearch({
 						</EmptyContent>
 					</Empty>
 				) : hits.length === 0 ? (
-					<Empty className="py-12">
+					<Empty>
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<HugeiconsIcon icon={Message01Icon} />
@@ -407,7 +411,7 @@ export function MemoryChatSearch({
 					</ul>
 				)
 			) : (
-				<Empty className="py-12">
+				<Empty>
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<HugeiconsIcon icon={Message01Icon} />

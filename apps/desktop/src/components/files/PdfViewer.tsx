@@ -1,6 +1,15 @@
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
+import {
+	ArrowLeft01Icon,
+	ArrowRight01Icon,
+	MinusSignIcon,
+	PlusSignIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { formatPercent } from "@ryu/i18n/format-percent";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
 
@@ -10,6 +19,7 @@ interface PdfViewerProps {
 }
 
 export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
+	const tl = useLiteralMessages();
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
 	const [pageNumber, setPageNumber] = useState(1);
@@ -35,7 +45,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					setPageNumber(1);
 				}
 			})
-			.catch((error: unknown) => {
+			.catch((error) => {
 				if (!disposed) {
 					onLoadError(
 						error instanceof Error
@@ -47,6 +57,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 		return () => {
 			disposed = true;
 			// Destroy also cancels pending parsing and terminates the owned worker.
+			// Unmount cleanup: a failed destroy has nobody left to tell.
 			loadingTask?.destroy().catch(() => undefined);
 		};
 	}, [bytes, onLoadError]);
@@ -89,7 +100,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					setRendering(false);
 				}
 			})
-			.catch((error: unknown) => {
+			.catch((error) => {
 				if (
 					!(
 						cancelled ||
@@ -112,7 +123,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col bg-muted/30">
-			<div className="flex h-11 shrink-0 items-center justify-center gap-1 border-border border-b bg-background px-3">
+			<div className="flex h-10 shrink-0 items-center justify-center gap-1 border-border border-b bg-background px-3">
 				<Button
 					aria-label="Previous page"
 					disabled={pageNumber <= 1}
@@ -120,7 +131,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					size="icon-sm"
 					variant="ghost"
 				>
-					<ChevronLeft />
+					<DirectionalIcon className="size-4" icon={ArrowLeft01Icon} />
 				</Button>
 				<Input
 					aria-label="Page number"
@@ -138,7 +149,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					type="number"
 					value={pageNumber}
 				/>
-				<span className="mr-3 text-muted-foreground text-sm">
+				<span className="me-3 text-muted-foreground text-sm">
 					/ {document?.numPages ?? "—"}
 				</span>
 				<Button
@@ -152,7 +163,7 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					size="icon-sm"
 					variant="ghost"
 				>
-					<ChevronRight />
+					<DirectionalIcon className="size-4" icon={ArrowRight01Icon} />
 				</Button>
 				<div className="mx-2 h-5 w-px bg-border" />
 				<Button
@@ -162,10 +173,10 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					size="icon-sm"
 					variant="ghost"
 				>
-					<Minus />
+					<HugeiconsIcon className="size-4" icon={MinusSignIcon} />
 				</Button>
 				<span className="w-12 text-center text-muted-foreground text-xs">
-					{Math.round(scale * 100)}%
+					{formatPercent(scale)}
 				</span>
 				<Button
 					aria-label="Zoom in"
@@ -174,13 +185,15 @@ export function PdfViewer({ bytes, onLoadError }: PdfViewerProps) {
 					size="icon-sm"
 					variant="ghost"
 				>
-					<Plus />
+					<HugeiconsIcon className="size-4" icon={PlusSignIcon} />
 				</Button>
 			</div>
 			<div className="min-h-0 flex-1 overflow-auto p-6">
 				<div className="mx-auto w-fit bg-white shadow-xl">
 					<canvas
-						aria-label={`PDF page ${pageNumber}`}
+						aria-label={tl("PDF page {pageNumber}", {
+							pageNumber: String(pageNumber),
+						})}
 						className={rendering ? "opacity-60" : undefined}
 						ref={canvasRef}
 					/>

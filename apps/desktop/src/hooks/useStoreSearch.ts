@@ -1,8 +1,8 @@
 // apps/desktop/src/hooks/useStoreSearch.ts
 //
 // Store-wide search for the desktop Store shell (apps/desktop/src/pages/StorePage).
-// One debounced query fans out across every searchable realm at once — Plugins,
-// Models, Skills, MCP, and Agents — and returns the matches grouped per realm so
+// One debounced query fans out across every searchable realm at once, Plugins,
+// Models, Skills, MCP, and Agents, and returns the matches grouped per realm so
 // the shell can render one sectioned result view (a header per realm) instead of
 // making the user pick a tab first. Engines are excluded: that section is a
 // curated, modality-grouped layout with no searchable card list.
@@ -20,10 +20,11 @@ import { fetchAgentCatalog } from "@/src/lib/api/agents.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import { searchMcpCatalog } from "@/src/lib/api/mcp.ts";
 import { searchModels } from "@/src/lib/api/models.ts";
-import { fetchAppsCatalog } from "@/src/lib/api/plugins.ts";
+import { fetchApps, fetchAppsCatalog } from "@/src/lib/api/plugins.ts";
 import { searchSkills } from "@/src/lib/api/skills.ts";
 import { useDebouncedValue } from "./use-debounced-value.ts";
 import { useActiveNode } from "./useActiveNode.ts";
+import { useStoreListingAllowed } from "./useFeatureFlag.ts";
 
 const SEARCH_DEBOUNCE_MS = 300;
 // Each realm contributes at most a handful of hits to the aggregated view; the
@@ -66,7 +67,7 @@ export interface UseStoreSearchResult {
 	isError: boolean;
 	loading: boolean;
 	/** Re-run every realm's search (used by the results view's Retry action). */
-	refetch: () => Promise<unknown>;
+	refetch: ReturnType<typeof useStoreSearch>["refetch"];
 }
 
 function matches(
@@ -76,7 +77,7 @@ function matches(
 	return fields.some((f) => f?.toLowerCase().includes(query));
 }
 
-export function useStoreSearch(query: string): UseStoreSearchResult {
+export function useStoreSearch(query: string) {
 	const activeNode = useActiveNode();
 	const target = useMemo<ApiTarget>(
 		() => ({
@@ -87,6 +88,10 @@ export function useStoreSearch(query: string): UseStoreSearchResult {
 		[activeNode.url, activeNode.token, activeNode.userJwt]
 	);
 	const { url } = target;
+
+	// The same rollout discovery gate the Apps tab applies: a gated, uninstalled
+	// app must not surface here either.
+	const listingAllowed = useStoreListingAllowed();
 
 	const debounced = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
 	const enabled = debounced.length > 0;
@@ -151,6 +156,20 @@ export function useStoreSearch(query: string): UseStoreSearchResult {
 		)
 	);
 
+	// The catalog carries no installed flag, so the rollout gate's "installed
+	// copies always show" rule joins it against the lifecycle records, under the
+	// same key `useAppsCatalog` and Store Home use (one shared fetch).
+	const appsInstalledQuery = useQuery(
+		useMemo(
+			() => ({
+				queryKey: ["apps", "list", url],
+				queryFn: () => fetchApps(target),
+				enabled,
+			}),
+			[target, url, enabled]
+		)
+	);
+
 	const agentsQuery = useQuery(
 		useMemo(
 			() => ({
@@ -209,17 +228,30 @@ export function useStoreSearch(query: string): UseStoreSearchResult {
 		// discriminator, and fall back to the legacy "ships a Companion runnable"
 		// derivation only for an older wire that predates `type`.
 		//
-		// Preferring `type` is not a nicety — it is the whole rule. An app claims a
+		// Preferring `type` is not a nicety, it is the whole rule. An app claims a
 		// UI DESTINATION, and Core's `manifest_declares_destination` reads three
 		// keys for that (a companion runnable, a `contributes.dock_panels` entry in
 		// any panel mode, or a top-level `contributes.sidebar_buttons[].target`).
 		// `kinds` carries only the first of the three, so deriving here filed
 		// Browser, Simulator, CRM, UGC, Dashboards, Drafts and Mission Control into
-		// the Plugins realm while the Store tabs — which do read `type` — showed
+		// the Plugins realm while the Store tabs (which do read `type`) showed
 		// them under Apps. Same rule, one source; see `isCompanionApp` in
 		// packages/marketplace/src/catalog/apps-catalog-section.tsx.
-		const pluginMatches = (appsQuery.data ?? []).filter((e) =>
-			matches(lower, e.name, e.description, e.kinds.join(" "), e.tags.join(" "))
+		const installedIds = new Set(
+			(appsInstalledQuery.data ?? [])
+				.filter((a) => a.installed)
+				.map((a) => a.id)
+		);
+		const pluginMatches = (appsQuery.data ?? []).filter(
+			(e) =>
+				listingAllowed({ id: e.id, installed: installedIds.has(e.id) }) &&
+				matches(
+					lower,
+					e.name,
+					e.description,
+					e.kinds.join(" "),
+					e.tags.join(" ")
+				)
 		);
 		const isApp = (e: (typeof pluginMatches)[number]) =>
 			e.type ? e.type === "app" : e.kinds.includes("companion");
@@ -281,7 +313,9 @@ export function useStoreSearch(query: string): UseStoreSearchResult {
 		skillsQuery.data,
 		mcpQuery.data,
 		appsQuery.data,
+		appsInstalledQuery.data,
 		agentsQuery.data,
+		listingAllowed,
 	]);
 
 	const loading =

@@ -1,4 +1,5 @@
-// Standalone browser story for the composer's status line — the REAL
+import type {} from "./proof-css-custom-properties.d.ts";
+// Standalone browser story for the composer's status line, the REAL
 // `ComposerSettingsMenu` trigger, rendered from the same section shapes the
 // composer hook builds.
 //
@@ -8,18 +9,18 @@
 // meter, model and usage labels collapse at the composer's own width, and the
 // ACP harness sits in parentheses on the agent name. The composition rules are
 // unit-tested (`composer-trigger-summary.test.ts`); what only a browser can
-// answer is whether that verdict RENDERS — that the icon-only mode still paints
+// answer is whether that verdict RENDERS, that the icon-only mode still paints
 // an icon rather than an empty gap, the meter remains announced, and the
 // container-width density changes do not clip the textarea controls.
 //
 // The second mount is opencode's real shape, taken from an actual `opencode acp`
 // probe: its `mode` config option is decorated (category `"mode"`) but its
-// default value `build` matches no approval style, so it MUST keep its text —
+// default value `build` matches no approval style, so it MUST keep its text,
 // icon-only there would erase the setting from the bar.
 //
 // Hermetic: the menu is presentational, so no Core node, no Tauri, no context.
 
-import { approvalModeStyle } from "@ryu/blocks/composer/composer-approval-style";
+import { approvalModeStyle } from "@ryu/blocks/composer/composer-approval-style.ts";
 import { IconCpu } from "@tabler/icons-react";
 import { createRoot } from "react-dom/client";
 import {
@@ -129,8 +130,8 @@ function ComposerPreview({
 				<span>{width}px container</span>
 			</div>
 			<div
-				className="composer-container min-w-0 rounded-2xl bg-muted p-3"
-				style={{ width }}
+				className="composer-container w-(--proof-composer-width) min-w-0 rounded-2xl bg-muted p-3"
+				style={{ "--proof-composer-width": `${width}px` }}
 			>
 				<textarea
 					aria-label={`${label} message`}
@@ -182,8 +183,8 @@ function Story() {
 				<ComposerSettingsMenu sections={OPENCODE_SECTIONS} />
 			</section>
 			{/* The chat-with-history trigger, which names only the agent. The harness
-			    rides along there too — it is part of the agent's NAME, not a fourth
-			    segment — so compact reads `Ryu (pi)` and not a bare `Ryu`. Pinned
+			    rides along there too, it is part of the agent's NAME, not a fourth
+			    segment, so compact reads `Ryu (pi)` and not a bare `Ryu`. Pinned
 			    because that is the trigger a user looks at all day. */}
 			<section className="flex flex-col gap-2" data-testid="ryu-compact">
 				<h2 className="font-medium text-sm">Flagship (compact)</h2>

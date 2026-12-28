@@ -19,8 +19,8 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 // `isRegistered` is the registrator's OWN state, and it is the only thing
 // `register()` actually checks before throwing. The previous guard tested
 // `globalThis.window`, which is a different question: bun runs every file in this
-// package in ONE process, so the registrator module — and its private
-// `#registered` flag — is shared across files while `globalThis.window` is not a
+// package in ONE process, so the registrator module, and its private
+// `#registered` flag, is shared across files while `globalThis.window` is not a
 // reliable proxy for it. The result was "Happy DOM has already been globally
 // registered" thrown from whichever file happened to be evaluated second,
 // failing 25 tests across 9 files that all pass individually.
@@ -58,7 +58,7 @@ describe("diffViewPrefsToOptions", () => {
 		expect(opts.hunkSeparators).toBe("simple");
 		expect(opts.expandUnchanged).toBe(false);
 		expect(opts.themeType).toBe("system");
-		// Always a light/dark PAIR — a single name would pin one theme across
+		// Always a light/dark PAIR, a single name would pin one theme across
 		// both modes, so the object shape here is load-bearing.
 		expect(opts.theme).toEqual({ light: "pierre-light", dark: "pierre-dark" });
 	});
@@ -108,6 +108,9 @@ describe("diffViewPrefsToOptions", () => {
 describe("persistence: setDiffViewPrefs / resetDiffViewPrefs", () => {
 	test("setDiffViewPrefs merges a partial patch onto current prefs", () => {
 		setDiffViewPrefs({ diffStyle: "unified" });
+		// SAFETY: beforeEach clears this test's storage. The immediately preceding
+		// typed preference write serializes defaults plus this test's authored patch;
+		// no external storage publisher participates in this readback.
 		const stored = JSON.parse(
 			localStorage.getItem(STORAGE_KEY) ?? "{}"
 		) as DiffViewPrefs;
@@ -119,6 +122,9 @@ describe("persistence: setDiffViewPrefs / resetDiffViewPrefs", () => {
 	test("successive patches accumulate rather than replace", () => {
 		setDiffViewPrefs({ diffStyle: "unified" });
 		setDiffViewPrefs({ wrapLines: true });
+		// SAFETY: beforeEach clears this test's storage. The immediately preceding
+		// typed preference write serializes defaults plus this test's authored patch;
+		// no external storage publisher participates in this readback.
 		const stored = JSON.parse(
 			localStorage.getItem(STORAGE_KEY) ?? "{}"
 		) as DiffViewPrefs;
@@ -131,6 +137,9 @@ describe("persistence: setDiffViewPrefs / resetDiffViewPrefs", () => {
 		localStorage.setItem(STORAGE_KEY, JSON.stringify({ diffStyle: "unified" }));
 		// setDiffViewPrefs reads current (merged) prefs, patches, and rewrites.
 		setDiffViewPrefs({ wrapLines: true });
+		// SAFETY: beforeEach clears this test's storage. The immediately preceding
+		// typed preference write serializes defaults plus this test's authored patch;
+		// no external storage publisher participates in this readback.
 		const stored = JSON.parse(
 			localStorage.getItem(STORAGE_KEY) ?? "{}"
 		) as DiffViewPrefs;
@@ -143,6 +152,9 @@ describe("persistence: setDiffViewPrefs / resetDiffViewPrefs", () => {
 	test("resetDiffViewPrefs restores every field to its default", () => {
 		setDiffViewPrefs({ diffStyle: "unified", wrapLines: true });
 		resetDiffViewPrefs();
+		// SAFETY: beforeEach clears this test's storage. The immediately preceding
+		// typed preference write serializes defaults plus this test's authored patch;
+		// no external storage publisher participates in this readback.
 		const stored = JSON.parse(
 			localStorage.getItem(STORAGE_KEY) ?? "{}"
 		) as DiffViewPrefs;
@@ -153,6 +165,9 @@ describe("persistence: setDiffViewPrefs / resetDiffViewPrefs", () => {
 		localStorage.setItem(STORAGE_KEY, "{not valid json");
 		// read() swallows the parse error; setDiffViewPrefs patches over defaults.
 		expect(() => setDiffViewPrefs({ wrapLines: true })).not.toThrow();
+		// SAFETY: beforeEach clears this test's storage. The immediately preceding
+		// typed preference write serializes defaults plus this test's authored patch;
+		// no external storage publisher participates in this readback.
 		const stored = JSON.parse(
 			localStorage.getItem(STORAGE_KEY) ?? "{}"
 		) as DiffViewPrefs;

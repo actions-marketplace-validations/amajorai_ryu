@@ -14,7 +14,7 @@ import {
  * `vouchers.ts` lists which plans a 10%-off code may be redeemed against, and
  * that list is a money decision, not a preference. This file re-derives the
  * worst-case first-period margin from the LIVE plan catalog and fails if any
- * eligible slug goes underwater — so raising a credit pool or cutting a price
+ * eligible slug goes underwater, so raising a credit pool or cutting a price
  * breaks a test rather than a P&L.
  *
  * Note what this file does NOT decide any more: yearly products are excluded by
@@ -63,7 +63,7 @@ interface Offering {
 /**
  * Every recurring offering in the catalog, with the seat count a real checkout
  * would carry (Teams' floor is 5; Max's is 1). The one-time desktop licence and
- * the ad-hoc cloud instance are absent on purpose — neither has a credit pool or
+ * the ad-hoc cloud instance are absent on purpose, neither has a credit pool or
  * a billing period, so this model says nothing about them and they are excluded
  * from the voucher for reasons `vouchers.ts` records separately.
  */
@@ -82,7 +82,7 @@ const OFFERINGS: readonly Offering[] = [
  *
  * The interval is what makes this worth computing rather than eyeballing: a
  * Polar `once` discount applies to the whole first billing period, so on a
- * yearly product a "10% off" is ten percent of a YEAR — while the credit pool
+ * yearly product a "10% off" is ten percent of a YEAR, while the credit pool
  * the plan owes over that same year is twelve monthly grants, not ten.
  */
 function firstPeriodMarginUsd(
@@ -132,19 +132,24 @@ describe("first-purchase voucher", () => {
 
 	it("never lists a slug it also excludes", () => {
 		for (const slug of FIRST_PURCHASE_VOUCHER_SLUGS) {
-			expect(FIRST_PURCHASE_VOUCHER_EXCLUSIONS[slug]).toBeUndefined();
+			expect(
+				Reflect.get(FIRST_PURCHASE_VOUCHER_EXCLUSIONS, slug)
+			).toBeUndefined();
+			expect(Object.hasOwn(FIRST_PURCHASE_VOUCHER_EXCLUSIONS, slug)).toBe(
+				false
+			);
 		}
 	});
 
 	it("excludes max-yearly and the lifetime licence, with a reason each", () => {
-		for (const slug of ["max-yearly", "lifetime"]) {
+		for (const slug of ["max-yearly", "lifetime"] as const) {
 			expect(voucherAppliesToSlug(slug)).toBe(false);
 			expect(FIRST_PURCHASE_VOUCHER_EXCLUSIONS[slug]).toBeTruthy();
 		}
 	});
 
 	// THE COPY GUARD. The card page and the Polar discount name both promise "your
-	// first month", and Polar's `once` is a first BILLING PERIOD — the two are the
+	// first month", and Polar's `once` is a first BILLING PERIOD, the two are the
 	// same sentence only while every eligible product bills monthly. Adding a
 	// yearly product silently turns a first-month discount into a first-year
 	// discount, so the promise
@@ -153,7 +158,7 @@ describe("first-purchase voucher", () => {
 		for (const slug of FIRST_PURCHASE_VOUCHER_SLUGS) {
 			expect(slug.endsWith("-monthly")).toBe(true);
 		}
-		for (const slug of ["pro-yearly", "max-yearly", "teams-yearly"]) {
+		for (const slug of ["pro-yearly", "max-yearly", "teams-yearly"] as const) {
 			expect(voucherAppliesToSlug(slug)).toBe(false);
 			expect(FIRST_PURCHASE_VOUCHER_EXCLUSIONS[slug]).toBeTruthy();
 		}

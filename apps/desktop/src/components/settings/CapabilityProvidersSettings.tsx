@@ -1,7 +1,8 @@
 // apps/desktop/src/components/settings/CapabilityProvidersSettings.tsx
 //
 // The non-chat half of Settings > Providers: which provider serves image
-// generation, voice recognition, audio and video, plus where embeddings
+// generation, voice recognition, audio, video and generated music/sound
+// effects, plus where embeddings
 // and reranking come from.
 //
 // # Why this is read-only
@@ -10,17 +11,18 @@
 // does not offer a second editor. `PUT /v1/config { routing }` assigns the
 // routing section WHOLESALE (`apps/gateway/src/api/config.rs`), so any save
 // path that does not round-trip every field it did not touch silently erases
-// the rest — that is the documented A7 defect behind
+// the rest, that is the documented A7 defect behind
 // `routingViewIncludesModalityMap`. One save path, in one place, is the whole
 // mitigation; a second one here would be a new way to lose a hand-written
 // `[routing.modality_map]`.
 //
-// So this surface answers "what serves this capability?" — which previously had
-// no answer outside a node dialog most people never open — and hands editing
+// So this surface answers "what serves this capability?", which previously had
+// no answer outside a node dialog most people never open, and hands editing
 // back to the card that already owns it.
 
-import { Button } from "@ryu/ui/components/button";
-import { Spinner } from "@ryu/ui/components/spinner";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useEffect, useMemo, useState } from "react";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { toTarget } from "@/src/lib/api/client.ts";
@@ -69,9 +71,16 @@ const ROUTED_CAPABILITIES: {
 		blurb:
 			"Serves POST /v1/videos/generations. Job-based: the client polls for the result.",
 	},
+	{
+		modality: "audio",
+		label: "Music and sound effects",
+		blurb:
+			"Serves POST /v1/audio/generations. Job-based like video; speech stays on Audio.",
+	},
 ];
 
 export function CapabilityProvidersSettings() {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const target = useMemo(() => toTarget(node), [node]);
 	const openGateway = useGatewayDialog((s) => s.openGateway);
@@ -80,7 +89,7 @@ export function CapabilityProvidersSettings() {
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	// Whether the two cloud media providers hold a key. Presence alone activates
-	// them in the gateway, so this IS their configured state — there is no
+	// them in the gateway, so this IS their configured state, there is no
 	// separate enable switch to read.
 	const [mediaKeys, setMediaKeys] = useState<{
 		fal: boolean;
@@ -99,7 +108,7 @@ export function CapabilityProvidersSettings() {
 				}
 			})
 			.catch(() => {
-				// Unreadable preferences are not worth an error state here — the rows
+				// Unreadable preferences are not worth an error state here, the rows
 				// below simply omit the key hint.
 				if (!cancelled) {
 					setMediaKeys(null);
@@ -119,7 +128,7 @@ export function CapabilityProvidersSettings() {
 				setConfig(cfg);
 				setLoading(false);
 			})
-			.catch((e: unknown) => {
+			.catch((e) => {
 				if (controller.signal.aborted) {
 					return;
 				}
@@ -147,16 +156,15 @@ export function CapabilityProvidersSettings() {
 				title="Other capabilities"
 			>
 				{loading ? (
-					<div className="flex items-center gap-2 text-muted-foreground text-sm">
-						<Spinner className="size-4" /> Reading routing…
-					</div>
+					<SkeletonRows label="Reading routing…" spacing="comfortable" />
 				) : null}
 
 				{!loading && error ? (
 					<p className="text-muted-foreground text-sm">
-						This node's gateway did not answer, so its per-capability routing
-						cannot be shown. Image, speech and video calls fall back to whatever
-						the gateway itself is configured with. ({error})
+						{tl(
+							"This node's gateway did not answer, so its per-capability routing cannot be shown. Image, speech and video calls fall back to whatever the gateway itself is configured with. ({error})",
+							{ error }
+						)}
 					</p>
 				) : null}
 
@@ -181,7 +189,9 @@ export function CapabilityProvidersSettings() {
 											{mapping
 												? `${mapping.provider}${mapping.model ? ` · ${mapping.model}` : ""}`
 												: defaultProvider
-													? `${defaultProvider} (default)`
+													? tl("{defaultProvider} (default)", {
+															defaultProvider,
+														})
 													: "Unrouted"}
 										</span>
 									}

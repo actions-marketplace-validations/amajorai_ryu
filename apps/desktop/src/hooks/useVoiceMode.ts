@@ -4,15 +4,21 @@
 // (@ryuhq/core-client/voice-session): it opens the `/api/voice/ws` session on
 // `start`, mirrors the server's turn phase + live transcript/captions into React
 // state for the overlay UI, and tears everything down on `stop`. All the realtime
-// logic (VAD, endpointing, barge-in) is server-side — this just reflects it.
+// logic (VAD, endpointing, barge-in) is server-side, this just reflects it.
 //
 // Distinct from the existing push-to-talk voice INPUT (useVoiceRecorder /
 // /api/voice/transcribe): that stays as-is; this is the separate continuous mode.
 
-import { VoiceSessionConnection } from "@ryuhq/core-client/voice-session";
-import type { VoiceState } from "@ryuhq/protocol/voice";
+import { VoiceSessionConnection } from "@ryuhq/core-client/voice-session.ts";
+import type { RvpCallEnded, VoiceState } from "@ryuhq/protocol/voice";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { voiceErrorCopy } from "@/src/components/voice/voice-error-copy.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
+import {
+	playSound,
+	setVoiceCallActive,
+	startLoopingSound,
+} from "@/src/lib/sounds/play-sound.ts";
 
 /** Overlay-facing phase: the server states plus a local `connecting` step. */
 export type VoiceModePhase = VoiceState | "connecting";
@@ -31,6 +37,8 @@ export interface VoiceModeOptions {
 	agentName?: string;
 	/** Bind turns to the active conversation (so history persists). */
 	conversationId?: string;
+	/** Insert Core's saved call summary without sending another agent turn. */
+	onCallEnded?: (summary: RvpCallEnded) => void;
 	/** Voice Recognition engine (from the shared voice-input preference). */
 	sttEngine?: string;
 	/** Audio engine + voice (from the user's Audio preferences). */
@@ -70,7 +78,7 @@ export interface VoiceMode {
 }
 
 const AUDIO_LEVEL_HISTORY_SIZE = 24;
-const SILENT_LEVELS = new Array<number>(AUDIO_LEVEL_HISTORY_SIZE).fill(0);
+const SILENT_LEVELS = Array.from({ length: AUDIO_LEVEL_HISTORY_SIZE }, () => 0);
 
 function clampAudioLevel(level: number): number {
 	return Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0;
@@ -97,6 +105,20 @@ export function useVoiceMode(
 	const turnSeqRef = useRef(0);
 	const levelsRef = useRef<number[]>(SILENT_LEVELS.slice());
 	const callStartedAtRef = useRef<number | null>(null);
+	// Whether THIS instance holds the engine's call-ducking count. The hook is
+	// mounted per chat tab and in the composer, so only the instance whose call
+	// went live may release it (another tab unmounting must not un-duck).
+	const holdsCallDuckRef = useRef(false);
+	const setCallDucking = useCallback((live: boolean) => {
+		if (holdsCallDuckRef.current === live) {
+			return;
+		}
+		holdsCallDuckRef.current = live;
+		setVoiceCallActive(live);
+	}, []);
+	// Mirrors `muted` so `toggleMute` decides (and cues) outside a state updater,
+	// which StrictMode runs twice.
+	const mutedRef = useRef(false);
 
 	const resetLevels = useCallback(() => {
 		const silent = SILENT_LEVELS.slice();
@@ -111,6 +133,7 @@ export function useVoiceMode(
 	}, []);
 
 	const connRef = useRef<VoiceSessionConnection | null>(null);
+	const mountedRef = useRef(true);
 	// Keep the latest target/options reachable without re-subscribing handlers.
 	const targetRef = useRef(target);
 	targetRef.current = target;
@@ -118,15 +141,24 @@ export function useVoiceMode(
 	optionsRef.current = options;
 
 	const stop = useCallback(() => {
-		connRef.current?.close();
+		// Only a call that connected says goodbye; a never-ready one stays silent.
+		const wasLive = callStartedAtRef.current !== null;
+		const conn = connRef.current;
+		// Detach before closing so its `onClose` sees a hang-up, not a remote end.
 		connRef.current = null;
+		callStartedAtRef.current = null;
+		conn?.close();
+		setCallDucking(false);
+		if (wasLive) {
+			playSound("call-leave");
+		}
 		setActive(false);
 		setElapsedSeconds(0);
 		setPhase("idle");
+		mutedRef.current = false;
 		setMuted(false);
-		callStartedAtRef.current = null;
 		resetLevels();
-	}, [resetLevels]);
+	}, [resetLevels, setCallDucking]);
 
 	const start = useCallback(() => {
 		if (connRef.current) {
@@ -137,25 +169,56 @@ export function useVoiceMode(
 		setCaption("");
 		setTurns([]);
 		setElapsedSeconds(0);
+		mutedRef.current = false;
 		setMuted(false);
-		callStartedAtRef.current = Date.now();
+		callStartedAtRef.current = null;
 		resetLevels();
 		assistantIdRef.current = null;
 		turnSeqRef.current = 0;
 		setPhase("connecting");
 		setActive(true);
 
+		const callOptions = optionsRef.current;
+		// One failure cue per attempt: an error frame, the socket closing and
+		// `start()` rejecting can all report the same failed connect.
+		let failureCued = false;
+		const cueConnectFailure = () => {
+			if (failureCued || callStartedAtRef.current !== null) {
+				return;
+			}
+			failureCued = true;
+			playSound("call-error");
+		};
 		const conn = new VoiceSessionConnection(targetRef.current, {
 			conversationId: optionsRef.current.conversationId,
 			agentId: optionsRef.current.agentId,
 			sttEngine: optionsRef.current.sttEngine,
 			ttsEngine: optionsRef.current.ttsEngine,
 			ttsVoice: optionsRef.current.ttsVoice,
+			// The Ryu ring replaces the built-in one; muted or disabled sounds give
+			// a silent connect rather than falling back to the default ring.
+			ringback: () => startLoopingSound("call-ring"),
 			handlers: {
+				onCallEnded: (summary) => {
+					if (mountedRef.current) {
+						callOptions.onCallEnded?.(summary);
+					}
+				},
+				onReady: () => {
+					if (connRef.current === conn) {
+						callStartedAtRef.current = Date.now();
+						setCallDucking(true);
+						playSound("call-join");
+					}
+				},
 				onAudioLevel: pushAudioLevel,
-				onState: (s) => setPhase(s),
+				onState: (s) => {
+					if (connRef.current === conn) {
+						setPhase(s);
+					}
+				},
 				onSpeechStart: () => {
-					// A new user turn — clear the previous turn's live text and close
+					// A new user turn, clear the previous turn's live text and close
 					// any still-open assistant line so the next delta starts fresh.
 					setTranscript("");
 					setCaption("");
@@ -194,15 +257,31 @@ export function useVoiceMode(
 					setTurns((prev) => [...prev, { id, role: "assistant", text }]);
 				},
 				onChatEnd: () => {
-					// The assistant turn is done — the next delta opens a new line.
+					// The assistant turn is done, the next delta opens a new line.
 					assistantIdRef.current = null;
 				},
-				onError: (_code, message) => setError(message),
+				onError: (code, message) => {
+					setError(voiceErrorCopy(code, message));
+					if (connRef.current === conn) {
+						cueConnectFailure();
+					}
+				},
 				onClose: () => {
+					// A hang-up already detached this connection (and cued the leave).
+					if (connRef.current !== conn) {
+						return;
+					}
+					if (callStartedAtRef.current === null) {
+						cueConnectFailure();
+					} else {
+						playSound("call-leave");
+					}
 					connRef.current = null;
+					setCallDucking(false);
 					setActive(false);
 					setElapsedSeconds(0);
 					setPhase("idle");
+					mutedRef.current = false;
 					setMuted(false);
 					callStartedAtRef.current = null;
 					resetLevels();
@@ -210,7 +289,11 @@ export function useVoiceMode(
 			},
 		});
 		connRef.current = conn;
-		conn.start().catch((e: unknown) => {
+		conn.start().catch((e) => {
+			if (connRef.current !== conn) {
+				return;
+			}
+			cueConnectFailure();
 			setError(
 				e instanceof Error
 					? e.message
@@ -218,30 +301,32 @@ export function useVoiceMode(
 			);
 			stop();
 		});
-	}, [pushAudioLevel, resetLevels, stop]);
+	}, [pushAudioLevel, resetLevels, setCallDucking, stop]);
 
 	const interrupt = useCallback(() => {
 		connRef.current?.abort();
 	}, []);
 
 	const toggleMute = useCallback(() => {
-		setMuted((current) => {
-			const next = !current;
-			connRef.current?.setMuted(next);
-			if (next) {
-				resetLevels();
-			}
-			return next;
-		});
+		const next = !mutedRef.current;
+		mutedRef.current = next;
+		connRef.current?.setMuted(next);
+		playSound(next ? "mute" : "unmute", { gesture: true });
+		if (next) {
+			resetLevels();
+		}
+		setMuted(next);
 	}, [resetLevels]);
 
 	useEffect(() => {
-		const startedAt = callStartedAtRef.current;
-		if (!active || startedAt === null) {
+		if (!active) {
 			return;
 		}
 		const updateElapsed = () => {
-			setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+			const startedAt = callStartedAtRef.current;
+			setElapsedSeconds(
+				startedAt === null ? 0 : Math.floor((Date.now() - startedAt) / 1000)
+			);
 		};
 		updateElapsed();
 		const timer = window.setInterval(updateElapsed, 1000);
@@ -249,7 +334,15 @@ export function useVoiceMode(
 	}, [active]);
 
 	// Tear down if the component using voice mode unmounts.
-	useEffect(() => () => connRef.current?.close(), []);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			connRef.current?.close();
+			connRef.current = null;
+			setCallDucking(false);
+		};
+	}, [setCallDucking]);
 
 	return {
 		agentName: options.agentName?.trim() || "Ryu",

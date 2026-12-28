@@ -1,3 +1,4 @@
+import { gatewayJsonValueSchema } from "./gateway-json-contracts.ts";
 // apps/desktop/src/lib/api/managed-bots.ts
 //
 // Typed client for the zero-token Telegram onboarding path ("managed bots",
@@ -16,21 +17,24 @@
 // That split is deliberate and load-bearing for security. The manager returns a
 // public `nonce` (it goes into a QR the user may hold up to a camera) AND a
 // `claim_secret` which is what actually authorizes redeeming the token. The
-// secret never leaves Core — see {@link ManagedBotPairing}, which has no field
+// secret never leaves Core, see {@link ManagedBotPairing}, which has no field
 // for it. The desktop only ever sees nonce + deep link + status.
 
+import type { LiteralMessage } from "@ryu/i18n/react";
+import { activityJsonValueSchema } from "@ryuhq/core-client/activity.ts";
+import { z } from "zod";
 import { ApiError, type ApiTarget, request } from "./client.ts";
 
 /**
  * Cross-unit seam, and the one place this file can silently disagree with Core:
  * these are literal paths in a different language, so nothing but a matching
- * constant couples them. Core owns the definitions —
+ * constant couples them. Core owns the definitions,
  * `apps/core/src/server/managed_bot_api.rs` keeps them as `PAIR_ROUTE` /
  * `POLL_ROUTE` / `CONFIRM_ROUTE` and asserts their exact spelling in a test, so
  * these three lines must be read against that file, not invented here.
  *
  * The poll route is `…/managed-bot/{nonce}`, NOT `…/status/{nonce}`: Core mounts a
- * single-segment `:nonce` param, and an extra segment matches no route at all —
+ * single-segment `:nonce` param, and an extra segment matches no route at all,
  * which arrives as a 404 and reads to the user as an expired link.
  */
 const PAIR_PATH = "/api/channels/managed-bot/pair";
@@ -46,7 +50,7 @@ const CONFIRM_SUFFIX = "/confirm";
  * render (that is why it can go in a QR code).
  */
 export interface ManagedBotPairing {
-	/** `https://t.me/<manager>?start=mb_<nonce>` — what the user opens in Telegram. */
+	/** `https://t.me/<manager>?start=mb_<nonce>`: what the user opens in Telegram. */
 	deep_link: string;
 	/** RFC3339 instant the pairing stops being redeemable (manager TTL, ~10 min). */
 	expires_at: string;
@@ -57,16 +61,16 @@ export interface ManagedBotPairing {
 /**
  * Poll result. The three arms are Core's own vocabulary, verbatim.
  *
- * `confirm` is the security-critical one. The pairing nonce is public — it rides a
- * QR the user may hold up to a camera — so the manager binds the pairing to
+ * `confirm` is the security-critical one. The pairing nonce is public, it rides a
+ * QR the user may hold up to a camera, so the manager binds the pairing to
  * whoever opens the deep link FIRST, which need not be the person at this desktop.
  * Core therefore holds the token unwritten and asks: is this bot yours? Only
  * {@link confirmManagedBot} lands it, and {@link cancelManagedBotPairing} refuses
  * it (which revokes the token, so a refused bot is left useful to nobody).
  *
  * `token` is optional on the ready arm on purpose: the node writes the channel row
- * itself — the pairing's claim secret has to be sealed into that row and must not
- * pass through a webview — so a ready status normally carries no token at all.
+ * itself, the pairing's claim secret has to be sealed into that row and must not
+ * pass through a webview, so a ready status normally carries no token at all.
  */
 export type ManagedBotStatus =
 	| { status: "waiting" }
@@ -90,7 +94,7 @@ export type ManagedBotStatus =
  *
  * It has to travel now, not at the end: the node writes the channel config itself
  * when the token lands, minutes after this dialog is gone. Anything omitted here is
- * a user choice that silently reverts to a server default — which is exactly how a
+ * a user choice that silently reverts to a server default, which is exactly how a
  * managed bot once arrived named after its @handle, bound to no agent, with the
  * default reply mode and enabled against the user's wishes.
  */
@@ -141,13 +145,27 @@ function unsupported(): ManagedBotFailure {
 	return { kind: "unsupported", message: UNSUPPORTED_MESSAGE };
 }
 
-function unreachable(error: unknown): ManagedBotFailure {
+// Thrown values are untyped at the catch boundary. Only genuine native Error
+// instances carry details this classifier reads; all other thrown values use
+// the existing generic service-failure message.
+const managedBotErrorSchema = z
+	.union([z.instanceof(ApiError), z.instanceof(Error)])
+	.nullable()
+	.catch(null);
+type ManagedBotError = z.output<typeof managedBotErrorSchema>;
+type ManagedBotErrorInput = Parameters<typeof managedBotErrorSchema.parse>[0];
+function unreachable(
+	error: ManagedBotError,
+	tl: LiteralMessage
+): ManagedBotFailure {
 	if (error instanceof ApiError) {
 		return {
 			kind: "unreachable",
 			message:
 				error.serverMessage ??
-				`The pairing service answered ${error.status}. Try again in a moment.`,
+				tl("The pairing service answered {status}. Try again in a moment.", {
+					status: error.status,
+				}),
 		};
 	}
 	return {
@@ -164,10 +182,14 @@ function unreachable(error: unknown): ManagedBotFailure {
  *
  * 501 is the contract's own "managed-bot endpoints stay OFF unless the manager
  * reports `can_manage_bots`" signal, and a 404 here means the route does not
- * exist — a Core too old to have it, or a manager that never mounted it. Both
+ * exist, a Core too old to have it, or a manager that never mounted it. Both
  * mean the same thing to the user, so both collapse to `unsupported`.
  */
-export function classifyPairError(error: unknown): ManagedBotFailure {
+export function classifyPairError(
+	input: ManagedBotErrorInput,
+	tl: LiteralMessage
+): ManagedBotFailure {
+	const error = managedBotErrorSchema.parse(input);
 	if (
 		error instanceof ApiError &&
 		(error.status === 501 ||
@@ -176,7 +198,7 @@ export function classifyPairError(error: unknown): ManagedBotFailure {
 	) {
 		return unsupported();
 	}
-	return unreachable(error);
+	return unreachable(error, tl);
 }
 
 /**
@@ -188,7 +210,11 @@ export function classifyPairError(error: unknown): ManagedBotFailure {
  * is missing. Collapsing the two would drop the user into the manual fields with
  * a wrong explanation every time a link timed out.
  */
-export function classifyStatusError(error: unknown): ManagedBotFailure {
+export function classifyStatusError(
+	input: ManagedBotErrorInput,
+	tl: LiteralMessage
+): ManagedBotFailure {
+	const error = managedBotErrorSchema.parse(input);
 	if (error instanceof ApiError) {
 		if (error.status === 501 || error.serverMessage === UNSUPPORTED_ERROR) {
 			return unsupported();
@@ -200,15 +226,52 @@ export function classifyStatusError(error: unknown): ManagedBotFailure {
 			};
 		}
 	}
-	return unreachable(error);
+	return unreachable(error, tl);
 }
+
+function preserveManagedBotReply<S extends z.ZodType>(fields: S) {
+	return z.custom<z.output<S>>(
+		(value) =>
+			activityJsonValueSchema.safeParse(value).success &&
+			fields.safeParse(value).success
+	);
+}
+export const managedBotPairingSchema = preserveManagedBotReply(
+	z.object({
+		deep_link: z.string(),
+		expires_at: z.string(),
+		nonce: z.string(),
+		status: z.literal("waiting").optional(),
+	})
+) satisfies z.ZodType<ManagedBotPairing>;
+export const managedBotStatusSchema = preserveManagedBotReply(
+	z.discriminatedUnion("status", [
+		z.object({ status: z.literal("waiting") }),
+		z.object({
+			status: z.literal("confirm"),
+			bot_id: z.number(),
+			bot_username: z.string(),
+			owner_telegram_user_id: z.number().nullable(),
+		}),
+		z.object({
+			status: z.literal("ready"),
+			bot_id: z.number(),
+			bot_username: z.string(),
+			channel_id: z.string().optional(),
+			token: z.string().optional(),
+		}),
+	])
+) satisfies z.ZodType<ManagedBotStatus>;
+const managedBotCancelSchema = preserveManagedBotReply(
+	z.object({ manager_forgot: z.boolean().optional(), status: z.string() })
+);
 
 /**
  * Open a pairing: Core asks the manager for a nonce + deep link, keeps the claim
  * secret, and returns only what the desktop may show.
  *
  * `suggested_name` is a hint the manager can pre-fill into Telegram's create-bot
- * dialog. It is best-effort — Telegram documents no guarantee that the suggestion
+ * dialog. It is best-effort, Telegram documents no guarantee that the suggestion
  * is honoured, so nothing downstream depends on the created bot bearing it.
  */
 export function beginManagedBotPairing(
@@ -216,11 +279,16 @@ export function beginManagedBotPairing(
 	form: ManagedBotPairingRequest,
 	signal?: AbortSignal
 ): Promise<ManagedBotPairing> {
-	return request<ManagedBotPairing>(target, PAIR_PATH, {
-		method: "POST",
-		body: form,
-		signal,
-	});
+	return request(
+		target,
+		PAIR_PATH,
+		{
+			method: "POST",
+			body: form,
+			signal,
+		},
+		gatewayJsonValueSchema
+	).then(managedBotPairingSchema.parse);
 }
 
 /** The pairing's own URL. One builder, so the poll/confirm/cancel calls agree. */
@@ -237,7 +305,12 @@ export function getManagedBotStatus(
 	nonce: string,
 	signal?: AbortSignal
 ): Promise<ManagedBotStatus> {
-	return request<ManagedBotStatus>(target, pairingUrl(nonce), { signal });
+	return request(
+		target,
+		pairingUrl(nonce),
+		{ signal },
+		gatewayJsonValueSchema
+	).then(managedBotStatusSchema.parse);
 }
 
 /**
@@ -250,18 +323,19 @@ export function confirmManagedBot(
 	nonce: string,
 	signal?: AbortSignal
 ): Promise<ManagedBotStatus> {
-	return request<ManagedBotStatus>(
+	return request(
 		target,
 		`${pairingUrl(nonce)}${CONFIRM_SUFFIX}`,
 		{
 			method: "POST",
 			signal,
-		}
-	);
+		},
+		gatewayJsonValueSchema
+	).then(managedBotStatusSchema.parse);
 }
 
 /**
- * "No, that is not mine" — or a plain cancel. Core drops the pairing and asks the
+ * "No, that is not mine", or a plain cancel. Core drops the pairing and asks the
  * manager to forget the record, which revokes the token it holds: refusing a bot
  * someone else created must leave nobody with a working credential.
  */
@@ -270,9 +344,10 @@ export function cancelManagedBotPairing(
 	nonce: string,
 	signal?: AbortSignal
 ): Promise<{ manager_forgot?: boolean; status: string }> {
-	return request<{ manager_forgot?: boolean; status: string }>(
+	return request(
 		target,
 		pairingUrl(nonce),
-		{ method: "DELETE", signal }
-	);
+		{ method: "DELETE", signal },
+		gatewayJsonValueSchema
+	).then(managedBotCancelSchema.parse);
 }

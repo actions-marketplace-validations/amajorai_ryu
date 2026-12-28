@@ -20,34 +20,39 @@
 // ISO-8601 string (a number epoch-ms is also tolerated here). `POST /shown`
 // stamps the server-side timestamp so the modal does not re-fire per device.
 // `POST /converted` records a CLICK-THROUGH (the user acted on the Upgrade CTA),
-// NOT a purchase — true conversion attribution is server-side via Polar. Keep the
+// NOT a purchase, true conversion attribution is server-side via Polar. Keep the
 // two events distinct so the weights can later be tuned against real purchases.
 
 import type { UpsellCard } from "@ryu/auth/lib/upsell";
-import { BACKEND_URL, TOKEN_KEY } from "@/lib/auth-client.ts";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
+import {
+	upsellCardsSchema,
+	upsellPitchEnvelopeSchema,
+	upsellShownAtSchema,
+	upsellStateReplySchema,
+} from "./billing-wire-contracts.ts";
 
 const BASE = `${BACKEND_URL.replace(/\/$/, "")}/api/upsell`;
 
 /** True when the user has a session token; the upsell requires sign-in. */
 function hasUpsellAuth(): boolean {
 	try {
-		return Boolean(localStorage.getItem(TOKEN_KEY));
+		return Boolean(getActiveToken());
 	} catch {
+		// Unreadable token storage reads as signed out, so no upsell is shown.
 		return false;
 	}
 }
 
-function authHeaders(): Record<string, string> {
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
+function authHeaders() {
+	const headers = new Headers({ "Content-Type": "application/json" });
 	try {
-		const token = localStorage.getItem(TOKEN_KEY);
+		const token = getActiveToken();
 		if (token) {
-			headers.Authorization = `Bearer ${token}`;
+			headers.set("Authorization", `Bearer ${token}`);
 		}
 	} catch {
-		// No storage — the request 401s and the caller treats it as a failed check.
+		// No storage: the request 401s and the caller treats it as a failed check.
 	}
 	return headers;
 }
@@ -56,7 +61,7 @@ function authHeaders(): Record<string, string> {
 export interface UpsellState {
 	/**
 	 * When the soft upsell was last shown, in epoch ms, or null when it has never
-	 * been shown for this user. A FAILED fetch resolves to null too — but the
+	 * been shown for this user. A FAILED fetch resolves to null too, but the
 	 * caller must distinguish the two: only a *successful* null means "never
 	 * shown → eligible". See {@link fetchUpsellState}.
 	 */
@@ -64,22 +69,13 @@ export interface UpsellState {
 }
 
 /** Parse the server's `lastUpsellShownAt` (ISO string or epoch-ms) into ms. */
-function parseShownAt(value: unknown): number | null {
-	if (typeof value === "number") {
-		return Number.isFinite(value) ? value : null;
-	}
-	if (typeof value === "string") {
-		const ms = Date.parse(value);
-		return Number.isFinite(ms) ? ms : null;
-	}
-	return null;
-}
+const parseShownAt = upsellShownAtSchema.parse;
 
 /**
  * Fetch the per-user show-state. Resolves to `null` when the check FAILED
  * (offline / 404 while the endpoint is unbuilt / not signed in) so the caller
  * can FAIL SAFE and not show the modal. A successful response with no prior show
- * resolves to `{ lastUpsellShownAtMs: null }` — distinct from the failure null.
+ * resolves to `{ lastUpsellShownAtMs: null }`, distinct from the failure null.
  */
 export async function fetchUpsellState(): Promise<UpsellState | null> {
 	if (!hasUpsellAuth()) {
@@ -90,9 +86,10 @@ export async function fetchUpsellState(): Promise<UpsellState | null> {
 		if (!resp.ok) {
 			return null;
 		}
-		const json = (await resp.json()) as { lastUpsellShownAt?: unknown };
+		const json = upsellStateReplySchema.parse(await resp.json());
 		return { lastUpsellShownAtMs: parseShownAt(json.lastUpsellShownAt) };
 	} catch {
+		// Documented fail-safe: null makes the caller skip the optional upsell.
 		return null;
 	}
 }
@@ -112,10 +109,14 @@ export async function fetchUpsellPitch(): Promise<UpsellCard[]> {
 		if (!resp.ok) {
 			return [];
 		}
-		const json = (await resp.json()) as { cards?: UpsellCard[] } | UpsellCard[];
-		const cards = Array.isArray(json) ? json : (json.cards ?? []);
-		return Array.isArray(cards) ? cards : [];
+		const json = await resp.json();
+		const bare = upsellCardsSchema.safeParse(json);
+		if (bare.success) {
+			return bare.data;
+		}
+		return upsellPitchEnvelopeSchema.parse(json).cards ?? [];
 	} catch {
+		// Documented fail-safe: no cards means the optional upsell shows nothing.
 		return [];
 	}
 }
@@ -142,7 +143,7 @@ export async function markUpsellShown(cardIds: string[]): Promise<void> {
 
 /**
  * Record a click-through on the Upgrade CTA for the shown cards. This is an
- * INTENT signal, not a purchase — final conversion is attributed server-side via
+ * INTENT signal, not a purchase, final conversion is attributed server-side via
  * Polar. Best-effort.
  */
 export async function markUpsellConverted(cardIds: string[]): Promise<void> {
@@ -160,5 +161,5 @@ export async function markUpsellConverted(cardIds: string[]): Promise<void> {
 	}
 }
 
-/** Seven days in ms — the minimum gap between soft-upsell shows. */
+/** Seven days in ms, the minimum gap between soft-upsell shows. */
 export const UPSELL_MIN_GAP_MS = 7 * 24 * 60 * 60 * 1000;

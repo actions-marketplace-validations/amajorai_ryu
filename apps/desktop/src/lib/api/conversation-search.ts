@@ -1,3 +1,4 @@
+import { z } from "zod";
 // apps/desktop/src/lib/api/conversation-search.ts
 //
 // Typed client for Core's exact + semantic chat-message search
@@ -33,25 +34,11 @@ export interface MessageSearchResult {
 	indexed: boolean;
 }
 
-interface RawHit {
-	content?: string;
-	conversation_id?: string;
-	created_at?: number;
-	message_id?: string;
-	role?: string;
-	score?: number;
-}
-
-interface RawResult {
-	hits?: RawHit[];
-	indexed?: boolean;
-}
-
 /**
  * Semantic search over past chat messages. Returns `{ hits: [], indexed: true }`
  * for an empty/whitespace query. Resolves to `null` on any transport failure
  * (Core unreachable, or an older binary without the route) so the caller can
- * fall back silently — search is a soft enhancement to the command palette.
+ * fall back silently, search is a soft enhancement to the command palette.
  */
 export async function searchConversations(
 	target: ApiTarget,
@@ -69,10 +56,11 @@ export async function searchConversations(
 			mode: "all",
 			q,
 		});
-		const raw = await request<RawResult>(
+		const raw = await request(
 			target,
 			`/api/conversations/search?${params}`,
-			{ signal }
+			{ signal },
+			rawResultResponseSchema
 		);
 		return {
 			indexed: raw.indexed ?? true,
@@ -86,6 +74,25 @@ export async function searchConversations(
 			})),
 		};
 	} catch {
+		// Null, not an empty result: callers fall back or show their error state.
 		return null;
 	}
 }
+
+const rawHitResponseSchema = z
+	.object({
+		content: z.string().optional(),
+		conversation_id: z.string().optional(),
+		created_at: z.number().optional(),
+		message_id: z.string().optional(),
+		role: z.string().optional(),
+		score: z.number().optional(),
+	})
+	.passthrough();
+
+const rawResultResponseSchema = z
+	.object({
+		hits: z.array(rawHitResponseSchema).optional(),
+		indexed: z.boolean().optional(),
+	})
+	.passthrough();

@@ -1,14 +1,14 @@
 // apps/desktop/src/components/agents/AgentCapabilitiesPanel.tsx
 //
 // The agent edit page's Capabilities section. Shows what the agent's bound model
-// supports (tools / reasoning / vision) — auto-detected per Jan's approach (ACP
-// `session/new` probe or the local GGUF chat template) — and lets the user
+// supports (tools / reasoning / vision), auto-detected per Jan's approach (ACP
+// `session/new` probe or the local GGUF chat template), and lets the user
 // override each with a tri-state Auto / On / Off control (Jan's
 // `_userConfiguredCapabilities`). The effective flags gate the composer controls
 // and annotate the Tools allowlist below.
 
-import { Button } from "@ryu/ui/components/button";
-import { cn } from "@ryu/ui/lib/utils";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import { useCallback } from "react";
 import {
 	SettingsGroup,
@@ -16,6 +16,7 @@ import {
 	SettingsSection,
 } from "@/src/components/settings/shared/settings-items.tsx";
 import { useAgentCapabilities } from "@/src/hooks/useAgentCapabilities.ts";
+import { toastActionError } from "@/src/lib/action-error.ts";
 import type {
 	CapabilityOverrides,
 	CapabilityReport,
@@ -74,16 +75,16 @@ const ROWS: {
 	},
 ];
 
-function sourceLabel(source: string): string {
+function sourceLabel(source: string, tl: LiteralMessage): string {
 	switch (source) {
 		case "acp_probe":
-			return "detected from the agent's session config";
+			return tl("detected from the agent's session config");
 		case "acp_probe+gguf":
-			return "detected from the agent's session config and the local model";
+			return tl("detected from the agent's session config and the local model");
 		case "gguf":
-			return "detected from the model's chat template";
+			return tl("detected from the model's chat template");
 		default:
-			return "not auto-detected for this agent";
+			return tl("not auto-detected for this agent");
 	}
 }
 
@@ -102,19 +103,16 @@ function TriToggle({
 	return (
 		<fieldset
 			aria-label={ariaLabel}
-			className="m-0 inline-flex min-w-0 items-center rounded-md border p-0.5"
+			className="m-0 inline-flex min-w-0 items-center rounded-lg bg-muted p-0.5"
 		>
 			{TRI_OPTIONS.map((opt) => (
 				<Button
+					appearance={value === opt.value ? "island-tab-active" : "default"}
 					aria-pressed={value === opt.value}
-					className={cn(
-						"h-6 px-2 text-xs",
-						value === opt.value && "bg-accent text-accent-foreground"
-					)}
 					disabled={disabled}
 					key={opt.value}
 					onClick={() => onChange(opt.value)}
-					size="sm"
+					size="tiny"
 					type="button"
 					variant="ghost"
 				>
@@ -132,12 +130,13 @@ export function AgentCapabilitiesPanel({
 	agentId: string;
 	disabled?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const { capabilities, loading, saving, setOverrides } =
 		useAgentCapabilities(agentId);
 
 	const handleChange = useCallback(
 		(report: CapabilityReport, key: CapKey, tri: TriState) => {
-			// Always send all three override fields — the PUT replaces the record,
+			// Always send all three override fields, the PUT replaces the record,
 			// so omitting one would reset it to auto.
 			const next: CapabilityOverrides = {
 				tools: report.overrides.tools ?? null,
@@ -145,14 +144,16 @@ export function AgentCapabilitiesPanel({
 				vision: report.overrides.vision ?? null,
 			};
 			next[key] = triToOverride(tri);
-			setOverrides(next).catch(() => undefined);
+			setOverrides(next).catch((error) => {
+				toastActionError(tl("Could not save agent settings"), error, tl);
+			});
 		},
-		[setOverrides]
+		[setOverrides, tl]
 	);
 
 	return (
 		<SettingsSection
-			caption="What this agent's model supports. Auto-detected from the agent's model; override any of them. These gate the composer controls — a model with tools off shows no tools affordance."
+			caption="Auto-detected from the model. Overrides change which composer controls appear."
 			title="Capabilities"
 		>
 			{loading && !capabilities ? (
@@ -163,13 +164,15 @@ export function AgentCapabilitiesPanel({
 				<>
 					<SettingsGroup>
 						{ROWS.map((row) => {
-							const detected = capabilities.detected[row.key as "tools"];
+							const detected = capabilities.detected[row.key];
 							const tri = overrideToTri(capabilities.overrides[row.key]);
 							return (
 								<SettingsItem
 									actions={
 										<TriToggle
-											ariaLabel={`${row.label} capability`}
+											ariaLabel={tl("{capability} capability", {
+												capability: tl(row.label),
+											})}
 											disabled={disabled || saving}
 											onChange={(next) =>
 												handleChange(capabilities, row.key, next)
@@ -177,7 +180,17 @@ export function AgentCapabilitiesPanel({
 											value={tri}
 										/>
 									}
-									description={`${row.hint} (${detected ? "supported" : "not supported"}, ${sourceLabel(capabilities.source)})`}
+									description={
+										detected
+											? tl("{hint} (supported, {source})", {
+													hint: tl(row.hint),
+													source: sourceLabel(capabilities.source, tl),
+												})
+											: tl("{hint} (not supported, {source})", {
+													hint: tl(row.hint),
+													source: sourceLabel(capabilities.source, tl),
+												})
+									}
 									key={row.key}
 									title={row.label}
 								/>

@@ -7,10 +7,11 @@
 //
 // The store lives in @/src/lib/timezone.ts. This component subscribes through
 // `useTimezone()` so the live preview under the row repaints the instant the
-// zone changes — that preview is also the user's proof the setting took.
+// zone changes, that preview is also the user's proof the setting took.
 
 import { Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	Combobox,
 	ComboboxContent,
@@ -20,8 +21,8 @@ import {
 	ComboboxList,
 	ComboboxTrigger,
 	ComboboxValue,
-} from "@ryu/ui/components/combobox";
-import { InputGroupAddon } from "@ryu/ui/components/input-group";
+} from "@ryu/ui/components/combobox.tsx";
+import { InputGroupAddon } from "@ryu/ui/components/input-group.tsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTimezone } from "@/src/hooks/useTimezone.ts";
 import {
@@ -37,8 +38,6 @@ import {
 } from "./shared/settings-items.tsx";
 
 /** The trigger has to read as one of the Selects it sits beside in this tab. */
-const TRIGGER_CLASS =
-	"flex h-8 w-64 items-center justify-between gap-1.5 whitespace-nowrap rounded-3xl border border-transparent bg-input/50 px-3 text-sm outline-none transition-[color,box-shadow,background-color] focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50";
 
 const PREVIEW_OPTIONS: Intl.DateTimeFormatOptions = {
 	weekday: "short",
@@ -51,9 +50,10 @@ const PREVIEW_OPTIONS: Intl.DateTimeFormatOptions = {
 const PREVIEW_TICK_MS = 30_000;
 
 export function TimezoneSetting() {
+	const tl = useLiteralMessages();
 	const [timezone, setTimezone] = useTimezone();
 	// The preview is a clock, so it has to move on its own as well as when the
-	// zone changes — otherwise it goes stale the moment the tab is left open.
+	// zone changes, otherwise it goes stale the moment the tab is left open.
 	const [now, setNow] = useState(() => Date.now());
 
 	useEffect(() => {
@@ -76,8 +76,8 @@ export function TimezoneSetting() {
 	);
 
 	// Search matches the LABEL and the raw IANA id, with `_` and space treated as
-	// the same character. The label deliberately reads `America/Los Angeles` — the
-	// underscore is stripped because it looks like a typo in a settings row — but
+	// the same character. The label deliberately reads `America/Los Angeles`, the
+	// underscore is stripped because it looks like a typo in a settings row, but
 	// the default filter only sees that label, so typing the id you actually know
 	// (`Los_Angeles`, the string in every config file and error message) matched
 	// nothing and the list went empty. Comparing against the id as well means both
@@ -112,7 +112,7 @@ export function TimezoneSetting() {
 
 	return (
 		<SettingsSection
-			caption="Choose the time zone dates and clock times are shown in. This only changes how timestamps are displayed; nothing is rescheduled or re-recorded."
+			caption="Changes how times are shown only; nothing is rescheduled."
 			title="Date & time"
 		>
 			<SettingsGroup>
@@ -126,11 +126,11 @@ export function TimezoneSetting() {
 							onValueChange={handleChange}
 							value={timezone}
 						>
-							<ComboboxTrigger className={TRIGGER_CLASS}>
+							<ComboboxTrigger className="w-64" purpose="timezone-select">
 								<ComboboxValue placeholder="Select time zone" />
 							</ComboboxTrigger>
 							<ComboboxContent aria-label="Select time zone">
-								<div className="border-border/50 border-b p-2">
+								<div className="border-border border-b p-2">
 									<ComboboxInput
 										placeholder="Search a city or zone…"
 										showTrigger={false}
@@ -141,7 +141,6 @@ export function TimezoneSetting() {
 											<HugeiconsIcon
 												className="size-4 text-muted-foreground"
 												icon={Search01Icon}
-												strokeWidth={2}
 											/>
 										</InputGroupAddon>
 									</ComboboxInput>
@@ -157,7 +156,7 @@ export function TimezoneSetting() {
 							</ComboboxContent>
 						</Combobox>
 					}
-					description={`Timestamps currently read ${preview}.`}
+					description={tl("Timestamps currently read {preview}.", { preview })}
 					title="Time zone"
 				/>
 			</SettingsGroup>

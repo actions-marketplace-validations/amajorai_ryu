@@ -4,7 +4,7 @@ import {
 	FloppyDiskIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyContent,
@@ -12,9 +12,9 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { toast } from "@ryu/ui/components/sileo";
-import { Spinner } from "@ryu/ui/components/spinner";
+} from "@ryu/ui/components/empty.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import {
 	lazy,
 	Suspense,
@@ -61,9 +61,7 @@ const PdfViewer = lazy(loadPdfViewer);
 const SlidesEditor = lazy(loadSlidesEditor);
 const SpreadsheetEditor = lazy(loadSpreadsheetEditor);
 
-function preloadEditor(
-	kind: ReturnType<typeof workspaceFileKind>
-): Promise<unknown> {
+function preloadEditor(kind: ReturnType<typeof workspaceFileKind>) {
 	switch (kind) {
 		case "document":
 			return loadDocxEditor();
@@ -146,7 +144,7 @@ export default function SpaceFileViewerPage({
 					updateTabTitle(tabId, document.title || "Untitled file");
 				}
 			})
-			.catch((cause: unknown) => {
+			.catch((cause) => {
 				if (!controller.signal.aborted) {
 					setError(
 						cause instanceof Error
@@ -226,6 +224,7 @@ export default function SpaceFileViewerPage({
 					<Button
 						onClick={() => setReloadNonce((value) => value + 1)}
 						size="sm"
+						variant="outline"
 					>
 						Try again
 					</Button>
@@ -235,11 +234,7 @@ export default function SpaceFileViewerPage({
 	}
 
 	if (!loaded) {
-		return (
-			<div className="grid h-full place-items-center">
-				<Spinner />
-			</div>
-		);
+		return <SkeletonRows rows={6} spacing="library" />;
 	}
 
 	const kind = workspaceFileKind(loaded.document.title, loaded.mime);
@@ -248,13 +243,16 @@ export default function SpaceFileViewerPage({
 
 	return (
 		<div className="flex h-full min-h-0 flex-col overflow-hidden">
-			<header className="flex h-12 shrink-0 items-center gap-3 border-border border-b bg-background px-4">
+			<header className="flex h-12 shrink-0 items-center gap-3 bg-background px-4">
 				<HugeiconsIcon
 					className="size-4 shrink-0 text-muted-foreground"
 					icon={File01Icon}
 				/>
 				<div className="min-w-0 flex-1">
-					<h1 className="truncate font-medium text-sm">
+					<h1
+						className="truncate font-medium text-sm"
+						title={loaded.document.title}
+					>
 						{loaded.document.title}
 					</h1>
 					<p className="text-muted-foreground text-xs">
@@ -276,19 +274,18 @@ export default function SpaceFileViewerPage({
 					Download
 				</Button>
 				{editable ? (
-					<Button disabled={!dirty || saving} onClick={() => save()} size="sm">
+					<Button
+						disabled={!dirty || saving}
+						onClick={() => save()}
+						size="sm"
+						variant="mono"
+					>
 						<HugeiconsIcon icon={FloppyDiskIcon} />
 						{saving ? "Saving…" : "Save"}
 					</Button>
 				) : null}
 			</header>
-			<Suspense
-				fallback={
-					<div className="grid min-h-0 flex-1 place-items-center">
-						<Spinner />
-					</div>
-				}
-			>
+			<Suspense fallback={<SkeletonRows rows={6} spacing="library" />}>
 				{kind === "pdf" ? (
 					<PdfViewer bytes={loaded.bytes} onLoadError={handleEditorError} />
 				) : null}

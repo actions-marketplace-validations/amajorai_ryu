@@ -2,7 +2,7 @@
 //
 // Thin container for the desktop Credits (platform wallet) page. Loads the wallet
 // via `useCreditsWallet()`, drives Polar top-up checkout, and renders the shared
-// presentational `CreditsView` (`@ryu/blocks/desktop/credits`) — the same view
+// presentational `CreditsView` (`@ryu/blocks/desktop/credits`), the same view
 // the storyboard renders with mock data.
 //
 // The wallet lives in the control-plane server (lib/api/credits.ts -> :3000),
@@ -22,34 +22,36 @@ import {
 	type CreditLedgerRow,
 	CreditsView,
 } from "@ryu/blocks/desktop/credits.tsx";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import { formatMinorCurrency } from "@ryu/ui/lib/number-format.ts";
 import { useCallback, useMemo, useState } from "react";
 import { sileo } from "sileo";
 import { FRONTEND_URL } from "@/lib/auth-client.ts";
 import { openExternal } from "@/lib/tauri-bridge.ts";
-import { OrgBillingContext } from "@/src/components/billing/OrgBillingContext.tsx";
 import { useStepUp } from "@/src/components/StepUpDialog.tsx";
 import { CreditTransferCard } from "@/src/components/settings/CreditTransferCard.tsx";
 import { useCreditsWallet } from "@/src/hooks/useCreditsWallet.ts";
+import { toastActionError } from "@/src/lib/action-error.ts";
 import {
-	CREDIT_LEDGER_REASONS,
 	CREDIT_PACKS,
 	type CreditPack,
-	type CreditsError,
+	CreditsError,
 	createTopup,
-	LEDGER_REASON_LABELS,
+	isCreditLedgerReason,
+	ledgerReasonLabel,
 	MAX_TOPUP_DOLLARS,
 	MIN_TOPUP_DOLLARS,
 } from "@/src/lib/api/credits.ts";
+import { formatWholeUsd } from "@/src/lib/billing-amounts.ts";
 import { formatDate, formatDateTime } from "@/src/lib/timezone.ts";
 
 /** A plan id → human label, for the included-pool line. */
-const PLAN_LABELS: Record<string, string> = {
-	"desktop-license": "Ryu Desktop",
-	pro: "Ryu Pro",
-	max: "Ryu Max",
-	teams: "Ryu Teams",
-};
+const PLAN_LABELS = new Map<string, string>([
+	["desktop-license", "Ryu Desktop"],
+	["pro", "Ryu Pro"],
+	["max", "Ryu Max"],
+	["teams", "Ryu Teams"],
+]);
 
 const LEDGER_PAGE_SIZE = 10;
 
@@ -59,29 +61,29 @@ const LEDGER_PAGE_SIZE = 10;
  * Written HERE and not read from `CreditPool.description`, which is explicitly
  * operator-facing and names the vendor behind each pool (Cloudflare, Llama, AWS
  * Bedrock, Claude). The pool catalog's headline invariant is that a user never
- * sees a provider — the pool's `label` plus a capability phrase is the whole
+ * sees a provider, the pool's `label` plus a capability phrase is the whole
  * vocabulary. An unrecognized pool id gets no phrase at all rather than a
  * guessed one; the label and the amount are still truthful on their own.
  *
  * The residual `default` tier is deliberately absent. It has no capability story
- * to tell — and the obvious phrase ("any model Ryu offers") would be a lie about
+ * to tell, and the obvious phrase ("any model Ryu offers") would be a lie about
  * money: a grant against that pool is restricted to its own supply exactly like
  * every other grant.
  */
-const POOL_SPENDABLE_ON: Partial<Record<CreditPoolTier, string>> = {
-	free: "Fast, everyday models",
-	frontier: "The most capable models",
-};
+const POOL_SPENDABLE_ON = new Map<CreditPoolTier, string>([
+	["free", "Fast, everyday models"],
+	["frontier", "The most capable models"],
+]);
 
 function spendableOnForPool(poolId: string): string | undefined {
 	return isCreditPoolId(poolId)
-		? POOL_SPENDABLE_ON[CREDIT_POOLS[poolId].tier]
+		? POOL_SPENDABLE_ON.get(CREDIT_POOLS[poolId].tier)
 		: undefined;
 }
 
-/** `null` for a missing or unparseable timestamp — a grant with no readable
+/** `null` for a missing or unparseable timestamp, a grant with no readable
  *  expiry renders as one with no expiry, never as "Invalid Date". */
-function formatExpiry(iso: string | null): string | null {
+function formatExpiry(tl: LiteralMessage, iso: string | null): string | null {
 	if (!iso) {
 		return null;
 	}
@@ -89,17 +91,20 @@ function formatExpiry(iso: string | null): string | null {
 	if (Number.isNaN(at.getTime())) {
 		return null;
 	}
-	return `Expires ${formatDate(at, {
-		year: "numeric",
-		month: "short",
-		day: "numeric",
-	})}`;
+	return tl("Expires {date}", {
+		date: formatDate(at, {
+			year: "numeric",
+			month: "short",
+			day: "numeric",
+		}),
+	});
 }
 
 /** Where a solo user goes to create or pick an organization. */
 const ORGANIZATIONS_URL = `${FRONTEND_URL.replace(/\/$/, "")}/organizations`;
 
 export default function CreditsPage() {
+	const tl = useLiteralMessages();
 	const {
 		wallet,
 		ledger,
@@ -133,15 +138,24 @@ export default function CreditsPage() {
 				const { url, quote } = topup;
 				await openExternal(url);
 				const feeNote = quote
-					? ` ${formatMinorCurrency(quote.faceCents)} credited, ${formatMinorCurrency(quote.feeCents)} deposit fee (${formatMinorCurrency(quote.chargeCents)} charged).`
+					? ` ${tl(
+							"{creditedAmount} credited, {depositFee} deposit fee ({chargedAmount} charged).",
+							{
+								creditedAmount: formatMinorCurrency(quote.faceCents),
+								depositFee: formatMinorCurrency(quote.feeCents),
+								chargedAmount: formatMinorCurrency(quote.chargeCents),
+							}
+						)}`
 					: "";
 				sileo.success({
 					title: "Opening checkout…",
-					description: `Complete payment in your browser.${feeNote} Your balance updates here once it clears.`,
+					description: tl(
+						"Complete payment in your browser.{feeNote} Your balance updates here once it clears.",
+						{ feeNote }
+					),
 				});
 			} catch (e) {
-				const isBilling =
-					e instanceof Error && (e as CreditsError).kind === "billing";
+				const isBilling = e instanceof CreditsError && e.kind === "billing";
 				if (isBilling) {
 					setBillingUnavailable(true);
 				}
@@ -155,7 +169,7 @@ export default function CreditsPage() {
 				setBusyPack(null);
 			}
 		},
-		[stepUp]
+		[stepUp, tl]
 	);
 
 	const handleCustomTopup = useCallback(() => {
@@ -166,21 +180,25 @@ export default function CreditsPage() {
 		}
 		if (dollars < MIN_TOPUP_DOLLARS || dollars > MAX_TOPUP_DOLLARS) {
 			sileo.error({
-				title: `Amount must be between $${MIN_TOPUP_DOLLARS} and $${MAX_TOPUP_DOLLARS}.`,
+				title: tl("Amount must be between {minAmount} and {maxAmount}.", {
+					minAmount: formatWholeUsd(MIN_TOPUP_DOLLARS),
+					maxAmount: formatWholeUsd(MAX_TOPUP_DOLLARS),
+				}),
 			});
 			return;
 		}
+		// startTopup toasts its own failure.
 		Promise.resolve(
 			startTopup({ amountCents: Math.round(dollars * 100) })
 		).catch(() => undefined);
-	}, [customAmount, startTopup]);
+	}, [customAmount, startTopup, tl]);
 
 	const pagedLedger = useMemo<CreditLedgerRow[]>(() => {
 		const start = safeLedgerPage * LEDGER_PAGE_SIZE;
 		return ledger.slice(start, start + LEDGER_PAGE_SIZE).map((entry) => ({
 			id: entry.id,
-			reasonLabel: LEDGER_REASON_LABELS[entry.reason] ?? entry.reason,
-			isCredit: CREDIT_LEDGER_REASONS.includes(entry.reason),
+			reasonLabel: ledgerReasonLabel(entry.reason) ?? entry.reason,
+			isCredit: isCreditLedgerReason(entry.reason),
 			delta: entry.delta,
 			balanceAfter: entry.balanceAfter,
 			createdAtLabel: formatDateTime(entry.createdAt, {
@@ -204,24 +222,24 @@ export default function CreditsPage() {
 	const grantPoolViews = useMemo<CreditGrantPoolView[]>(
 		() =>
 			grantPools.map((pool) => ({
+				expiresAt: pool.expiresAt,
 				id: pool.poolId ?? pool.label,
 				label: pool.label,
 				remainingMicroUsd: pool.remainingMicroUsd,
 				isFreeProvider: pool.isFreeProvider,
 				spendableOn: pool.poolId ? spendableOnForPool(pool.poolId) : undefined,
-				expiresAtLabel: formatExpiry(pool.expiresAt),
+				expiresAtLabel: formatExpiry(tl, pool.expiresAt),
 			})),
-		[grantPools]
+		[grantPools, tl]
 	);
 
 	const noOrgMessage =
-		error !== null && (error as CreditsError).kind === "no_org"
-			? error.message
-			: null;
+		error !== null && error.kind === "no_org" ? error.message : null;
 
 	return (
-		<div className="space-y-4">
-			<OrgBillingContext description="Shared credits for managed inference, top-ups, and organization usage." />
+		// No "Billing organization" section: the nav's org switcher names the
+		// organization beside this pane, so saying it again here is noise.
+		<div className="space-y-6">
 			<CreditsView
 				authed={authed}
 				billingUnavailable={billingUnavailable}
@@ -235,7 +253,7 @@ export default function CreditsPage() {
 									entitlement.monthlyCreditPoolMicroUsd,
 								plan: entitlement.plan,
 								planLabel: entitlement.plan
-									? (PLAN_LABELS[entitlement.plan] ?? entitlement.plan)
+									? (PLAN_LABELS.get(entitlement.plan) ?? entitlement.plan)
 									: undefined,
 								seats: entitlement.seats,
 							}
@@ -251,7 +269,9 @@ export default function CreditsPage() {
 				minTopupDollars={MIN_TOPUP_DOLLARS}
 				noOrgMessage={noOrgMessage}
 				onCreateOrganization={() => {
-					openExternal(ORGANIZATIONS_URL).catch(() => undefined);
+					openExternal(ORGANIZATIONS_URL).catch((openError: unknown) => {
+						toastActionError(tl("Couldn't open this page"), openError, tl);
+					});
 				}}
 				onCustomAmountChange={setCustomAmount}
 				onNextPage={() =>
@@ -259,16 +279,23 @@ export default function CreditsPage() {
 				}
 				onPrevPage={() => setLedgerPage(Math.max(0, safeLedgerPage - 1))}
 				onRefresh={() => {
+					// refresh shows its own failure in the page error.
 					refresh().catch(() => undefined);
 				}}
 				onSignIn={() => {
 					openExternal(`${FRONTEND_URL.replace(/\/$/, "")}/login`).catch(
-						() => undefined
+						(openError: unknown) => {
+							toastActionError(tl("Couldn't open this page"), openError, tl);
+						}
 					);
 				}}
 				onTopupCustom={handleCustomTopup}
 				onTopupPack={(pack) => {
-					void startTopup({ pack: pack as CreditPack }).catch(() => undefined);
+					const selected = CREDIT_PACKS.find((candidate) => candidate === pack);
+					if (selected !== undefined) {
+						// startTopup toasts its own failure.
+						void startTopup({ pack: selected }).catch(() => undefined);
+					}
 				}}
 				packs={[...CREDIT_PACKS]}
 				totalPages={totalPages}
@@ -280,7 +307,8 @@ export default function CreditsPage() {
 								currency: wallet.currency,
 								providerAllocations: wallet.providerAllocations?.map(
 									(allocation) => ({
-										expiresAtLabel: formatExpiry(allocation.expiresAt),
+										expiresAt: allocation.expiresAt,
+										expiresAtLabel: formatExpiry(tl, allocation.expiresAt),
 										id: allocation.poolId,
 										isFreeProvider: allocation.isFreeProvider,
 										label: allocation.label,

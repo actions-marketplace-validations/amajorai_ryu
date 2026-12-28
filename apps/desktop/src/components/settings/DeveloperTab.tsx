@@ -4,9 +4,10 @@
 // Developer Mode, which unlocks debug-in-prod tools: the Agentation visual
 // annotation toolbar, a console-output ring buffer on the crash screen, one-click
 // diagnostics export, and a live view of the captured console. All toggles and
-// actions are gated behind the master switch — flipping it off hides everything
+// actions are gated behind the master switch, flipping it off hides everything
 // immediately.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
 import { toast } from "@ryu/ui/components/sileo.tsx";
 import { Switch } from "@ryu/ui/components/switch.tsx";
@@ -31,11 +32,12 @@ import {
 } from "./shared/settings-items.tsx";
 
 export function DeveloperTab() {
+	const tl = useLiteralMessages();
 	const [devMode, setDevMode] = useDeveloperMode();
 	const [consoleActive, setConsoleActive] = useState(isConsoleCaptureActive);
 	const activeNode = useActiveNode();
 	// Prerelease-only daily wipe. `supported` is decided in Rust from the running
-	// build's PROFILE, never from the release-channel preference — that one is a
+	// build's PROFILE, never from the release-channel preference, that one is a
 	// user-settable updater feed, and a stable user pointing it at "Canary" must
 	// not be offered a delete of their real data folder.
 	const midnightWipe = useMidnightWipe();
@@ -56,7 +58,7 @@ export function DeveloperTab() {
 			// has to invalidate it or recording would not start until a reload.
 			refreshDevMetricsGate();
 			if (next && !isConsoleCaptureActive()) {
-				installConsoleCapture(true);
+				installConsoleCapture();
 				setConsoleActive(true);
 			}
 		},
@@ -191,7 +193,10 @@ export function DeveloperTab() {
 			    because there is no isolated data folder for it to act on. */}
 			{midnightWipe.status?.supported ? (
 				<SettingsSection
-					caption={`Returns this ${channelLabel(midnightWipe.status.profile)} build to a just-installed state on the first launch of each day, so first-run and onboarding paths get exercised the way a new user meets them. Off by default, stored outside the folder it clears, and it never touches your stable install.`}
+					caption={tl(
+						"Returns this {channel} build to a just-installed state on the first launch of each day, so first-run and onboarding paths get exercised the way a new user meets them. Off by default, stored outside the folder it clears, and it never touches your stable install.",
+						{ channel: channelLabel(midnightWipe.status.profile) }
+					)}
 					title="Daily data reset"
 				>
 					<SettingsGroup>
@@ -215,7 +220,15 @@ export function DeveloperTab() {
 									}}
 								/>
 							}
-							description={`Deletes everything in ${midnightWipe.status.data_dir} (chats, agents, spaces, installed apps and downloads) at the first launch after midnight. Your encryption key survives so the node still boots, and several missed days still clear it exactly once.${midnightWipe.status.last_wipe_date ? ` Last cleared ${midnightWipe.status.last_wipe_date}.` : ""}`}
+							description={
+								tl(
+									"Deletes everything in {dataDir} (chats, agents, spaces, installed apps and downloads) at the first launch after midnight. Your encryption key survives so the node still boots, and several missed days still clear it exactly once.",
+									{ dataDir: midnightWipe.status.data_dir }
+								) +
+								(midnightWipe.status.last_wipe_date
+									? ` ${tl("Last cleared {date}.", { date: midnightWipe.status.last_wipe_date })}`
+									: "")
+							}
 							title="Wipe this data folder at midnight"
 						/>
 						{midnightWipe.error ? (

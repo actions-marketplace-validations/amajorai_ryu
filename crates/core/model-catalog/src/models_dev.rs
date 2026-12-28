@@ -1,9 +1,9 @@
-//! models.dev catalog — context windows **and** rich model metadata (cost,
+//! models.dev catalog: context windows **and** rich model metadata (cost,
 //! modalities, limits, capabilities) from the public <https://models.dev/api.json>.
 //!
 //! Placement rationale (Core vs Gateway): this is read-only model metadata used
 //! to render model attributes (context-usage meter, agent-picker hover cards).
-//! It is discovery/display data — "what runs" — so it lives in Core with the rest
+//! It is discovery/display data ("what runs") so it lives in Core with the rest
 //! of the catalog, not in the Gateway.
 //!
 //! Fail-open: on any fetch/parse miss we return `None` / empty and callers hide
@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,12 @@ pub struct ModelMeta {
     /// USD per 1M output tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_output_per_1m: Option<f64>,
+    /// USD per 1M cache-read input tokens, when published by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cache_read_per_1m: Option<f64>,
+    /// USD per 1M cache-write input tokens, when published by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cache_write_per_1m: Option<f64>,
     #[serde(default)]
     pub modalities_input: Vec<String>,
     #[serde(default)]
@@ -72,7 +79,7 @@ struct CachedCatalog {
     metas: HashMap<String, ModelMeta>,
 }
 
-static CACHE: Mutex<Option<CachedCatalog>> = Mutex::const_new(None);
+static CACHE: Mutex<Option<Arc<CachedCatalog>>> = Mutex::const_new(None);
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -86,7 +93,7 @@ fn is_fresh(fetched_at: u64, now: u64) -> bool {
 }
 
 fn disk_cache_path() -> PathBuf {
-    crate::ryu_dir().join("models-dev-cache.json")
+    ryu_sidecar_runtime::layout::cache_path(&crate::ryu_dir(), "models-dev-cache.json")
 }
 
 fn read_disk_cache() -> Option<CachedCatalog> {
@@ -179,6 +186,12 @@ fn parse_catalog(catalog: &Value) -> (HashMap<String, u32>, HashMap<String, Mode
                 max_output,
                 cost_input_per_1m: cost_input,
                 cost_output_per_1m: cost_output,
+                cost_cache_read_per_1m: cost
+                    .and_then(|c| c.get("cache_read"))
+                    .and_then(Value::as_f64),
+                cost_cache_write_per_1m: cost
+                    .and_then(|c| c.get("cache_write"))
+                    .and_then(Value::as_f64),
                 modalities_input,
                 modalities_output,
                 knowledge,
@@ -259,20 +272,21 @@ fn match_meta(metas: &HashMap<String, ModelMeta>, model: &str) -> Option<ModelMe
 }
 
 /// Ensure the catalog is loaded (in-process → disk → network). Fail-open.
-async fn load_catalog(require_metas: bool) -> CachedCatalog {
+async fn load_catalog(require_metas: bool) -> Arc<CachedCatalog> {
     let now = now_unix();
     let mut cache = CACHE.lock().await;
 
     if let Some(entry) = cache.as_ref() {
         let ok = is_fresh(entry.fetched_at, now) && (!require_metas || !entry.metas.is_empty());
         if ok {
-            return entry.clone();
+            return Arc::clone(entry);
         }
     }
     if let Some(entry) = read_disk_cache() {
         let ok = is_fresh(entry.fetched_at, now) && (!require_metas || !entry.metas.is_empty());
         if ok {
-            *cache = Some(entry.clone());
+            let entry = Arc::new(entry);
+            *cache = Some(Arc::clone(&entry));
             return entry;
         }
     }
@@ -285,13 +299,16 @@ async fn load_catalog(require_metas: bool) -> CachedCatalog {
                 metas,
             };
             write_disk_cache(&entry);
-            *cache = Some(entry.clone());
+            let entry = Arc::new(entry);
+            *cache = Some(Arc::clone(&entry));
             entry
         }
-        _ => cache.clone().unwrap_or(CachedCatalog {
-            fetched_at: 0,
-            windows: HashMap::new(),
-            metas: HashMap::new(),
+        _ => cache.clone().unwrap_or_else(|| {
+            Arc::new(CachedCatalog {
+                fetched_at: 0,
+                windows: HashMap::new(),
+                metas: HashMap::new(),
+            })
         }),
     }
 }
@@ -343,153 +360,5 @@ pub async fn meta_for(model: &str, provider: Option<&str>) -> Option<ModelMeta> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_catalog() -> Value {
-        serde_json::json!({
-            "openai": {
-                "id": "openai",
-                "models": {
-                    "gpt-4o": {
-                        "id": "gpt-4o",
-                        "name": "GPT-4o",
-                        "limit": { "context": 128000, "output": 16384 },
-                        "cost": { "input": 2.5, "output": 10.0 },
-                        "modalities": { "input": ["text", "image"], "output": ["text"] },
-                        "reasoning": false,
-                        "tool_call": true
-                    },
-                    "gpt-5": { "id": "gpt-5", "limit": { "context": 400000 } }
-                }
-            },
-            "anthropic": {
-                "id": "anthropic",
-                "models": {
-                    "claude-opus-4-5": {
-                        "id": "claude-opus-4-5",
-                        "name": "Claude Opus 4.5",
-                        "description": "High-end Claude",
-                        "limit": { "context": 200000, "output": 64000 },
-                        "cost": { "input": 5.0, "output": 25.0 },
-                        "modalities": { "input": ["text", "image", "pdf"], "output": ["text"] },
-                        "reasoning": true,
-                        "tool_call": true,
-                        "knowledge": "2025-05"
-                    }
-                }
-            },
-            "no-limit-provider": {
-                "id": "no-limit-provider",
-                "models": {
-                    "mystery": { "id": "mystery" }
-                }
-            }
-        })
-    }
-
-    #[test]
-    fn parses_bare_and_qualified_keys() {
-        let (w, _) = parse_catalog(&sample_catalog());
-        assert_eq!(w.get("gpt-4o"), Some(&128_000));
-        assert_eq!(w.get("openai/gpt-4o"), Some(&128_000));
-        assert_eq!(w.get("anthropic/claude-opus-4-5"), Some(&200_000));
-        assert!(w.get("mystery").is_none());
-    }
-
-    #[test]
-    fn parses_rich_meta() {
-        let (_, metas) = parse_catalog(&sample_catalog());
-        let m = metas.get("anthropic/claude-opus-4-5").expect("meta");
-        assert_eq!(m.name, "Claude Opus 4.5");
-        assert_eq!(m.context, Some(200_000));
-        assert_eq!(m.max_output, Some(64_000));
-        assert_eq!(m.cost_input_per_1m, Some(5.0));
-        assert_eq!(m.cost_output_per_1m, Some(25.0));
-        assert_eq!(m.modalities_input, vec!["text", "image", "pdf"]);
-        assert_eq!(m.reasoning, Some(true));
-        assert_eq!(m.source, "models.dev");
-    }
-
-    #[test]
-    fn matches_exact_and_provider_stripped() {
-        let (w, _) = parse_catalog(&sample_catalog());
-        assert_eq!(match_context(&w, "gpt-4o"), Some(128_000));
-        assert_eq!(match_context(&w, "GPT-4o"), Some(128_000));
-        assert_eq!(match_context(&w, "openai/gpt-4o"), Some(128_000));
-        assert_eq!(
-            match_context(&w, "openrouter/claude-opus-4-5"),
-            Some(200_000)
-        );
-        assert_eq!(match_context(&w, "some-local-gguf"), None);
-        assert_eq!(match_context(&w, ""), None);
-    }
-
-    #[test]
-    fn ttl_freshness() {
-        assert!(is_fresh(1000, 1000 + TTL_SECS - 1));
-        assert!(!is_fresh(1000, 1000 + TTL_SECS));
-    }
-
-    #[test]
-    fn parse_windows_keeps_largest_bare_window_on_collision() {
-        let catalog = serde_json::json!({
-            "provider-a": { "models": { "shared": { "limit": { "context": 8000 } } } },
-            "provider-b": { "models": { "shared": { "limit": { "context": 32000 } } } }
-        });
-        let (w, _) = parse_catalog(&catalog);
-        assert_eq!(w.get("shared"), Some(&32_000));
-        assert_eq!(w.get("provider-a/shared"), Some(&8_000));
-        assert_eq!(w.get("provider-b/shared"), Some(&32_000));
-    }
-
-    #[test]
-    fn parse_windows_ignores_non_object_and_missing_models() {
-        let (w, m) = parse_catalog(&serde_json::json!("not an object"));
-        assert!(w.is_empty() && m.is_empty());
-        let (w2, m2) = parse_catalog(&serde_json::json!({ "p": { "no_models": {} } }));
-        assert!(w2.is_empty() && m2.is_empty());
-    }
-
-    #[test]
-    fn provider_alias_maps_subscription_ids() {
-        assert_eq!(models_dev_provider_key("openai-codex"), "openai");
-        assert_eq!(models_dev_provider_key("claude-pro-max"), "anthropic");
-        assert_eq!(models_dev_provider_key("anthropic"), "anthropic");
-    }
-
-    #[tokio::test]
-    async fn context_window_uses_in_process_then_disk_cache() {
-        crate::ensure_test_host();
-
-        {
-            let mut c = CACHE.lock().await;
-            let mut w = HashMap::new();
-            w.insert("gpt-4o".to_string(), 128_000u32);
-            w.insert("openai/gpt-4o".to_string(), 128_000u32);
-            *c = Some(CachedCatalog {
-                fetched_at: now_unix(),
-                windows: w,
-                metas: HashMap::new(),
-            });
-        }
-        assert_eq!(context_window("gpt-4o").await, Some(128_000));
-        assert_eq!(context_window("openrouter/gpt-4o").await, Some(128_000));
-        assert_eq!(context_window("nonexistent-local-xyz").await, None);
-
-        {
-            let mut c = CACHE.lock().await;
-            *c = None;
-        }
-        let mut w2 = HashMap::new();
-        w2.insert("claude-disk-xyz".to_string(), 200_000u32);
-        let entry = CachedCatalog {
-            fetched_at: now_unix(),
-            windows: w2,
-            metas: HashMap::new(),
-        };
-        write_disk_cache(&entry);
-        assert!(read_disk_cache().is_some(), "disk cache round-trips");
-        assert_eq!(context_window("claude-disk-xyz").await, Some(200_000));
-    }
-}
+#[path = "models_dev_tests.rs"]
+mod tests;

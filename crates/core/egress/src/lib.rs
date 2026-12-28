@@ -5,6 +5,8 @@
 //! redirect re-screening, timeout, and response-size limits. Domain apps keep only
 //! their extraction/authorization logic.
 
+pub mod target;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -228,9 +230,33 @@ pub struct GuardedResponse {
 /// Execute one DNS-pinned request with no automatic redirects. This is the shared
 /// host seam for app protocols that need to apply their own origin/redirect rules;
 /// an app must not reimplement hostname screening or private-address rejection.
+///
+/// This client still honours `HTTP(S)_PROXY`/`ALL_PROXY`; when one is set the
+/// proxy resolves the hostname itself, so the screened addresses are not the
+/// ones connected to. Credential-bearing callers should use
+/// [`guarded_request_direct`].
 pub async fn guarded_request(
     request: GuardedRequest,
     policy: GuardedFetchPolicy,
+) -> Result<GuardedResponse, String> {
+    send_guarded_request(request, policy, false).await
+}
+
+/// [`guarded_request`] without environment or system proxies: the connection
+/// goes only to the screened, pinned addresses. Use it wherever the request
+/// carries credentials, so a configured egress proxy cannot re-resolve the host
+/// into a network the private-address screen was meant to exclude.
+pub async fn guarded_request_direct(
+    request: GuardedRequest,
+    policy: GuardedFetchPolicy,
+) -> Result<GuardedResponse, String> {
+    send_guarded_request(request, policy, true).await
+}
+
+async fn send_guarded_request(
+    request: GuardedRequest,
+    policy: GuardedFetchPolicy,
+    direct: bool,
 ) -> Result<GuardedResponse, String> {
     let parsed =
         url::Url::parse(request.url.trim()).map_err(|error| format!("invalid url: {error}"))?;
@@ -247,10 +273,14 @@ pub async fn guarded_request(
     }
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|error| format!("invalid HTTP method: {error}"))?;
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .timeout(policy.timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(&target.host, &target.addresses)
+        .resolve_to_addrs(&target.host, &target.addresses);
+    if direct {
+        client = client.no_proxy();
+    }
+    let client = client
         .build()
         .map_err(|error| format!("failed to build guarded HTTP client: {error}"))?;
     let mut builder = client.request(method, parsed.as_str());
@@ -263,12 +293,12 @@ pub async fn guarded_request(
     let mut response = builder
         .send()
         .await
-        .map_err(|error| format!("guarded request failed: {error}"))?;
+        .map_err(|error| format!("guarded request failed: {}", error.without_url()))?;
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| format!("reading guarded response body: {error}"))?
+        .map_err(|error| format!("reading guarded response body: {}", error.without_url()))?
     {
         if body.len() as u64 + chunk.len() as u64 > policy.max_body_bytes {
             return Err(format!(
@@ -310,7 +340,7 @@ async fn guarded_get_once(
         .get(parsed.as_str())
         .send()
         .await
-        .map_err(|error| format!("guarded request failed: {error}"))
+        .map_err(|error| format!("guarded request failed: {}", error.without_url()))
 }
 
 pub async fn guarded_fetch_text_with_policy(
@@ -341,7 +371,7 @@ pub async fn guarded_fetch_text_with_policy(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|error| format!("reading guarded response body: {error}"))?
+            .map_err(|error| format!("reading guarded response body: {}", error.without_url()))?
         {
             if bytes.len() as u64 + chunk.len() as u64 > policy.max_body_bytes {
                 let remaining = (policy.max_body_bytes as usize).saturating_sub(bytes.len());
@@ -363,74 +393,4 @@ pub async fn guarded_fetch_text(url: &str) -> Result<(u16, String), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{is_blocked_hostname, is_blocked_ip, screen_url, GuardedFetchPolicy};
-
-    #[test]
-    fn blocks_internal_address_ranges() {
-        for value in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "169.254.169.254",
-            "198.18.0.1",
-            "224.0.0.1",
-            "::1",
-            "fd00::1",
-            "::ffff:169.254.169.254",
-            "::ffff:0:169.254.169.254",
-            "64:ff9b::169.254.169.254",
-            "::169.254.169.254",
-        ] {
-            assert!(is_blocked_ip(value.parse().expect("valid IP")), "{value}");
-        }
-    }
-
-    #[test]
-    fn allows_public_addresses() {
-        for value in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
-            assert!(!is_blocked_ip(value.parse().expect("valid IP")), "{value}");
-        }
-    }
-
-    #[test]
-    fn blocks_ipv6_multicast_and_site_local_but_allows_neighboring_public_ranges() {
-        for value in ["ff00::1", "ff02::1", "fec0::1", "feff::1"] {
-            assert!(
-                is_blocked_ip(value.parse().expect("valid IPv6 address")),
-                "{value}"
-            );
-        }
-        for value in ["2001:4860:4860::8888", "2606:4700:4700::1111"] {
-            assert!(
-                !is_blocked_ip(value.parse().expect("valid public IPv6 address")),
-                "{value} must remain allowed"
-            );
-        }
-    }
-
-    #[test]
-    fn blocks_internal_hostnames_before_dns() {
-        for value in ["localhost", "service.local", "db.internal", "metadata.goog"] {
-            assert!(is_blocked_hostname(value), "{value}");
-        }
-        assert!(!is_blocked_hostname("cdn.example.com"));
-    }
-
-    #[tokio::test]
-    async fn rejects_non_http_and_internal_targets() {
-        assert!(screen_url("file:///etc/passwd").await.is_err());
-        assert!(screen_url("http://localhost:7980/api").await.is_err());
-        assert!(screen_url("http://127.0.0.1:7980/api").await.is_err());
-    }
-
-    #[tokio::test]
-    async fn https_only_policy_rejects_plain_http() {
-        let policy = GuardedFetchPolicy {
-            allow_http: false,
-            ..GuardedFetchPolicy::default()
-        };
-        assert!(super::screen_url_with_policy("http://example.com", policy)
-            .await
-            .is_err());
-    }
-}
+mod tests;

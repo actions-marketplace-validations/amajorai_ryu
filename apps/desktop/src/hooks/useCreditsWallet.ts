@@ -9,20 +9,20 @@
 // Alongside the wallet it resolves the org's PLAN entitlement (epic #496, Unit
 // C2) so the wallet surface can show the monthly included credit pool that is
 // granted INTO the balance each billing period (via `plan_grant` ledger
-// entries) — distinct from the live spendable balance. The entitlement also
+// entries), distinct from the live spendable balance. The entitlement also
 // tells us whether managed inference is included, which gates the wallet-empty
 // nudge (a free/local-only user has no managed wallet to run dry).
 //
 // Because a top-up credits the wallet asynchronously (the Polar webhook fires
 // after the buyer returns from the hosted checkout), the hook also refreshes
-// when the window regains focus — so landing back in the app after paying picks
+// when the window regains focus, so landing back in the app after paying picks
 // up the new balance without a manual reload.
 
 import type { Entitlement } from "@ryu/auth/lib/plans";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchEntitlement } from "@/src/lib/api/billing.ts";
 import {
-	type CreditsError,
+	CreditsError,
 	type CreditWallet,
 	fetchWallet,
 	hasCreditsAuth,
@@ -42,7 +42,7 @@ interface UseCreditsWallet {
 	/**
 	 * Pool-restricted grant balances, empty when the account holds none. These
 	 * DECOMPOSE `wallet.balanceMicroUsd` (the wallet's `grantBalanceMicroUsd`
-	 * bucket is already part of the total) — never add them to it.
+	 * bucket is already part of the total), never add them to it.
 	 */
 	grantPools: GrantPoolBalance[];
 	ledger: LedgerEntry[];
@@ -101,7 +101,14 @@ export function useCreditsWallet(): UseCreditsWallet {
 			setError(null);
 		} catch (e) {
 			if (latestOrgId.current === requestOrgId) {
-				setError(e as CreditsError);
+				setError(
+					e instanceof CreditsError
+						? e
+						: new CreditsError(
+								"unknown",
+								e instanceof Error ? e.message : "Could not load credits."
+							)
+				);
 			}
 		} finally {
 			const nextEntitlement = await entitlementPromise;
@@ -113,6 +120,7 @@ export function useCreditsWallet(): UseCreditsWallet {
 	}, [activeOrgId]);
 
 	useEffect(() => {
+		// refresh() catches into `error`, which the credits surface renders.
 		refresh().catch(() => undefined);
 	}, [refresh]);
 
@@ -120,6 +128,7 @@ export function useCreditsWallet(): UseCreditsWallet {
 	// browser), so an async webhook top-up shows up without a manual reload.
 	useEffect(() => {
 		const onFocus = () => {
+			// refresh() catches into `error`, which the credits surface renders.
 			refresh().catch(() => undefined);
 		};
 		window.addEventListener("focus", onFocus);
@@ -129,7 +138,7 @@ export function useCreditsWallet(): UseCreditsWallet {
 	// Live balance: the wallet stream pushes a fresh balance the instant a debit
 	// or webhook top-up lands. It carries the server's minimal balance view (a
 	// subset of CreditWallet), so merge it into the last full wallet rather than
-	// replacing it — the initial `fetchWallet` above supplies fields the event
+	// replacing it, the initial `fetchWallet` above supplies fields the event
 	// omits (e.g. `ownerType`). A frame before the first fetch is ignored; the
 	// snapshot frame on the next (re)connect re-syncs it.
 	const liveWallet = useWalletStream(activeOrgId);
@@ -144,6 +153,14 @@ export function useCreditsWallet(): UseCreditsWallet {
 						balanceMicroUsd: liveWallet.balanceMicroUsd,
 						currency: liveWallet.currency,
 						updatedAt: liveWallet.updatedAt,
+						// Only the snapshot frame carries the hold view; keep the fetched
+						// one on the balance-change frames that omit it.
+						...(liveWallet.heldMicroUsd === undefined
+							? undefined
+							: {
+									availableMicroUsd: liveWallet.availableMicroUsd,
+									heldMicroUsd: liveWallet.heldMicroUsd,
+								}),
 					}
 				: prev
 		);

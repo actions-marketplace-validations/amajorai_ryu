@@ -3,15 +3,16 @@
 // Reader for Core's `GET /api/runs/stream` SSE feed (issue #128). The endpoint
 // is snapshot-first: the first frame is the full run list, then one frame per
 // run whose `run_status` transitions. This replaces the desktop's old 3s poll of
-// `/api/runs` — the completion-notification logic in `useRuns` keys off the same
+// `/api/runs`, the completion-notification logic in `useRuns` keys off the same
 // `running → completed/failed` transitions, now pushed instead of diffed.
 //
 // Follows the repo's fetch + ReadableStream reader convention (NOT EventSource)
-// so the node bearer token rides as an `Authorization` header — see
+// so the node bearer token rides as an `Authorization` header, see
 // `apps/desktop/src/lib/api/eventStream.ts` for the shared-connection variant.
 
 import type { RunSummary } from "@/src/hooks/useRuns.ts";
 import { type ApiTarget, authenticatedFetch } from "./client.ts";
+import { runStreamFrameSchema } from "./run-wire-contracts.ts";
 
 const FRAME_SEP = "\n\n";
 const DATA_PREFIX = "data:";
@@ -22,7 +23,7 @@ export type RunStreamFrame =
 	| { type: "run"; run: RunSummary };
 
 /** Split accumulated buffer into complete SSE frames, returning the remainder. */
-function extractFrames(buffer: string): { frames: string[]; rest: string } {
+function extractFrames(buffer: string) {
 	const frames: string[] = [];
 	let rest = buffer;
 	let sep = rest.indexOf(FRAME_SEP);
@@ -47,7 +48,10 @@ function parseFrame(frame: string): RunStreamFrame | null {
 		return null;
 	}
 	try {
-		return JSON.parse(dataLines.join("\n")) as RunStreamFrame;
+		const parsed = runStreamFrameSchema.safeParse(
+			JSON.parse(dataLines.join("\n"))
+		);
+		return parsed.success ? parsed.data : null;
 	} catch {
 		// Ignore malformed frames; the next event self-heals the feed.
 		return null;
@@ -104,6 +108,7 @@ export async function streamRuns(
 			}
 		} finally {
 			controller.abort();
+			// Cleanup only: a stream that already ended or failed has nothing to cancel.
 			await reader.cancel().catch(() => undefined);
 			reader.releaseLock();
 		}

@@ -1,3 +1,4 @@
+import type { LiteralMessage } from "@ryu/i18n/react";
 import type { UIMessage } from "ai";
 
 export interface UnreadMessageState {
@@ -7,7 +8,7 @@ export interface UnreadMessageState {
 }
 
 export function getIncomingMessageIds(
-	messages: readonly UIMessage[]
+	messages: readonly Pick<UIMessage, "id" | "role">[]
 ): string[] {
 	const seen = new Set<string>();
 	const ids: string[] = [];
@@ -23,8 +24,14 @@ export function getIncomingMessageIds(
 	return ids;
 }
 
-export function getUnreadMessageLabel(count: number): string {
-	return `${count} new message${count === 1 ? "" : "s"}`;
+export function getUnreadMessageLabel(
+	count: number,
+	tl: LiteralMessage
+): string {
+	return tl(
+		"{count, plural, one {{countLabel} new message} other {{countLabel} new messages}}",
+		{ count, countLabel: String(count) }
+	);
 }
 
 export function createUnreadMessageState(
@@ -66,4 +73,17 @@ export function clearUnreadMessageState(
 	state: UnreadMessageState
 ): UnreadMessageState {
 	return { ...state, unreadIds: [] };
+}
+
+/**
+ * Whether a scroll viewport already shows its last pixel. Scrolling such a
+ * viewport to its end moves nothing and fires no scroll event, so a caller that
+ * relies on the scroller's follow callback has to settle the state itself.
+ */
+export function isAtLiveEdge(
+	viewport: Pick<HTMLElement, "clientHeight" | "scrollHeight" | "scrollTop">
+): boolean {
+	return (
+		viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1
+	);
 }

@@ -1,3 +1,4 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -20,9 +21,8 @@ import {
 import { Logo as OrbLogo } from "@ryu/ui/components/logo.tsx";
 import { PageHeader } from "@ryu/ui/components/page-header.tsx";
 import { SidebarInset, SidebarProvider } from "@ryu/ui/components/sidebar.tsx";
-import { StaggerReveal } from "@ryu/ui/components/stagger-reveal.tsx";
 import { TooltipProvider } from "@ryu/ui/components/tooltip.tsx";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { closeCurrentWindow } from "@/lib/tauri-bridge.ts";
 import {
 	type StandaloneAppNavigation,
@@ -35,7 +35,17 @@ import {
 	usePluginContributionsQuery,
 } from "@/src/hooks/usePluginContributions.ts";
 import { useStandaloneApps } from "@/src/hooks/useStandaloneApps.ts";
+import { toastActionError } from "@/src/lib/action-error.ts";
+import { isNavigablePluginCompanion } from "@/src/lib/plugin-companion-navigation.ts";
 import PluginCompanionPage from "@/src/pages/PluginCompanionPage.tsx";
+import {
+	type StandaloneUnavailableReason,
+	standaloneUnavailableDescription,
+} from "./HostedStandaloneAppEntry-copy.ts";
+import {
+	standaloneWindowTitle,
+	useStandaloneWindowTitle,
+} from "./hosted-standalone-window-title.ts";
 
 function StartupState({
 	title,
@@ -46,41 +56,49 @@ function StartupState({
 }) {
 	return (
 		<div className="flex size-full items-center justify-center bg-background">
-			<StaggerReveal>
-				<div className="flex w-full max-w-md flex-col items-center gap-6 p-8">
-					<OrbLogo size="56px" variant="shimmer" />
-					<PageHeader
-						className="w-full text-center"
-						subtitle={description}
-						title={title}
-						titleClassName="text-center"
-					/>
-				</div>
-			</StaggerReveal>
+			<div className="fade-in flex w-full max-w-md animate-in flex-col items-center gap-6 p-8 duration-(--duration-base) ease-enter">
+				<OrbLogo size="56px" variant="shimmer" />
+				<PageHeader
+					className="w-full text-center"
+					size="app"
+					subtitle={description}
+					title={title}
+					titleClassName="text-center"
+				/>
+			</div>
 		</div>
 	);
 }
 
 function UnavailableStandaloneApp({
 	appId,
-	description,
+	reason,
 }: {
 	appId: string;
-	description: string;
+	reason: StandaloneUnavailableReason;
 }) {
+	const tl = useLiteralMessages();
 	return (
-		<Empty className="size-full bg-background">
+		<Empty appearance="standalone" className="size-full">
 			<EmptyHeader>
 				<EmptyMedia variant="icon">
 					<OrbLogo size="28px" variant="outline" />
 				</EmptyMedia>
 				<EmptyTitle>Standalone app unavailable</EmptyTitle>
 				<EmptyDescription>
-					{description} The app and its data remain safe in Ryu.
+					{standaloneUnavailableDescription(reason, tl)}
 				</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent>
-				<Button onClick={() => closeCurrentWindow().catch(() => undefined)}>
+				<Button
+					onClick={() =>
+						closeCurrentWindow().catch((error: unknown) => {
+							toastActionError(tl("Couldn't close this window"), error, tl);
+						})
+					}
+					size="sm"
+					variant="outline"
+				>
 					Close window
 				</Button>
 			</EmptyContent>
@@ -98,10 +116,13 @@ function HostedStandaloneSurface({
 	companionId: string;
 	appName: string;
 }) {
+	const tl = useLiteralMessages();
 	const [navigation, setNavigation] = useState<StandaloneAppNavigation>({
 		target: pluginCompanionPath(companionId),
 	});
 	const [removeOpen, setRemoveOpen] = useState(false);
+	const [removeError, setRemoveError] = useState<string | null>(null);
+	const [removing, setRemoving] = useState(false);
 	const { closeStandaloneWindow, uninstall: uninstallStandalone } =
 		useStandaloneApps();
 
@@ -110,9 +131,20 @@ function HostedStandaloneSurface({
 	}, []);
 
 	const handleRemove = async () => {
-		await uninstallStandalone(appId);
-		setRemoveOpen(false);
-		await closeStandaloneWindow();
+		if (removing) {
+			return;
+		}
+		setRemoving(true);
+		setRemoveError(null);
+		try {
+			await uninstallStandalone(appId);
+			await closeStandaloneWindow();
+			setRemoveOpen(false);
+		} catch (cause) {
+			setRemoveError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setRemoving(false);
+		}
 	};
 
 	return (
@@ -121,7 +153,10 @@ function HostedStandaloneSurface({
 				<StandaloneAppSidebar
 					appId={appId}
 					onNavigate={handleNavigate}
-					onRequestRemove={() => setRemoveOpen(true)}
+					onRequestRemove={() => {
+						setRemoveError(null);
+						setRemoveOpen(true);
+					}}
 				/>
 				<SidebarInset>
 					<TabsProvider
@@ -140,22 +175,45 @@ function HostedStandaloneSurface({
 					</TabsProvider>
 				</SidebarInset>
 			</SidebarProvider>
-			<AlertDialog onOpenChange={setRemoveOpen} open={removeOpen}>
+			<AlertDialog
+				onOpenChange={(open) => {
+					if (!removing) {
+						setRemoveOpen(open);
+					}
+				}}
+				open={removeOpen}
+			>
 				<AlertDialogContent>
 					<AlertDialogHeader>
 						<AlertDialogTitle>Remove standalone app?</AlertDialogTitle>
 						<AlertDialogDescription>
-							This closes this app-first window and removes its standalone
-							launcher. {appName} stays installed inside Ryu, and its data,
-							settings, and connections are not deleted.
+							{tl(
+								"This closes this app-first window and removes its standalone launcher. {appName} stays installed inside Ryu, and its data, settings, and connections are not deleted.",
+								{ appName }
+							)}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
+					{removeError ? (
+						<p className="text-sm text-status-destructive" role="alert">
+							{tl(
+								"{removeError} Try again to finish removing the standalone app.",
+								{
+									removeError,
+								}
+							)}
+						</p>
+					) : null}
 					<AlertDialogFooter>
-						<AlertDialogCancel>Cancel</AlertDialogCancel>
+						<AlertDialogCancel disabled={removing}>Cancel</AlertDialogCancel>
 						<AlertDialogAction
-							onClick={() => handleRemove().catch(() => undefined)}
+							disabled={removing}
+							onClick={(event) => {
+								event.preventDefault();
+								// handleRemove shows its own failure in removeError.
+								handleRemove().catch(() => undefined);
+							}}
 						>
-							Remove standalone app
+							{removing ? "Removing…" : "Remove standalone app"}
 						</AlertDialogAction>
 					</AlertDialogFooter>
 				</AlertDialogContent>
@@ -169,14 +227,13 @@ export default function HostedStandaloneAppEntry({ appId }: { appId: string }) {
 	usePluginContributionsLiveRefresh();
 	const { data, error, isLoading } = usePluginContributionsQuery();
 	const companion = data?.companions.find(
-		(candidate) => candidate.pluginId === appId && candidate.hasUi !== false
+		(candidate) =>
+			candidate.pluginId === appId && isNavigablePluginCompanion(candidate)
 	);
 
-	useEffect(() => {
-		if (companion?.label || companion?.name) {
-			document.title = companion.label || companion.name;
-		}
-	}, [companion]);
+	const tl = useLiteralMessages();
+	const windowTitle = standaloneWindowTitle(tl, companion);
+	useStandaloneWindowTitle(windowTitle);
 
 	if (isLoading) {
 		return (
@@ -190,11 +247,7 @@ export default function HostedStandaloneAppEntry({ appId }: { appId: string }) {
 		return (
 			<UnavailableStandaloneApp
 				appId={appId}
-				description={
-					error
-						? "Ryu could not load this app from the active node."
-						: "This app is disabled or no longer installed on the active node."
-				}
+				reason={error ? "load-failed" : "missing"}
 			/>
 		);
 	}
@@ -202,7 +255,7 @@ export default function HostedStandaloneAppEntry({ appId }: { appId: string }) {
 	return (
 		<HostedStandaloneSurface
 			appId={appId}
-			appName={companion.label || companion.name}
+			appName={windowTitle ?? companion.name}
 			companionId={companion.id}
 		/>
 	);

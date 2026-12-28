@@ -1,13 +1,9 @@
-import { Button } from "@ryu/ui/components/button";
 import {
-	Card,
-	CardContent,
-	CardFooter,
-	CardHeader,
-	CardTitle,
-} from "@ryu/ui/components/card";
-import { Label } from "@ryu/ui/components/label";
-import { RadioGroup, RadioGroupItem } from "@ryu/ui/components/radio-group";
+	OnboardingActions,
+	OnboardingCta,
+} from "@ryu/blocks/desktop/onboarding-shell.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { RadioGroup, RadioGroupCard } from "@ryu/ui/components/radio-group.tsx";
 import { useState } from "react";
 import {
 	ONBOARDING_SOURCES,
@@ -15,7 +11,7 @@ import {
 } from "@/src/lib/api/onboarding-activation.ts";
 import { ActivationStepShell } from "./ActivationStepShell.tsx";
 
-const SOURCE_LABELS: Readonly<Record<OnboardingSource, string>> = {
+const SOURCE_LABELS = {
 	community: "A community or event",
 	friend: "A friend or colleague",
 	newsletter: "A newsletter",
@@ -25,17 +21,20 @@ const SOURCE_LABELS: Readonly<Record<OnboardingSource, string>> = {
 	social: "Social media",
 	work: "My workplace",
 	youtube: "YouTube",
-};
+} satisfies Readonly<Record<OnboardingSource, string>>;
 
 export function AcquisitionSourceStep({
 	busy = false,
 	error,
 	onContinue,
+	onSkip,
 }: {
 	busy?: boolean;
 	error?: string | null;
 	onContinue: (source: OnboardingSource) => void;
+	onSkip: () => void;
 }) {
+	const tl = useLiteralMessages();
 	const [source, setSource] = useState<OnboardingSource | null>(null);
 
 	return (
@@ -43,55 +42,52 @@ export function AcquisitionSourceStep({
 			subtitle="This helps us understand how people find Ryu."
 			title="Where did you hear about us?"
 		>
-			<Card className="w-full max-w-xl border border-border/60">
-				<CardHeader>
-					<CardTitle>One quick question</CardTitle>
-				</CardHeader>
-				<CardContent>
-					<RadioGroup
-						aria-label="Where did you hear about us?"
-						onValueChange={(value: unknown) => {
-							if (
-								typeof value === "string" &&
-								(ONBOARDING_SOURCES as readonly string[]).includes(value)
-							) {
-								setSource(value as OnboardingSource);
-							}
-						}}
-						value={source ?? ""}
+			<RadioGroup
+				aria-label="Where did you hear about us?"
+				className="grid-cols-1 sm:grid-cols-2"
+				spacing="compact"
+				onValueChange={(value) => {
+					const selected = ONBOARDING_SOURCES.find(
+						(source) => source === value
+					);
+					if (selected) {
+						setSource(selected);
+					}
+				}}
+				value={source ?? ""}
+			>
+				{ONBOARDING_SOURCES.map((value) => (
+					<RadioGroupCard
+						className="items-center p-3 pe-10"
+						data-testid={`onboarding-source-${value}`}
+						key={value}
+						value={value}
 					>
-						{ONBOARDING_SOURCES.map((value) => {
-							const id = `onboarding-source-${value}`;
-							return (
-								<div className="flex items-center gap-3" key={value}>
-									<RadioGroupItem id={id} value={value} />
-									<Label className="font-normal text-sm" htmlFor={id}>
-										{SOURCE_LABELS[value]}
-									</Label>
-								</div>
-							);
-						})}
-					</RadioGroup>
-					{error ? (
-						<p className="mt-4 text-sm text-status-destructive" role="alert">
-							{error}
-						</p>
-					) : null}
-				</CardContent>
-				<CardFooter className="justify-end border-t">
-					<Button
-						disabled={busy || source === null}
-						loading={busy}
-						onClick={() => {
-							if (source) {
-								onContinue(source);
-							}
-						}}
-					>
-						Continue
-					</Button>
-				</CardFooter>
-			</Card>
+						<span className="text-sm">{tl(SOURCE_LABELS[value])}</span>
+					</RadioGroupCard>
+				))}
+			</RadioGroup>
+			{error ? (
+				<p className="text-sm text-status-destructive" role="alert">
+					{error}
+				</p>
+			) : null}
+			<OnboardingActions className="justify-between">
+				<OnboardingCta disabled={busy} onClick={onSkip} tone="secondary">
+					Skip for now
+				</OnboardingCta>
+				<OnboardingCta
+					disabled={busy || source === null}
+					loading={busy}
+					onClick={() => {
+						if (source) {
+							onContinue(source);
+						}
+					}}
+				>
+					Continue
+				</OnboardingCta>
+			</OnboardingActions>
 		</ActivationStepShell>
 	);
 }

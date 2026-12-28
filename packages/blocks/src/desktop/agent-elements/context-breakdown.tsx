@@ -1,5 +1,9 @@
+"use client";
+
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
 import { formatCount } from "@ryu/ui/lib/number-format.ts";
 import { cn } from "@ryu/ui/lib/utils";
+import { useState } from "react";
 import {
 	type ContextBand,
 	type ContextBreakdownData,
@@ -7,7 +11,21 @@ import {
 	contextPct,
 	formatContextPct,
 } from "./context-breakdown-model.ts";
+import {
+	ContextStackBar,
+	ContextSwatch,
+	formatCompactTokens,
+	ROOM_KEY,
+	RollingFigure,
+} from "./context-meter-visual.tsx";
 import type { ContextUsage } from "./context-usage.tsx";
+import {
+	isPositiveContextCount,
+	nativeContextMax,
+	nativeContextRemaining,
+} from "./native-context-usage.mjs";
+import type { NativeTokenOperand } from "./native-token-count.mjs";
+import { PromptCacheSummary } from "./prompt-cache-summary.tsx";
 
 export type {
 	ContextBreakdownData,
@@ -29,29 +47,44 @@ export type {
  *
  * See `apps/core/src/sidecar/adapters/context_breakdown.rs` for the producer.
  */
-
-function BandRow({ band, total }: { band: ContextBand; total: number }) {
+function BandRow({
+	band,
+	hot,
+	onHot,
+	total,
+}: {
+	band: ContextBand;
+	hot: string | null;
+	onHot: (key: string | null) => void;
+	total: NativeTokenOperand;
+}) {
+	const on = hot === band.key;
 	return (
-		<div className="flex items-start gap-2.5 py-1.5">
-			<span
-				aria-hidden="true"
-				className={cn("mt-1 size-2.5 shrink-0 rounded-[3px]", band.className)}
-			/>
+		// Each row is the legend for its piece of the bar: pointing at it lights
+		// the piece and rolls the headline figure to its count.
+		<div
+			className={cn(
+				"flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors duration-150",
+				on ? "bg-foreground/6" : "bg-transparent"
+			)}
+			onPointerEnter={() => onHot(band.key)}
+		>
+			<ContextSwatch className={cn("mt-1", band.className)} />
 			<div className="min-w-0 flex-1">
 				<div className="truncate text-foreground text-xs">{band.label}</div>
 				{band.detail ? (
 					// Wraps rather than truncates: the detail is where the "why" lives
 					// (what the unattributed band is, how many servers the tools came
 					// from), and a clipped explanation is worse than a second line.
-					<div className="text-[11px] text-muted-foreground">{band.detail}</div>
+					<div className="text-muted-foreground text-xs">{band.detail}</div>
 				) : null}
 			</div>
-			<div className="shrink-0 text-right">
-				<div className="font-mono text-foreground text-xs tabular-nums">
+			<div className="shrink-0 text-end">
+				<div className="text-foreground text-xs tabular-nums">
 					{formatCount(band.tokens)}
 				</div>
-				{total > 0 ? (
-					<div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+				{isPositiveContextCount(total) ? (
+					<div className="text-muted-foreground text-xs tabular-nums">
 						{formatContextPct(contextPct(band.tokens, total))}
 					</div>
 				) : null}
@@ -59,7 +92,6 @@ function BandRow({ band, total }: { band: ContextBand; total: number }) {
 		</div>
 	);
 }
-
 function SummaryRow({
 	label,
 	muted,
@@ -74,7 +106,7 @@ function SummaryRow({
 			<span className="text-muted-foreground">{label}</span>
 			<span
 				className={cn(
-					"font-mono tabular-nums",
+					"tabular-nums",
 					muted ? "text-muted-foreground" : "text-foreground"
 				)}
 			>
@@ -83,50 +115,18 @@ function SummaryRow({
 		</div>
 	);
 }
-
-/**
- * The stacked bar. Segments are separated by a 2px surface gap rather than a
- * border so adjacent fills never blend into one another, and the whole bar keeps
- * a track behind it so the unused remainder is visible as free space.
- */
-function BreakdownBar({
-	bands,
-	window: windowSize,
-}: {
-	bands: ContextBand[];
-	window: number;
-}) {
-	const drawn =
-		windowSize > 0 ? windowSize : bands.reduce((a, b) => a + b.tokens, 0);
-	if (!(drawn > 0)) {
-		return null;
+/** A finite count for drawing, or 0. */
+function drawable(value: NativeTokenOperand): number {
+	if (
+		typeof value !== "number" &&
+		typeof value !== "bigint" &&
+		typeof value !== "string"
+	) {
+		return 0;
 	}
-	return (
-		<div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-muted">
-			{bands.map((band) => {
-				const width = Math.max(
-					0,
-					Math.min(100, contextPct(band.tokens, drawn))
-				);
-				if (width <= 0) {
-					return null;
-				}
-				return (
-					<div
-						className={cn(
-							"h-full first:rounded-l-full last:rounded-r-full",
-							band.className
-						)}
-						key={band.key}
-						style={{ width: `${width}%` }}
-						title={`${band.label} — ${formatCount(band.tokens)} tokens`}
-					/>
-				);
-			})}
-		</div>
-	);
+	const n = Number(value);
+	return Number.isFinite(n) ? n : 0;
 }
-
 /**
  * Full context breakdown for one conversation.
  *
@@ -145,9 +145,13 @@ export function ContextBreakdownPanel({
 	className?: string;
 	usage?: ContextUsage | null;
 }) {
+	const tl = useLiteralMessages();
+	// Remaining context tokens, not the price sense of the bare "Free".
+	const freeLabel =
+		useOptionalI18n()?.t("context.freeTokens", {}, "Free") ?? "Free";
+	const [hot, setHot] = useState<string | null>(null);
 	const windowSize = usage?.total || breakdown?.window || 0;
 	const reported = usage?.used ?? 0;
-
 	if (!breakdown) {
 		return (
 			<div
@@ -164,51 +168,97 @@ export function ContextBreakdownPanel({
 			</div>
 		);
 	}
-
-	const bands = contextBands(breakdown, reported);
-	const occupied =
-		reported > 0
-			? Math.max(reported, breakdown.attributed)
-			: breakdown.attributed;
-	const free = Math.max(0, windowSize - occupied);
+	const bands = contextBands(breakdown, reported, tl);
+	const occupied = isPositiveContextCount(reported)
+		? nativeContextMax(
+				() => reported,
+				() => breakdown.attributed
+			)
+		: breakdown.attributed;
+	const free = nativeContextRemaining(
+		() => windowSize,
+		() => occupied
+	);
 	// Over-estimation: Core attributed MORE than the provider billed. Surfaced as
 	// its own line so the numbers below the bar always add up on inspection.
-	const overEstimate = Math.max(0, breakdown.attributed - reported);
-
+	const overEstimate = nativeContextRemaining(
+		() => breakdown.attributed,
+		() => reported
+	);
+	const knownWindow = isPositiveContextCount(windowSize);
+	const hotBand = bands.find((band) => band.key === hot);
+	const figure =
+		hot === ROOM_KEY
+			? drawable(free)
+			: hotBand
+				? hotBand.tokens
+				: drawable(occupied);
+	const caption =
+		hot === ROOM_KEY
+			? freeLabel
+			: hotBand
+				? hotBand.label
+				: knownWindow
+					? tl("of {total}", {
+							total: formatCompactTokens(drawable(windowSize)),
+						})
+					: tl("estimated");
 	return (
 		<div
 			className={cn(
-				"scroll-fade flex h-full flex-col gap-4 overflow-y-auto p-4",
+				"scroll-fade flex h-full flex-col gap-5 overflow-y-auto p-4",
 				className
 			)}
+			onPointerLeave={() => setHot(null)}
 		>
-			<div className="flex flex-col gap-2">
-				<div className="flex items-baseline justify-between gap-4">
-					<h2 className="font-medium text-foreground text-sm">
+			<div className="flex flex-col">
+				<div className="flex items-center justify-between gap-4">
+					<h2 className="font-medium text-foreground text-sm tracking-[-0.01em]">
 						Context window
 					</h2>
-					{windowSize > 0 ? (
-						<span className="font-mono text-foreground text-sm tabular-nums">
+					{knownWindow ? (
+						<span className="text-muted-foreground text-xs tabular-nums">
 							{formatContextPct(contextPct(occupied, windowSize))}
 						</span>
 					) : null}
 				</div>
-				<BreakdownBar bands={bands} window={windowSize} />
-				<p className="text-[11px] text-muted-foreground">
+				<div className="mt-2.5 mb-4 flex items-baseline gap-1.5">
+					<RollingFigure
+						className="font-medium text-3xl text-foreground leading-8"
+						text={formatCompactTokens(figure)}
+						value={figure}
+					/>
+					<span className="truncate text-muted-foreground text-xs">
+						{caption}
+					</span>
+				</div>
+				<ContextStackBar
+					hot={hot}
+					onHot={setHot}
+					room={knownWindow ? drawable(free) : undefined}
+					segments={bands}
+				/>
+				<p className="mt-3 text-muted-foreground text-xs leading-relaxed">
 					{breakdown.plane === "acp"
-						? "Estimated — this agent builds part of its own prompt, so Core can only measure what it supplied."
+						? "Estimated. This agent builds part of its own prompt, so Core can only measure what it supplied."
 						: "Estimated from the prompt Core assembled for the last turn."}
 				</p>
 			</div>
 
-			<div className="flex flex-col divide-y divide-border">
+			<div className="-mx-2.5 flex flex-col gap-0.5">
 				{bands.map((band) => (
-					<BandRow band={band} key={band.key} total={windowSize || occupied} />
+					<BandRow
+						band={band}
+						hot={hot}
+						key={band.key}
+						onHot={setHot}
+						total={windowSize || occupied}
+					/>
 				))}
 			</div>
 
 			<div className="flex flex-col gap-1.5 border-border border-t pt-3">
-				{reported > 0 ? (
+				{isPositiveContextCount(reported) ? (
 					<SummaryRow
 						label="Reported by provider"
 						value={formatCount(reported) ?? "—"}
@@ -222,24 +272,46 @@ export function ContextBreakdownPanel({
 					<SummaryRow
 						label="Over-estimated"
 						muted
-						value={`${formatCount(overEstimate)} tokens`}
+						value={tl(
+							"{count, plural, one {{countText} token} other {{countText} tokens}}",
+							{
+								count: overEstimate,
+								countText: formatCount(overEstimate) ?? "—",
+							}
+						)}
 					/>
 				) : null}
 				{breakdown.reserveOutput > 0 ? (
 					<SummaryRow
 						label="Reserved for reply"
 						muted
-						value={`${formatCount(breakdown.reserveOutput)} tokens`}
+						value={tl(
+							"{count, plural, one {{countText} token} other {{countText} tokens}}",
+							{
+								count: breakdown.reserveOutput,
+								countText: formatCount(breakdown.reserveOutput) ?? "—",
+							}
+						)}
 					/>
 				) : null}
-				{windowSize > 0 ? (
+				{isPositiveContextCount(windowSize) ? (
 					<SummaryRow
-						label="Free"
+						label={freeLabel}
 						muted
-						value={`${formatCount(free)} of ${formatCount(windowSize)}`}
+						value={tl("{free} of {total}", {
+							free: formatCount(free) ?? "—",
+							total: formatCount(windowSize) ?? "—",
+						})}
 					/>
 				) : null}
 			</div>
+
+			{usage ? (
+				<PromptCacheSummary
+					className="border-border border-t pt-3 text-xs"
+					usage={usage}
+				/>
+			) : null}
 		</div>
 	);
 }

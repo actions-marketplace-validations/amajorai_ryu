@@ -1,4 +1,6 @@
+import { translate as tl } from "@ryu/i18n/core";
 import type { Tab } from "@/src/contexts/TabsContext.tsx";
+import type { ArtifactView } from "@/src/lib/live-artifacts.ts";
 import {
 	snapshotTab,
 	type TabTransfer,
@@ -9,13 +11,19 @@ import { conversationEntityKey } from "@/src/lib/window-routing.ts";
 import { useArtifactStore } from "@/src/store/useArtifactStore.ts";
 import { useNodeStore } from "@/src/store/useNodeStore.ts";
 
+/** Outbound live store carriage reaches the unchanged native serializer.
+ * This does not claim a parsed recipient Artifact or widen its wire contract. */
+type OutboundTabTransfer = Omit<TabTransfer, "artifact"> & {
+	artifact?: ArtifactView;
+};
+
 /** Resolves true only after the new renderer has mounted the transferred tab.
  * A failed/cancelled drag or window creation leaves the source untouched. */
 export async function moveTabToWindow(
 	tab: Tab,
 	dragOut = false
 ): Promise<boolean> {
-	const transfer: TabTransfer = {
+	const transfer: OutboundTabTransfer = {
 		version: 1,
 		tab: snapshotTab(tab),
 		node: useNodeStore.getState().getActiveNode(tab.id).name,
@@ -37,7 +45,9 @@ export async function moveTabToWindow(
 	});
 	if (moved && JSON.stringify(snapshotTab(tab)) !== snapshot) {
 		throw new TabTransferBlockedError(
-			"This tab changed while its new window was opening. Your latest edits are still in the original window."
+			tl(
+				"This tab changed while its new window was opening. Your latest edits are still in the original window."
+			)
 		);
 	}
 	return moved;

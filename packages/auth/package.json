@@ -11,6 +11,9 @@
     "./lib/login-approval-contract": {
       "default": "./src/lib/login-approval-contract.ts"
     },
+    "./*.ts": {
+      "default": "./src/*.ts"
+    },
     "./*": {
       "default": "./src/*.ts"
     }
@@ -22,7 +25,8 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.600.0",
     "@better-auth/api-key": "catalog:",
-    "@better-auth/cimd": "1.7.1",
+    "@better-auth/cimd": "1.7.16",
+    "@better-auth/core": "1.7.16",
     "@better-auth/expo": "catalog:",
     "@better-auth/i18n": "catalog:",
     "@better-auth/mcp": "catalog:",
@@ -33,15 +37,21 @@
     "@polar-sh/better-auth": "catalog:",
     "@polar-sh/sdk": "^0.42.2",
     "@ryu/env": "workspace:*",
+    "@ryuhq/protocol": "workspace:*",
     "better-auth": "catalog:",
     "better-auth-harmony": "1.3.2",
+    "better-call": "1.4.5",
     "dotenv": "catalog:",
-    "sharp": "^0.35.4",
+    "sharp": "^0.35.5",
     "standardwebhooks": "^1.0.0",
+    "validator": "13.15.35",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@ryu/config": "workspace:*",
+    "@types/react": "^19.2.14",
+    "@types/validator": "13.15.10",
+    "react": "^19.2.4",
     "typescript": "^5"
   }
 }

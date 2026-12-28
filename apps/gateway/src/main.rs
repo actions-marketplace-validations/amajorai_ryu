@@ -9,90 +9,127 @@ mod composio;
 mod compression;
 mod concurrency;
 mod config;
+mod connections;
 mod crash;
 mod credit_pools;
+mod custody;
+mod egress;
+mod enforcement;
 mod error;
 mod evals;
 mod evaluators;
 mod firewall;
 mod governance;
+mod http_trace;
+mod identity;
 mod jobs;
 mod metrics;
+mod online_evals;
+mod org_limits;
+mod own_supply_discovery;
+mod own_supply_table;
 mod passthrough;
+mod phone_calls;
 mod pipeline;
+mod platform_floor;
 mod policy;
 mod policy_alert;
 mod profile;
+mod provider_pools;
 mod provider_vault;
 mod providers;
 mod quota;
 mod rate_limit;
 mod reporter;
+mod responses_store;
 mod router;
 mod ryu_analytics;
+mod screening;
 mod security_contact;
 mod semantic_cache;
 mod skills;
+mod standing;
+mod startup;
 mod state;
 mod telemetry;
 mod tools;
 mod traffic;
 mod treg;
 mod untrusted;
+mod usage_windows;
+mod violations;
 mod wasm_policy;
+mod web_config;
+mod web_pools;
 
 use std::{sync::Arc, time::Duration};
 
-use axum::http::HeaderValue;
-use tower_http::{
-    cors::{Any, CorsLayer},
-    timeout::TimeoutLayer,
-    trace::TraceLayer,
-};
+use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-use crate::{config::GatewayConfig, state::AppState};
+use crate::{
+    config::GatewayConfig,
+    http_trace::{http_server_span, record_http_response, shutdown_signal},
+    startup::{
+        auth_disabled_startup_rejected, capture_seal_key, config_file_notice, cors_allowed_origins,
+        cors_layer, hosted_web_origin_allowed, print_generated_key, SealKeyStatus,
+    },
+    state::AppState,
+};
 
-fn auth_disabled_startup_rejected(bind_addr: &str, fleet: bool, require_auth: bool) -> bool {
-    if require_auth {
-        return false;
+fn main() -> anyhow::Result<()> {
+    // Windows DLL sideloading hardening (the Yoba pattern: a genuine signed
+    // executable beside a planted DLL). Restrict the search order before any
+    // code can load a library by name; the build-time /DEPENDENTLOADFLAG
+    // still covers static imports if Windows refuses.
+    if let Err(error) = ryu_sidecar_runtime::dll_search::harden_dll_search() {
+        eprintln!("ryu-gateway: could not restrict the DLL search order: {error}");
     }
-    let is_loopback_bind = bind_addr
-        .parse::<std::net::SocketAddr>()
-        .map(|address| address.ip().is_loopback())
-        .unwrap_or_else(|_| {
-            bind_addr
-                .rsplit_once(':')
-                .is_some_and(|(host, _)| host == "localhost")
-        });
-    !is_loopback_bind || fleet
+    if std::env::args().any(|argument| argument == "--version") {
+        println!("ryu-gateway {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let seal_key = capture_seal_key()?;
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some("print-key") {
+        return print_generated_key(arguments.next().as_deref());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(seal_key))
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run(seal_key: SealKeyStatus) -> anyhow::Result<()> {
+    ryu_gw_credentials::protect_process_environment_if_present(&[
+        "GATEWAY_MASTER_KEY",
+        "GATEWAY_ADMIN_KEY",
+        "GATEWAY_CORE_RELAY_KEY",
+        "GATEWAY_CORE_PROOF_KEY",
+        "GATEWAY_CORE_PROOF_MASTER_KEY",
+        "GATEWAY_CORE_RELAY_MASTER_KEY",
+    ])?;
+    // The sealing key now lives only in this process's memory: keep same-UID
+    // processes from reading it through procfs/ptrace.
+    if !matches!(seal_key, SealKeyStatus::Unavailable(_)) {
+        ryu_gw_credentials::protect_process_environment()?;
+    }
+
     // OpenTelemetry export seam (#540, P1): build an OPTIONAL OTLP layer that is
     // installed ONLY when diagnostics export is enabled (`RYU_DIAGNOSTICS_EXPORT_ENABLED`)
     // AND a destination is set (`OTEL_EXPORTER_OTLP_ENDPOINT`). With the flag off this
-    // resolves to `None` — `Option<Layer>` is itself a `Layer` whose `None` does
+    // resolves to `None`, `Option<Layer>` is itself a `Layer` whose `None` does
     // nothing, so zero spans egress and the always-on local sinks (stdout `fmt` + the
-    // `audit/` SQLite store) are untouched. The provider is held for the process
-    // lifetime (leaked) so batched spans flush. Mirrors `apps/core/src/main.rs`.
-    let (otel_layer, otel_provider) = match telemetry::build_otlp_layer() {
-        Some((layer, provider)) => (Some(layer), Some(provider)),
-        None => (None, None),
-    };
+    // `audit/` SQLite store) are untouched. The provider is retained inside
+    // `telemetry` and flushed by `telemetry::shutdown()` when the server returns.
+    // Mirrors `apps/core/src/main.rs`.
+    let otel_layer = telemetry::build_otlp_layer().map(|(layer, _provider)| layer);
 
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "ryu_gateway=debug,info".into()))
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with(tracing_subscriber::fmt::layer())
         .with(otel_layer)
         .init();
-
-    // Keep the tracer provider alive for the whole process so the batch exporter
-    // continues to flush; leaking is intentional (mirrors a process-global sink).
-    if let Some(provider) = otel_provider {
-        std::mem::forget(provider);
-    }
 
     tracing::info!("ryu-gateway v{} starting", env!("CARGO_PKG_VERSION"));
 
@@ -104,7 +141,22 @@ async fn main() -> anyhow::Result<()> {
     // `before_send`; never fed `tracing`/log events, so no content reaches Sentry.
     let _crash_guard = crash::init();
 
+    startup::log_seal_key_status(&seal_key);
+    // One-time migration: seal secrets an operator (or an older build) left in
+    // plaintext. Comments and layout are kept; without a key the file is left
+    // as it is.
+    if let Some(path) = GatewayConfig::config_path().filter(|path| path.is_file()) {
+        match ryu_gw_credentials::sealed_config::reseal_file(&path) {
+            Ok(true) => tracing::info!("gateway.toml: sealed plaintext secrets in place"),
+            Ok(false) => {}
+            Err(error) => tracing::warn!("gateway.toml: could not seal plaintext secrets: {error}"),
+        }
+    }
     let mut config = GatewayConfig::load()?;
+    match config_file_notice(GatewayConfig::config_path().as_deref()) {
+        Ok(notice) => tracing::info!("{notice}"),
+        Err(warning) => tracing::warn!("{warning}"),
+    }
     let credential_dir = GatewayConfig::config_path()
         .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
         .ok_or_else(|| anyhow::anyhow!("cannot determine Gateway credential directory"))?;
@@ -128,6 +180,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Err(error) => return Err(error),
     }
+    if let Some(warning) = config.flat_rate_metering_warning() {
+        tracing::warn!("{warning}");
+    }
 
     let bind_addr = std::env::args()
         .skip(1)
@@ -135,47 +190,98 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|a| a.strip_prefix("--bind=").map(str::to_string))
         .unwrap_or_else(|| config.bind.clone());
 
-    tracing::info!(
-        bind = %bind_addr,
-        openai = config.providers.openai.is_some(),
-        anthropic = config.providers.anthropic.is_some(),
-        local = config.providers.local.is_some(),
-        openrouter = config.providers.openrouter.is_some(),
-        core = config.providers.core.is_some(),
-        auth_required = config.auth.require_auth,
-        firewall = config.firewall.enabled,
-        cache = config.cache.enabled,
-        circuit_breaker = config.circuit_breaker.enabled,
-        skills = config.skills.skills.len(),
-        audit = config.audit.enabled,
-        evals = config.evals.enabled,
-        composio = config.composio.enabled,
-        semantic_cache = config.semantic_cache.enabled,
-        telegram = config.channels.telegram.is_some(),
-        control_plane = config.control_plane.enabled,
-        slack = config.channels.slack.is_some(),
-        discord = config.channels.discord.is_some(),
-        whatsapp = config.channels.whatsapp.is_some(),
-        bluebubbles = config.channels.bluebubbles.is_some(),
-        "configuration loaded"
-    );
+    startup::log_loaded_configuration(&config, &bind_addr);
 
     // Even an explicit development auth opt-out cannot expose a billable proxy.
-    if auth_disabled_startup_rejected(&bind_addr, config.fleet, config.auth.require_auth) {
+    // Custody comes only from the vault signals; the fleet flag is exposure
+    // hardening on its own. Either one holds the process to the hardened
+    // posture, so a replica marked Fleet only by its environment and a
+    // self-hosted stack behind its own proxy both refuse to run without auth.
+    let custody = custody::GatewayCustody::from_env();
+    let exposure_hardened = custody::exposure_hardened(config.fleet, custody);
+    if auth_disabled_startup_rejected(&bind_addr, exposure_hardened, config.auth.require_auth) {
         anyhow::bail!(
             "refusing to start: gateway auth is DISABLED for an externally reachable posture \
-             (bind={bind_addr}, fleet={}). Anyone who can reach this port could use your \
-             providers and spend your credits. Enable auth.require_auth; fleet replicas \
-             must never run unauthenticated even when their listener is loopback behind a load balancer.",
+             (bind={bind_addr}, custody={}, fleet_flag={}). Anyone who can reach this port could \
+             use your providers and spend your credits. Enable auth.require_auth; a Gateway behind \
+             a load balancer must never run unauthenticated even when its listener is loopback.",
+            custody.as_str(),
             config.fleet
+        );
+    }
+    // Credit debit spends a hosted organization's balance, so Fleet custody
+    // refuses a fail-open debit even when `gateway.toml` leaves the fleet flag
+    // off (`GatewayConfig::load` already refuses it under the flag).
+    if custody.is_fleet() && config.credits.enabled && !config.credits.fail_closed {
+        anyhow::bail!(
+            "refusing to start a hosted fleet Gateway with credit debit fail-open; set \
+             GATEWAY_CREDITS_FAIL_CLOSED=true"
         );
     }
 
     // Build the shared state, applying the config-selected active backend for
     // every inverted stage. An unknown backend id refuses startup (fail-closed)
     // rather than silently falling back to the built-in.
-    let state =
-        Arc::new(AppState::new(config).map_err(|e| anyhow::anyhow!("refusing to start: {e}"))?);
+    let allow_hosted_web = hosted_web_origin_allowed(
+        std::env::var("RYU_CORS_ALLOW_HOSTED_WEB").ok().as_deref(),
+        config.auth.api_keys.iter().any(|key| key.trusted_forwarder),
+        custody.is_fleet(),
+    );
+    // The fleet stamps a Ryu-derived identity on every upstream request, so it
+    // refuses to start without the identity secrets; other custodies run
+    // without them and send no upstream identity.
+    let identity_keys = identity::IdentityKeys::from_env(custody)
+        .map_err(|e| anyhow::anyhow!("refusing to start: {e}"))?;
+    // Boot check I1 (spec 02.6.3): on the fleet a remote screening
+    // processor's credential must not be one a chat provider slot holds.
+    if custody.is_fleet() {
+        screening::check_remote_credentials(&config, &|name| std::env::var(name).ok())
+            .map_err(|e| anyhow::anyhow!("refusing to start: {e}"))?;
+    }
+    // Custody decides which routes exist, which a hosted replica refuses and
+    // which fleet-only provider slots (the Vercel lane) the registry builds.
+    let mut state = AppState::new_with_custody(config, custody)
+        .map_err(|e| anyhow::anyhow!("refusing to start: {e}"))?;
+    state.identity_keys = Arc::new(identity_keys);
+    tracing::info!(
+        custody = state.custody.as_str(),
+        exposure_hardened,
+        "gateway custody detected"
+    );
+    // The Ryu Router own-supply table: fleet gateways read the control plane's
+    // published table (last-known-good file at boot, else empty) and run
+    // discovery + canaries; every other gateway keeps the compiled seed.
+    state.own_supply = Arc::new(own_supply_table::OwnSupplyRuntime::for_process(
+        own_supply_table::fleet_from_env(),
+        Some(credential_dir.as_path()),
+    ));
+    // Detection only: log which flagged egress features are active here.
+    api::egress_posture::log_boot_posture(&state);
+    let state = Arc::new(state);
+    // Screener readiness (addendum 10.3): probe every backend now and every
+    // 10 s. An engine down at boot opens its breaker, so the replica starts
+    // in degraded mode instead of failing to start; `/health` never depends
+    // on the screener.
+    {
+        let s = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(screening::PROBE_EVERY);
+            loop {
+                interval.tick().await;
+                s.screening.probe_all().await;
+                s.screening.publish_transitions(&s.traffic);
+            }
+        });
+    }
+    own_supply_table::spawn_poller(Arc::clone(&state.own_supply));
+    // Online evals: score sampled production traffic off the request path.
+    if online_evals::spawn_worker(&state) {
+        tracing::info!(
+            evaluators = state.config.evals.online.evaluators.len(),
+            "online evals: background scorer started"
+        );
+    }
+    own_supply_discovery::spawn(Arc::clone(&state));
 
     // Channels: register configured messaging surfaces (Telegram, etc.). Each
     // runs its own inbound loop and routes messages through the gateway pipeline.
@@ -190,16 +296,17 @@ async fn main() -> anyhow::Result<()> {
     // control plane is required for startup; refresh failures retain the last
     // verified policy instead of serving an empty policy.
     if let Some(source) = policy::PolicySource::from_env() {
-        let policy = source.fetch(&state.http).await.map_err(|error| {
+        let resolved = source.fetch_resolved(&state.http).await.map_err(|error| {
             anyhow::anyhow!("refusing to start: initial control-plane policy fetch failed: {error}")
         })?;
         tracing::info!(
-            approved_models = policy.approved_models.len(),
-            locked_guardrails = policy.locked_guardrails.len(),
-            allowed_regions = policy.allowed_regions.len(),
+            approved_models = resolved.policy.approved_models.len(),
+            locked_guardrails = resolved.policy.locked_guardrails.len(),
+            allowed_regions = resolved.policy.allowed_regions.len(),
+            policy_version = resolved.policy_version.as_deref().unwrap_or("unversioned"),
             "policy: fetched effective control-plane policy"
         );
-        state.set_policy(policy);
+        let _ = state.apply_resolved_policy(resolved);
 
         let s = Arc::clone(&state);
         tokio::spawn(async move {
@@ -207,8 +314,10 @@ async fn main() -> anyhow::Result<()> {
             interval.tick().await; // skip the immediate tick (already fetched)
             loop {
                 interval.tick().await;
-                match source.fetch(&s.http).await {
-                    Ok(policy) => s.set_policy(policy),
+                match source.fetch_resolved(&s.http).await {
+                    Ok(resolved) => {
+                        s.apply_resolved_policy(resolved);
+                    }
                     Err(e) => tracing::warn!("policy: refresh failed ({e})"),
                 }
             }
@@ -216,7 +325,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Static policy-drift check (dangerous-tool-combo + elevation drift). Run
-    // unconditionally — standalone gateways with no control plane still get the
+    // unconditionally, standalone gateways with no control plane still get the
     // check. Warn-only: nothing is blocked. The firewall is read live via
     // `with_firewall` (at startup it equals `state.config.firewall`).
     for warning in policy::detect_drift(
@@ -234,82 +343,49 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // Background: evict stale rate-limit buckets every 5 minutes
-    {
-        let s = Arc::clone(&state);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(300));
-            loop {
-                interval.tick().await;
-                s.rate_limiter.evict_stale(Duration::from_secs(600));
-            }
-        });
-    }
-
-    // Background: evict expired cache entries (exact + semantic) every minute
-    {
-        let s = Arc::clone(&state);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                s.cache.evict_expired();
-                if let Some(sc) = s.semantic_cache.active() {
-                    sc.evict_expired();
-                }
-            }
-        });
-    }
+    startup::spawn_eviction_loops(&state);
 
     // Background: push eval/budget/audit aggregates up to the control plane
     reporter::spawn(Arc::clone(&state));
+    // Violation outbox upkeep (excerpt expiry, size and row caps) runs
+    // whether or not a control plane is configured.
+    violations::spawn_maintenance(Arc::clone(&state));
 
     // CORS (F3): clamp off the permissive `allow_origin(Any)`. The gateway can bind
     // `0.0.0.0` and several privileged routes authorize on loopback posture alone,
     // so a bare `Any` origin let any web page the user visits `fetch()` a state
     // change cross-origin. Mirror Core's proven allowlist (apps/core/src/server:
-    // desktop/webapp vite dev + tauri prod + hosted web app) plus a comma-split
-    // `RYU_CORS_ORIGINS` escape hatch. `allow_private_network(true)` matches Core's
+    // desktop/webapp vite dev + tauri prod, and the hosted web app only for a
+    // Ryu-paired gateway) plus a comma-split `RYU_CORS_ORIGINS` escape hatch.
+    // `allow_private_network(true)` matches Core's
     // tauri-origin→loopback hop (Chrome's Private Network Access preflight). No
     // credentials are set, so a specific-origin list with `allow_headers(Any)` is
     // legal in tower-http and preserves the editor-AI `Authorization` header.
-    let mut cors_origins: Vec<HeaderValue> = [
-        "http://localhost:5173",   // desktop vite dev
-        "http://localhost:5174",   // webapp vite dev
-        "http://127.0.0.1:5173",   // desktop vite dev (127 variant)
-        "http://127.0.0.1:5174",   // webapp vite dev (127 variant)
-        "http://localhost:1420",   // tauri dev
-        "tauri://localhost",       // tauri prod (macOS/Linux)
-        "https://tauri.localhost", // tauri prod (Windows)
-        "http://tauri.localhost",  // tauri prod (Windows alt)
-        "https://app.ryuhq.com",   // hosted web app → local gateway
-    ]
-    .into_iter()
-    .filter_map(|origin| origin.parse::<HeaderValue>().ok())
-    .collect();
-    if let Ok(extra) = std::env::var("RYU_CORS_ORIGINS") {
-        cors_origins.extend(
-            extra
-                .split(',')
-                .map(str::trim)
-                .filter(|origin| !origin.is_empty())
-                .filter_map(|origin| origin.parse::<HeaderValue>().ok()),
-        );
-    }
-    let cors = CorsLayer::new()
-        .allow_origin(cors_origins)
-        .allow_methods(Any)
-        .allow_headers(Any)
-        .allow_private_network(true);
+    let cors_origins = cors_allowed_origins(
+        allow_hosted_web,
+        std::env::var("RYU_CORS_ORIGINS").ok().as_deref(),
+    );
+    let cors = cors_layer(cors_origins);
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     let app = api::router(Arc::clone(&state))
         .layer(axum::Extension(listener.local_addr()?))
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(http_server_span)
+                .on_response(record_http_response),
+        )
         .layer(TimeoutLayer::with_status_code(
             axum::http::StatusCode::GATEWAY_TIMEOUT,
             Duration::from_secs(300),
         ))
+        // The timeout's 504 has an empty body; it gets the JSON envelope.
+        .layer(axum::middleware::from_fn(
+            api::http_conventions::gateway_timeout_envelope,
+        ))
+        // The router stamps `x-request-id` itself; this outer copy only fills
+        // it in on a 504 the timeout produced after dropping the request.
+        .layer(axum::middleware::from_fn(api::http_conventions::request_id))
         .layer(cors);
 
     tracing::info!("listening on http://{}", listener.local_addr()?);
@@ -317,32 +393,30 @@ async fn main() -> anyhow::Result<()> {
     // `into_make_service_with_connect_info` exposes the peer `SocketAddr` to
     // handlers via `ConnectInfo`. Admin endpoints (config/audit) use it to allow
     // no-master-key access only from loopback, never from a remote peer.
-    axum::serve(
+    // SSE frames are small writes; without TCP_NODELAY Nagle holds each one until
+    // the client's delayed ACK (~40 ms on Linux, up to 200 ms on Windows), as
+    // measured in docs/gateway-guardrail-overhead-2026-10-31.md.
+    let serve = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .tcp_nodelay(true);
+    // Core stops (and respawns) its managed Gateway with SIGTERM and a bounded
+    // grace period. Exit promptly on it, in-flight requests are cut exactly as
+    // before, but flush the consented OTLP batch first so spans that already
+    // ended are not lost.
+    let served = tokio::select! {
+        served = std::future::IntoFuture::into_future(serve) => served,
+        () = shutdown_signal() => {
+            tracing::info!("shutdown signal received; flushing telemetry and exiting");
+            Ok(())
+        }
+    };
+    // Send the usage summaries still queued for the relay (bounded).
+    ryu_analytics::shutdown().await;
+    // Flush consented OTLP spans before exit (bounded; no-op without an exporter).
+    let _ = tokio::task::spawn_blocking(telemetry::shutdown).await;
+    served?;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::auth_disabled_startup_rejected;
-
-    #[test]
-    fn fleet_mode_rejects_auth_disabled_even_on_loopback() {
-        assert!(auth_disabled_startup_rejected(
-            "127.0.0.1:8981",
-            true,
-            false
-        ));
-        assert!(auth_disabled_startup_rejected("0.0.0.0:8981", false, false));
-        assert!(!auth_disabled_startup_rejected(
-            "127.0.0.1:8981",
-            false,
-            false
-        ));
-        assert!(!auth_disabled_startup_rejected("0.0.0.0:8981", true, true));
-    }
 }

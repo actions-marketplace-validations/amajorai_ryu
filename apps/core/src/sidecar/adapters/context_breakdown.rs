@@ -1,7 +1,7 @@
 //! Per-category attribution of what fills the model's context window.
 //!
 //! The composer ring already answers *how full* the window is; this module
-//! answers *what filled it* — the breakdown desktop renders in its Context
+//! answers *what filled it*, the breakdown desktop renders in its Context
 //! panel (skills, MCP tool definitions, memory, conversation history, …), the
 //! same thing `claude`'s `/context` and opencode's context view show.
 //!
@@ -14,10 +14,10 @@
 //!
 //! Attribution is exact only where Core owns the prompt:
 //!
-//! * **openai-compat plane** — Core assembles `req.messages`, the system block
+//! * **openai-compat plane**: Core assembles `req.messages`, the system block
 //!   and the tool list, so the segments account for essentially the whole
 //!   prompt.
-//! * **ACP plane** — the agent subprocess (Pi) makes its own provider calls and
+//! * **ACP plane**: the agent subprocess (Pi) makes its own provider calls and
 //!   serializes its own tool schemas. Core knows the preamble it handed over and
 //!   the tools it offered the bridge, and nothing else. With progressive skill
 //!   disclosure on, the agent also loads skill bodies mid-turn that Core never
@@ -38,9 +38,13 @@ use super::context_window::{estimate_tokens, estimate_ui_message_parts};
 use super::UiMessage;
 use crate::sidecar::mcp::RegistryTool;
 
+mod segment;
+use segment::label_key;
+pub use segment::{ContextSegment, SegmentDetail};
+
 /// How many conversations keep a remembered breakdown. This is a display cache
 /// for the panel, not state anything depends on, so a small bound with
-/// oldest-first eviction is enough — a conversation evicted here simply shows no
+/// oldest-first eviction is enough, a conversation evicted here simply shows no
 /// breakdown until its next turn.
 const MAX_REMEMBERED: usize = 64;
 
@@ -56,29 +60,11 @@ pub enum ContextPlane {
     Openai,
 }
 
-/// One category of the context window. `kind` is a STABLE id the desktop maps
-/// to a palette colour and an icon — renaming one changes the UI, so treat it
-/// as API.
-#[derive(Debug, Clone, Serialize)]
-pub struct ContextSegment {
-    /// Free-form sub-label ("24 tools across 5 servers"), shown under the row.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    /// Stable category id: `system` | `instructions` | `skills` | `memory` |
-    /// `recall` | `persona` | `compact` | `tools` | `messages` | `documents` |
-    /// `images` | `output`.
-    pub kind: &'static str,
-    /// Human-readable row label.
-    pub label: String,
-    /// Estimated tokens this category occupies.
-    pub tokens: usize,
-}
-
 /// The assembled breakdown for one turn.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdown {
-    /// Sum of `segments` — what Core could account for.
+    /// Sum of `segments`: what Core could account for.
     pub attributed: usize,
     /// Which plane produced the prompt (see [`ContextPlane`]).
     pub plane: ContextPlane,
@@ -96,7 +82,7 @@ pub struct ContextBreakdown {
 ///
 /// The system prompt is built by successive `merge_system_prompt` calls that
 /// collapse every layer into one string, so per-layer cost cannot be recovered
-/// afterwards — each layer is measured AT its merge site by pushing it here.
+/// afterwards, each layer is measured AT its merge site by pushing it here.
 /// The plane is NOT a constructor argument: the shared system-prompt layers
 /// (memory, persona, auto-recall) are measured before `agent_route` has decided
 /// which plane runs, so it is supplied at [`BreakdownBuilder::finish`] instead.
@@ -112,7 +98,7 @@ impl BreakdownBuilder {
         Self::default()
     }
 
-    /// Record a pre-computed token count. Zero-token categories are dropped —
+    /// Record a pre-computed token count. Zero-token categories are dropped,
     /// the panel lists what is actually consuming the window, not every feature
     /// that could have.
     pub fn add(&mut self, kind: &'static str, label: impl Into<String>, tokens: usize) {
@@ -120,7 +106,7 @@ impl BreakdownBuilder {
     }
 
     /// Adding the same `kind` twice SUMS into the existing row rather than
-    /// appending a second one — the ACP plane charges conversation history from
+    /// appending a second one, the ACP plane charges conversation history from
     /// two places (the replayed window and the current turn), and the panel must
     /// show one "Conversation history" row, not two. First label/detail wins.
     pub fn add_detailed(
@@ -128,7 +114,7 @@ impl BreakdownBuilder {
         kind: &'static str,
         label: impl Into<String>,
         tokens: usize,
-        detail: Option<String>,
+        detail: Option<SegmentDetail>,
     ) {
         if tokens == 0 {
             return;
@@ -136,14 +122,22 @@ impl BreakdownBuilder {
         if let Some(existing) = self.segments.iter_mut().find(|s| s.kind == kind) {
             existing.tokens += tokens;
             if existing.detail.is_none() {
-                existing.detail = detail;
+                if let Some(detail) = detail {
+                    existing.counts = detail.counts();
+                    existing.detail = Some(detail.english());
+                    existing.detail_key = Some(detail.key());
+                }
             }
             return;
         }
+        let label = label.into();
         self.segments.push(ContextSegment {
-            detail,
+            counts: detail.and_then(SegmentDetail::counts),
+            detail: detail.map(SegmentDetail::english),
+            detail_key: detail.map(SegmentDetail::key),
             kind,
-            label: label.into(),
+            label_key: label_key(&label),
+            label,
             tokens,
         });
     }
@@ -176,14 +170,14 @@ impl BreakdownBuilder {
             "messages",
             label,
             text,
-            Some(plural(messages.len(), "message", "messages")),
+            Some(SegmentDetail::Messages(messages.len())),
         );
         self.add("documents", "Attached documents", documents);
         self.add_detailed(
             "images",
             "Images",
             images,
-            (image_count > 0).then(|| plural(image_count, "image", "images")),
+            (image_count > 0).then_some(SegmentDetail::Images(image_count)),
         );
     }
 
@@ -202,11 +196,10 @@ impl BreakdownBuilder {
             "tools",
             "Tool definitions",
             tokens,
-            Some(format!(
-                "{} across {}",
-                plural(tools.len(), "tool", "tools"),
-                plural(servers.len(), "server", "servers")
-            )),
+            Some(SegmentDetail::Tools {
+                servers: servers.len(),
+                tools: tools.len(),
+            }),
         );
     }
 
@@ -294,111 +287,5 @@ pub fn remembered(conversation_id: &str) -> Option<ContextBreakdown> {
     guard.0.get(conversation_id).cloned()
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn tool(id: &str, description: &str) -> RegistryTool {
-        let mut t = RegistryTool::candidate(id, "srv", id);
-        t.description = Some(description.to_owned());
-        t.input_schema = Some(json!({"type": "object", "properties": {}}));
-        t
-    }
-
-    #[test]
-    fn empty_builder_emits_nothing() {
-        assert!(BreakdownBuilder::new().finish(ContextPlane::Acp).is_none());
-    }
-
-    #[test]
-    fn zero_token_layers_are_dropped() {
-        let mut b = BreakdownBuilder::new();
-        b.add_text("skills", "Skills", None);
-        b.add_text("persona", "Persona", Some(""));
-        b.add_text("memory", "Memory", Some("remembered fact"));
-        let out = b.finish(ContextPlane::Openai).expect("one non-empty layer");
-        assert_eq!(out.segments.len(), 1);
-        assert_eq!(out.segments[0].kind, "memory");
-    }
-
-    #[test]
-    fn segments_sort_largest_first_and_sum_to_attributed() {
-        let mut b = BreakdownBuilder::new();
-        b.add("persona", "Persona", 10);
-        b.add("skills", "Skills", 900);
-        b.add("memory", "Memory", 100);
-        let out = b.finish(ContextPlane::Openai).expect("segments");
-        let kinds: Vec<_> = out.segments.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, vec!["skills", "memory", "persona"]);
-        assert_eq!(out.attributed, 1010);
-    }
-
-    #[test]
-    fn tool_definitions_are_costed_and_servers_counted() {
-        let mut b = BreakdownBuilder::new();
-        let mut second = tool("b", "does another thing");
-        second.server = "other".to_owned();
-        b.add_tools(&[tool("a", "does a thing"), second]);
-        let out = b.finish(ContextPlane::Acp).expect("tool segment");
-        assert_eq!(out.segments[0].kind, "tools");
-        assert!(out.segments[0].tokens > 0);
-        assert_eq!(
-            out.segments[0].detail.as_deref(),
-            Some("2 tools across 2 servers")
-        );
-    }
-
-    #[test]
-    fn no_tools_adds_no_segment() {
-        let mut b = BreakdownBuilder::new();
-        b.add_tools(&[]);
-        assert!(b.finish(ContextPlane::Acp).is_none());
-    }
-
-    #[test]
-    fn plane_and_window_ride_along() {
-        let mut b = BreakdownBuilder::new();
-        b.set_window(8192);
-        b.set_reserve_output(1024);
-        b.add("skills", "Skills", 42);
-        let out = b.finish(ContextPlane::Acp).expect("segments");
-        assert_eq!(out.window, 8192);
-        assert_eq!(out.reserve_output, 1024);
-        assert_eq!(out.plane, ContextPlane::Acp);
-        assert_eq!(
-            serde_json::to_value(out.plane).unwrap(),
-            serde_json::json!("acp")
-        );
-    }
-
-    #[test]
-    fn remembering_replaces_and_evicts_oldest() {
-        let mk = |tokens: usize| {
-            let mut b = BreakdownBuilder::new();
-            b.add("skills", "Skills", tokens);
-            b.finish(ContextPlane::Acp).expect("segments")
-        };
-        // Unique ids so this test cannot collide with a sibling test's writes
-        // into the process-global store.
-        let id = |i: usize| format!("evict-conv-{i}");
-
-        record(&id(0), mk(1));
-        record(&id(0), mk(2));
-        assert_eq!(remembered(&id(0)).expect("kept").attributed, 2);
-
-        for i in 1..=MAX_REMEMBERED {
-            record(&id(i), mk(3));
-        }
-        assert!(remembered(&id(0)).is_none(), "oldest evicted");
-        assert!(remembered(&id(MAX_REMEMBERED)).is_some(), "newest kept");
-    }
-}
+mod tests;

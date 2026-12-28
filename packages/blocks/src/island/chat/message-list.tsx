@@ -1,7 +1,7 @@
 "use client";
 
 // The island mini-chat transcript, rendered as plain text that blends into the
-// island glass — no bubbles, no cards. Your turns read slightly dimmer than
+// island glass, no bubbles, no cards. Your turns read slightly dimmer than
 // Ryu's replies; that role tint is the only styling. A streaming reply shows a
 // minimal caret.
 
@@ -29,7 +29,6 @@ export function MessageList({
 		messages.length
 	);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: scrollSignal is the intended trigger
 	useEffect(() => {
 		endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
 	}, [scrollSignal]);
@@ -56,7 +55,7 @@ export function MessageList({
 						<span className="text-muted-foreground">…</span>
 					) : null}
 					{message.streaming && message.content.length > 0 ? (
-						<span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-muted-foreground align-middle" />
+						<span className="ms-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-muted-foreground align-middle" />
 					) : null}
 				</p>
 			))}

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
-if (typeof document === "undefined") {
+if (globalThis.document === undefined) {
 	GlobalRegistrator.register();
 }
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -16,7 +16,7 @@ let node = {
 const requests: Array<{
 	jwt: string;
 	signal: AbortSignal;
-	resolve: (value: unknown) => void;
+	resolve: <TValue>(value: TValue) => void;
 }> = [];
 mock.module("@/src/hooks/useActiveNode.ts", () => ({
 	useActiveNode: () => node,
@@ -32,6 +32,7 @@ mock.module("@/src/lib/api/plugins.ts", () => ({
 	installApp: () => Promise.reject(new Error("unused")),
 	uninstallApp: () => Promise.reject(new Error("unused")),
 	describeDependencyError: () => "unused",
+	describeGatewayRefusal: () => null,
 }));
 mock.module("@/src/components/views/DeclarativeView.tsx", () => ({
 	HelloDeclarativeViewHarness: () => null,

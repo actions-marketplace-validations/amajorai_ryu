@@ -1,232 +1,73 @@
-export const USAGE_SCOPES = ["you", "organization", "node"] as const;
-export type UsageScope = (typeof USAGE_SCOPES)[number];
+import {
+	bucketStartFor,
+	formatBucketLabel,
+	nextBucketStart,
+} from "./usage-analytics-buckets.ts";
+import {
+	FOREGROUND_PURPOSE_KEY,
+	POOL_PROVIDER_LABELS,
+	SOURCE_LABELS,
+	usagePurposeLabel,
+} from "./usage-analytics-labels.ts";
+import type {
+	UsageAnalyticsData,
+	UsageAnalyticsTotals,
+	UsageBreakdownRow,
+	UsageEvent,
+	UsageGranularity,
+	UsageProviderSeries,
+	UsageScope,
+} from "./usage-analytics-types.ts";
 
-export const USAGE_GRANULARITIES = [
-	"15m",
-	"hourly",
-	"daily",
-	"weekly",
-	"monthly",
-] as const;
-export type UsageGranularity = (typeof USAGE_GRANULARITIES)[number];
-
-export type UsageSource =
-	| "managed"
-	| "byok"
-	| "self_hosted"
-	| "local"
-	| "unknown";
-
-export interface UsageDateRange {
-	from: Date;
-	to: Date;
-}
-
-export interface UsageEvent {
-	agentSeconds?: number;
-	/** Width of a server-owned aggregate represented by this event. */
-	bucketSeconds?: number;
-	costMicroUsd?: number | null;
-	durationMs?: number | null;
-	error?: boolean;
-	errorCount?: number;
-	feature?: string | null;
-	inputTokens?: number;
-	latencySamples?: number;
-	latencyTotalMs?: number;
-	memberId?: string | null;
-	model?: string | null;
-	nodeId?: string | null;
-	organizationId?: string | null;
-	outputTokens?: number;
-	provider?: string | null;
-	requestCount?: number;
-	/** Stable request identity used to join audit events with billing rows. */
-	requestId?: string | null;
-	source?: UsageSource | null;
-	/** ISO timestamp for the start of the observed request. */
-	timestamp: string;
-}
-
-export interface UsageBucket {
-	averageLatencyMs: number | null;
-	end: string;
-	errors: number;
-	inputTokens: number;
-	label: string;
-	outputTokens: number;
-	requests: number;
-	spendMicroUsd: number | null;
-	start: string;
-}
-
-export interface UsageTrendPoint {
-	errors: number;
-	label: string;
-	requests: number;
-	spend: number | null;
-	tokens: number;
-}
-
-/** Bound chart work while preserving exact totals for long, detailed ranges. */
-export function compactUsageTrendPoints(
-	points: UsageTrendPoint[],
-	maximumPoints = 1000
-): UsageTrendPoint[] {
-	if (maximumPoints < 1 || points.length <= maximumPoints) {
-		return maximumPoints < 1 ? [] : points;
-	}
-	const groupSize = Math.ceil(points.length / maximumPoints);
-	const compacted: UsageTrendPoint[] = [];
-	for (let index = 0; index < points.length; index += groupSize) {
-		const group = points.slice(index, index + groupSize);
-		const first = group[0];
-		const last = group.at(-1);
-		if (!(first && last)) {
-			continue;
-		}
-		let spend: number | null = null;
-		let errors = 0;
-		let requests = 0;
-		let tokens = 0;
-		for (const point of group) {
-			errors += point.errors;
-			requests += point.requests;
-			tokens += point.tokens;
-			if (point.spend !== null) {
-				spend = (spend ?? 0) + point.spend;
-			}
-		}
-		compacted.push({
-			errors,
-			label: first === last ? first.label : `${first.label} – ${last.label}`,
-			requests,
-			spend,
-			tokens,
-		});
-	}
-	return compacted;
-}
-
-export interface UsageBreakdownRow {
-	key: string;
-	label: string;
-	requests: number;
-	spendMicroUsd: number | null;
-	tokens: number;
-}
-
-export interface UsageAnalyticsTotals {
-	activeDays: number;
-	activeMembers: number;
-	activeNodes: number;
-	agentSeconds: number;
-	averageLatencyMs: number | null;
-	errors: number;
-	inputTokens: number;
-	outputTokens: number;
-	requests: number;
-	spendMicroUsd: number | null;
-}
-
-export interface UsageAnalyticsData {
-	availability?: {
-		message?: string;
-		supported: boolean;
-	};
-	buckets: UsageBucket[];
-	byFeature: UsageBreakdownRow[];
-	byModel: UsageBreakdownRow[];
-	byProvider: UsageBreakdownRow[];
-	bySource: UsageBreakdownRow[];
-	caption: string;
-	from: string;
-	granularity: UsageGranularity;
-	modelOptions: string[];
-	providerOptions: string[];
-	scope: UsageScope;
-	scopeLabel: string;
-	to: string;
-	totals: UsageAnalyticsTotals;
-}
-
-export const GRANULARITY_LABELS: Record<UsageGranularity, string> = {
-	"15m": "15 min",
-	daily: "Daily",
-	hourly: "Hourly",
-	monthly: "Monthly",
-	weekly: "Weekly",
-};
-
-export const SOURCE_LABELS: Record<UsageSource, string> = {
-	byok: "BYOK",
-	local: "Local",
-	managed: "Managed credits",
-	self_hosted: "Self-hosted",
-	unknown: "Other",
-};
-
-const GRANULARITY_MS: Record<UsageGranularity, number> = {
-	"15m": 15 * 60 * 1000,
-	hourly: 60 * 60 * 1000,
-	daily: 24 * 60 * 60 * 1000,
-	weekly: 7 * 24 * 60 * 60 * 1000,
-	monthly: 0,
-};
+export {
+	bucketStartFor,
+	cacheReuseRatio,
+	formatBucketLabel,
+	nextBucketStart,
+	USAGE_FORECAST_HORIZON,
+	USAGE_FORECAST_HORIZON_LABELS,
+	type UsageCachePoint,
+	type UsageForecastSlot,
+	type UsageForecastTimeline,
+	usageCacheSeries,
+	usageForecastTimeline,
+} from "./usage-analytics-buckets.ts";
+export {
+	FOREGROUND_PURPOSE_KEY,
+	FOREGROUND_PURPOSE_LABEL,
+	GRANULARITY_LABELS,
+	isLabelledPurposeKey,
+	ledgerProviderLabel,
+	PLUGIN_PURPOSE_LABEL,
+	PLUGIN_PURPOSE_PREFIX,
+	PURPOSE_LABELS,
+	pluginIdForPurpose,
+	RYU_ROUTER_LABEL,
+	SOURCE_LABELS,
+	USAGE_PURPOSES,
+	type UsagePurpose,
+	usageProviderLabel,
+	usagePurposeLabel,
+} from "./usage-analytics-labels.ts";
+export {
+	compactUsageTrendPoints,
+	USAGE_GRANULARITIES,
+	USAGE_SCOPES,
+	type UsageAnalyticsData,
+	type UsageAnalyticsTotals,
+	type UsageBreakdownRow,
+	type UsageBucket,
+	type UsageDateRange,
+	type UsageEvent,
+	type UsageGranularity,
+	type UsageProviderSeries,
+	type UsageScope,
+	type UsageSource,
+	type UsageTrendPoint,
+} from "./usage-analytics-types.ts";
 
 const numberOrZero = (value: number | undefined): number =>
 	Number.isFinite(value) ? (value ?? 0) : 0;
-
-function startOfUtcMonth(date: Date): Date {
-	return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
-}
-
-function startOfUtcWeek(date: Date): Date {
-	const start = new Date(
-		Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
-	);
-	const day = start.getUTCDay();
-	const daysFromMonday = day === 0 ? 6 : day - 1;
-	start.setUTCDate(start.getUTCDate() - daysFromMonday);
-	return start;
-}
-
-export function bucketStartFor(
-	date: Date,
-	granularity: UsageGranularity
-): Date {
-	if (granularity === "monthly") {
-		return startOfUtcMonth(date);
-	}
-	if (granularity === "weekly") {
-		return startOfUtcWeek(date);
-	}
-	const interval = GRANULARITY_MS[granularity];
-	return new Date(Math.floor(date.getTime() / interval) * interval);
-}
-
-export function nextBucketStart(
-	date: Date,
-	granularity: UsageGranularity
-): Date {
-	if (granularity === "monthly") {
-		return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1));
-	}
-	if (granularity === "weekly") {
-		return new Date(date.getTime() + GRANULARITY_MS.weekly);
-	}
-	return new Date(date.getTime() + GRANULARITY_MS[granularity]);
-}
-
-function formatBucketLabel(date: Date, granularity: UsageGranularity): string {
-	const options: Intl.DateTimeFormatOptions =
-		granularity === "15m" || granularity === "hourly"
-			? { day: "numeric", hour: "numeric", minute: "2-digit", month: "short" }
-			: granularity === "monthly"
-				? { month: "short", year: "numeric" }
-				: { day: "numeric", month: "short" };
-	return new Intl.DateTimeFormat(undefined, options).format(date);
-}
 
 function labelForKey(key: string, granularity: UsageGranularity): string {
 	return formatBucketLabel(new Date(key), granularity);
@@ -246,6 +87,8 @@ interface MutableBreakdown {
 
 interface MutableBucket extends MutableBreakdown {
 	agentSeconds: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
 	end: Date;
 	errors: number;
 	inputTokens: number;
@@ -291,6 +134,75 @@ function toRows(
 		}))
 		.sort((a, b) => b.requests - a.requests || b.tokens - a.tokens)
 		.slice(0, 8);
+}
+
+interface MutableProviderBucket {
+	errors: number;
+	knownSpend: boolean;
+	requests: number;
+	spendMicroUsd: number;
+	tokens: number;
+}
+
+const PROVIDER_SERIES_LIMIT = 5;
+
+function addProviderBucket(
+	providers: Map<string, Map<string, MutableProviderBucket>>,
+	providerKey: string,
+	bucketKey: string,
+	event: UsageEvent,
+	requests: number,
+	tokens: number,
+	errors: number
+): void {
+	const buckets = providers.get(providerKey) ?? new Map();
+	const bucket = buckets.get(bucketKey) ?? {
+		errors: 0,
+		knownSpend: false,
+		requests: 0,
+		spendMicroUsd: 0,
+		tokens: 0,
+	};
+	bucket.errors += errors;
+	bucket.requests += requests;
+	bucket.tokens += tokens;
+	if (event.costMicroUsd !== null && event.costMicroUsd !== undefined) {
+		bucket.knownSpend = true;
+		bucket.spendMicroUsd += numberOrZero(event.costMicroUsd);
+	}
+	buckets.set(bucketKey, bucket);
+	providers.set(providerKey, buckets);
+}
+
+function toProviderSeries(
+	totals: Map<string, MutableBreakdown>,
+	providers: Map<string, Map<string, MutableProviderBucket>>,
+	bucketKeys: string[]
+): UsageProviderSeries[] {
+	return [...totals.entries()]
+		.sort(([, a], [, b]) => b.requests - a.requests || b.tokens - a.tokens)
+		.slice(0, PROVIDER_SERIES_LIMIT)
+		.map(([key]) => {
+			const buckets = providers.get(key);
+			const series: UsageProviderSeries = {
+				errors: [],
+				key,
+				label: key,
+				requests: [],
+				spendMicroUsd: [],
+				tokens: [],
+			};
+			for (const bucketKey of bucketKeys) {
+				const bucket = buckets?.get(bucketKey);
+				series.errors.push(bucket?.errors ?? 0);
+				series.requests.push(bucket?.requests ?? 0);
+				series.tokens.push(bucket?.tokens ?? 0);
+				series.spendMicroUsd.push(
+					bucket?.knownSpend ? bucket.spendMicroUsd : null
+				);
+			}
+			return series;
+		});
 }
 
 function addSpend(target: MutableBucket, event: UsageEvent): void {
@@ -358,7 +270,10 @@ export function aggregateUsageEvents({
 	const byModel = new Map<string, MutableBreakdown>();
 	const bySource = new Map<string, MutableBreakdown>();
 	const byFeature = new Map<string, MutableBreakdown>();
+	const byPurpose = new Map<string, MutableBreakdown>();
+	let hasTaggedPurpose = false;
 	const activeDateKeys = new Set<string>();
+	const providerBuckets = new Map<string, Map<string, MutableProviderBucket>>();
 
 	for (
 		let cursor = firstBucket;
@@ -369,6 +284,8 @@ export function aggregateUsageEvents({
 		buckets.set(cursor.toISOString(), {
 			...newBreakdown(),
 			agentSeconds: 0,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
 			end,
 			errors: 0,
 			inputTokens: 0,
@@ -405,6 +322,12 @@ export function aggregateUsageEvents({
 		bucket.inputTokens += inputTokens;
 		bucket.outputTokens += outputTokens;
 		bucket.agentSeconds += numberOrZero(event.agentSeconds);
+		bucket.cacheReadTokens += Math.max(0, numberOrZero(event.cacheReadTokens));
+		bucket.cacheWriteTokens += Math.max(
+			0,
+			numberOrZero(event.cacheWriteTokens)
+		);
+		const errorsBefore = bucket.errors;
 		addErrors(bucket, event, requests);
 		addLatency(bucket, event);
 		if (event.memberId) {
@@ -414,12 +337,16 @@ export function aggregateUsageEvents({
 			bucket.nodeIds.add(event.nodeId);
 		}
 		addSpend(bucket, event);
-		addBreakdown(
-			byProvider,
-			cleanKey(event.provider, "Unknown provider"),
+		const providerKey = cleanKey(event.provider, "Unknown provider");
+		addBreakdown(byProvider, providerKey, event, requests, tokens);
+		addProviderBucket(
+			providerBuckets,
+			providerKey,
+			start.toISOString(),
 			event,
 			requests,
-			tokens
+			tokens,
+			bucket.errors - errorsBefore
 		);
 		addBreakdown(
 			byModel,
@@ -442,6 +369,13 @@ export function aggregateUsageEvents({
 			requests,
 			tokens
 		);
+		// Hosts that do not report purpose leave it undefined; only a reported
+		// `null` is a foreground call.
+		if (event.purpose !== undefined) {
+			const purposeKey = cleanKey(event.purpose, FOREGROUND_PURPOSE_KEY);
+			hasTaggedPurpose ||= purposeKey !== FOREGROUND_PURPOSE_KEY;
+			addBreakdown(byPurpose, purposeKey, event, requests, tokens);
+		}
 	}
 
 	const materializedBuckets = [...buckets.entries()].map(([start, value]) => ({
@@ -449,6 +383,8 @@ export function aggregateUsageEvents({
 			value.latencySamples > 0
 				? Math.round(value.latencyMs / value.latencySamples)
 				: null,
+		cacheReadTokens: value.cacheReadTokens,
+		cacheWriteTokens: value.cacheWriteTokens,
 		end: value.end.toISOString(),
 		errors: value.errors,
 		inputTokens: value.inputTokens,
@@ -466,6 +402,8 @@ export function aggregateUsageEvents({
 			acc.outputTokens += bucket.outputTokens;
 			acc.requests += bucket.requests;
 			acc.errors += bucket.errors;
+			acc.cacheReadTokens += bucket.cacheReadTokens;
+			acc.cacheWriteTokens += bucket.cacheWriteTokens;
 			if (bucket.spendMicroUsd !== null) {
 				acc.spendMicroUsd = (acc.spendMicroUsd ?? 0) + bucket.spendMicroUsd;
 			}
@@ -477,6 +415,8 @@ export function aggregateUsageEvents({
 			activeNodes: 0,
 			agentSeconds: 0,
 			averageLatencyMs: null,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
 			errors: 0,
 			inputTokens: 0,
 			outputTokens: 0,
@@ -506,11 +446,11 @@ export function aggregateUsageEvents({
 	totals.averageLatencyMs =
 		latencySamples > 0 ? Math.round(latencyTotal / latencySamples) : null;
 
-	return {
+	const data: UsageAnalyticsData = {
 		availability: { supported: true },
 		byFeature: toRows(byFeature),
 		byModel: toRows(byModel),
-		byProvider: toRows(byProvider),
+		byProvider: toRows(byProvider, POOL_PROVIDER_LABELS),
 		bySource: toRows(bySource, SOURCE_LABELS),
 		buckets: materializedBuckets,
 		caption,
@@ -518,9 +458,21 @@ export function aggregateUsageEvents({
 		granularity,
 		modelOptions: [...byModel.keys()].sort(),
 		providerOptions: [...byProvider.keys()].sort(),
+		providerSeries: toProviderSeries(
+			byProvider,
+			providerBuckets,
+			materializedBuckets.map((bucket) => bucket.start)
+		),
 		scope,
 		scopeLabel,
 		to: to.toISOString(),
 		totals,
 	};
+	if (hasTaggedPurpose) {
+		data.byPurpose = toRows(byPurpose).map((row) => ({
+			...row,
+			label: usagePurposeLabel(row.key),
+		}));
+	}
+	return data;
 }

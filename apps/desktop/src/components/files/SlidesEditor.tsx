@@ -1,19 +1,20 @@
 import {
-	getShapeId,
-	getShapeName,
-	getShapeText,
+	getShapeId as getSlideElementId,
+	getShapeName as getSlideElementName,
+	getSlideShapes as getSlideElements,
+	getShapeText as getSlideElementText,
 	getSlidePartName,
-	getSlideShapes,
 	getSlides,
-	hasShapeText,
+	hasShapeText as hasSlideElementText,
 	loadPresentation,
 	type PresentationData,
-	type SlideShapeData,
+	type SlideShapeData as SlideElementData,
 	savePresentation,
-	setShapeText,
+	setShapeText as setSlideElementText,
 } from "@office-kit/pptx";
 import { renderSlideToSvg } from "@office-kit/pptx-preview";
-import { Textarea } from "@ryu/ui/components/textarea";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Textarea } from "@ryu/ui/components/textarea.tsx";
 import {
 	forwardRef,
 	useEffect,
@@ -22,16 +23,13 @@ import {
 	useState,
 } from "react";
 import type { FileEditorHandle } from "./DocxEditor.tsx";
+import { slidePreviewSrc } from "./slide-preview-url.ts";
 
 interface SlidesEditorProps {
 	bytes: ArrayBuffer;
 	mime: string;
 	onDirty: () => void;
 	onLoadError: (message: string) => void;
-}
-
-function svgDataUrl(svg: string): string {
-	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
@@ -41,6 +39,7 @@ export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
 		);
 		const [activeSlide, setActiveSlide] = useState(0);
 		const [revision, setRevision] = useState(0);
+		const tl = useLiteralMessages();
 
 		useEffect(() => {
 			let cancelled = false;
@@ -54,7 +53,7 @@ export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
 					}
 					setPresentation(loaded);
 				})
-				.catch((error: unknown) => {
+				.catch((error) => {
 					if (!cancelled) {
 						onLoadError(
 							error instanceof Error
@@ -88,16 +87,17 @@ export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
 			() =>
 				presentation
 					? getSlides(presentation).map((item) =>
-							svgDataUrl(renderSlideToSvg(presentation, item))
+							slidePreviewSrc(renderSlideToSvg(presentation, item))
 						)
 					: [],
 			[presentation, revision]
 		);
-		const textShapes = useMemo(
+		const textElements = useMemo(
 			() =>
 				slide
-					? getSlideShapes(slide).filter((shape): shape is SlideShapeData =>
-							hasShapeText(shape)
+					? getSlideElements(slide).filter(
+							(element): element is SlideElementData =>
+								hasSlideElementText(element)
 						)
 					: [],
 			[slide, revision]
@@ -115,12 +115,14 @@ export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
 			<div className="grid min-h-0 flex-1 grid-cols-[148px_minmax(0,1fr)_280px] bg-muted/20">
 				<nav
 					aria-label="Slides"
-					className="min-h-0 overflow-y-auto border-border border-r bg-background p-2"
+					className="min-h-0 overflow-y-auto border-border border-e bg-background p-2"
 				>
 					{slides.map((item, index) => (
 						<button
-							aria-label={`Open slide ${index + 1}`}
-							className={`mb-2 w-full rounded-md border p-1 text-left transition-colors ${
+							aria-label={tl("Open slide {slideNumber}", {
+								slideNumber: String(index + 1),
+							})}
+							className={`mb-2 w-full rounded-lg border p-1 text-start transition-colors ${
 								index === activeSlide
 									? "border-primary bg-primary/5"
 									: "border-border bg-background hover:bg-muted"
@@ -144,34 +146,39 @@ export const SlidesEditor = forwardRef<FileEditorHandle, SlidesEditorProps>(
 				</nav>
 				<main className="grid min-h-0 place-items-center overflow-auto p-6">
 					<img
-						alt={`Slide ${activeSlide + 1} preview`}
+						alt={tl("Slide {slideNumber} preview", {
+							slideNumber: String(activeSlide + 1),
+						})}
 						className="aspect-video w-full max-w-5xl border border-border bg-white object-contain shadow-xl"
 						height={720}
 						src={previewUrls[activeSlide]}
 						width={1280}
 					/>
 				</main>
-				<aside className="min-h-0 overflow-y-auto border-border border-l bg-background p-3">
+				<aside className="min-h-0 overflow-y-auto border-border border-s bg-background p-3">
 					<h2 className="mb-1 font-medium text-sm">Slide text</h2>
 					<p className="mb-4 text-muted-foreground text-xs">
 						Edit text boxes while the slide preview updates.
 					</p>
-					{textShapes.length === 0 ? (
+					{textElements.length === 0 ? (
 						<p className="text-muted-foreground text-sm">
 							This slide has no editable text boxes.
 						</p>
 					) : (
 						<div className="space-y-3">
-							{textShapes.map((shape, index) => (
-								<label className="block" key={getShapeId(shape)}>
+							{textElements.map((element, index) => (
+								<label className="block" key={getSlideElementId(element)}>
 									<span className="mb-1 block font-medium text-xs">
-										{getShapeName(shape) || `Text box ${index + 1}`}
+										{getSlideElementName(element) ||
+											tl("Text box {textBoxNumber}", {
+												textBoxNumber: String(index + 1),
+											})}
 									</span>
 									<Textarea
-										defaultValue={getShapeText(shape)}
+										defaultValue={getSlideElementText(element)}
 										key={`${activeSlide}:${index}:${revision}`}
 										onBlur={(event) => {
-											setShapeText(shape, event.currentTarget.value);
+											setSlideElementText(element, event.currentTarget.value);
 											setRevision((value) => value + 1);
 											onDirty();
 										}}

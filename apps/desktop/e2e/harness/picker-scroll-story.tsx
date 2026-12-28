@@ -1,4 +1,4 @@
-// Standalone browser story for the REAL agent-picker container — the composer's
+// Standalone browser story for the REAL agent-picker container, the composer's
 // `ComposerSettingsMenu` opened upward from a bottom-anchored composer, holding a
 // long list of agent rows.
 //
@@ -7,7 +7,7 @@
 // `overflow-y-auto`, and Base UI's positioner sets `--available-height` from the
 // space between the trigger and the viewport edge. But "on paper" is exactly the
 // reading that cannot distinguish a popup that caps and scrolls from one that
-// runs off the top of the window — the var could be unset, the cap could be
+// runs off the top of the window, the var could be unset, the cap could be
 // overridden by a wrapper, or the body could establish its own scroll container
 // and swallow the wheel. Only a real layout resolves it.
 //
@@ -23,7 +23,7 @@ import {
 	DropdownMenuSub,
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
-} from "@ryu/ui/components/dropdown-menu";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AcpOptionPicker } from "../../components/agent-elements/input/acp-pickers.tsx";
@@ -64,7 +64,7 @@ function Story() {
 						// every agent opens a sub-popover carrying its model/approval
 						// pickers (`TargetSub` in universal-picker-body). Base UI treats a
 						// submenu trigger as a highlightable, hover-activated item, so the
-						// list under test has to be built from the same primitive — a list
+						// list under test has to be built from the same primitive, a list
 						// of inert buttons would prove nothing about the surface the user
 						// is actually scrolling.
 						<div className="flex flex-col" data-testid="picker-body">
@@ -75,7 +75,7 @@ function Story() {
 											<span className="truncate">Agent {i}</span>
 										</span>
 									</DropdownMenuSubTrigger>
-									<DropdownMenuSubContent className="max-h-96 min-w-[220px] max-w-[320px] overflow-y-auto p-1">
+									<DropdownMenuSubContent className="max-h-96 min-w-[220px] max-w-[320px] overflow-y-auto">
 										<DropdownMenuItem
 											closeOnClick={false}
 											onClick={() => {

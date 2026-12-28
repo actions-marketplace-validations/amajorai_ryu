@@ -1,0 +1,9 @@
+.folderNote {
+	padding-inline-start: var(--folder-indent);
+}
+.artifactFrame {
+	transition-property: height;
+}
+.titlebarInset {
+	padding-top: var(--ryu-titlebar-inset, 3rem);
+}

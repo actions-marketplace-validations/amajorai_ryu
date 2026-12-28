@@ -7,19 +7,20 @@
 //!
 //! A hardware device (TRMNL model) renders a Home dashboard onto its e-ink / LCD
 //! panel: the device polls Core, Core renders the device's bound dashboard to a
-//! panel image. That render reads dashboard widgets + rasterizes them — a
+//! panel image. That render reads dashboard widgets + rasterizes them, a
 //! *dashboards* concern that had been welded into `ryu_hardware::api` as a direct
 //! `ryu_dashboards::DashboardEngine` field. Dashboards is now a swappable,
 //! out-of-process app; a kernel crate cannot hard-link it.
 //!
 //! [`DashboardFeed`] is the inversion. It exposes ONLY what the renderer + nudge
 //! loop need (render a device's dashboard, read/write its config + binding,
-//! subscribe to change events), in terms of plain owned types — never a
+//! subscribe to change events), in terms of plain owned types, never a
 //! `ryu_dashboards` type. Core provides the impl:
 //!
-//! - in-process (`InProcDashboardFeed`) — wraps the in-process engine;
-//! - out-of-process (`dashboards_client::DashboardsClient`) — proxies to the
-//!   `ryu-dashboards` sidecar over loopback (+ its SSE stream for change events).
+//! - in-process (`InProcDashboardFeed`): wraps the in-process engine;
+//! - out-of-process (`dashboard_capabilities::CapabilityDashboardFeed`), calls the
+//!   `dashboards.*` capabilities of whichever enabled app provides them (+ the
+//!   `dashboards.changes` SSE stream for change events).
 //!
 //! The device *auth* (per-device Bearer verification against the registry) stays
 //! Core-side; only the render + data cross this seam.
@@ -125,7 +126,7 @@ pub trait DashboardFeed: Send + Sync {
 
     /// Subscribe to dashboard change events, yielding the changed `dashboard_id`.
     /// The impl owns any reconnect/backoff (a loopback SSE can drop); the nudge
-    /// loop just drains the channel. A dropped subscription is latency-only — the
+    /// loop just drains the channel. A dropped subscription is latency-only, the
     /// device still re-polls on its own cadence.
     async fn subscribe_changes(&self) -> tokio::sync::mpsc::Receiver<String>;
 }

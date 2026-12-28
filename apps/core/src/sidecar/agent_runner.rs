@@ -5,7 +5,7 @@
 //! `ServerState` stores to invoke an agent. Free functions like the workflow
 //! executor's `Prompt` node, the scheduler's `JobTarget::Agent`, and the
 //! Composio webhook handler have no `ServerState` handle, so they previously
-//! could only POST a bare prompt to the gateway — ignoring the `agent_id` the
+//! could only POST a bare prompt to the gateway, ignoring the `agent_id` the
 //! user configured. This module publishes a cloneable [`AgentRunner`] holding
 //! those stores as a process-global (the same `set_global`/`global` pattern used
 //! by [`crate::sidecar::mcp`], `crate::monitors`, and `crate::composio_triggers`)
@@ -94,7 +94,7 @@ impl AgentRunner {
     /// (`ChatStreamRequest::acp_model`), so it overrides the agent's configured
     /// model for this one turn without persisting anything. `None` is exactly
     /// [`run`](Self::run). Callers use this when the errand is cheaper than the
-    /// agent's usual model — a scheduled keep-alive ping, say.
+    /// agent's usual model, a scheduled keep-alive ping, say.
     pub async fn run_with_model(
         &self,
         agent_id: Option<String>,
@@ -130,6 +130,18 @@ impl AgentRunner {
         .await
     }
 
+    /// Return the selected agent's authored prompt for a tool-free background
+    /// suggestion pass. The caller runs the analysis through Core's default
+    /// model route, so an agent's ACP process or attached tools are never started.
+    pub async fn suggestion_guidance(&self, agent_id: &str) -> anyhow::Result<Option<String>> {
+        let Some(agent) = self.agent_store.get(agent_id).await? else {
+            return Ok(None);
+        };
+        Ok(agent
+            .system_prompt
+            .filter(|prompt| !prompt.trim().is_empty()))
+    }
+
     /// Run a scheduled agent turn in a durable conversation. `conversation_id`
     /// is either the routine's selected existing chat or a newly-created id for
     /// this firing. The row is ensured before the model starts so a routine that
@@ -152,6 +164,7 @@ impl AgentRunner {
         self.conversations
             .ensure_conversation(&conversation_id, Some(&agent_id), Some(&title), tenancy)
             .await?;
+        let text = crate::agents::patrol::scheduled_prompt(&agent_id, text).await;
         self.run_worker_with_model(Some(agent_id), conversation_id, text, None, false, model)
             .await
     }
@@ -201,10 +214,10 @@ impl AgentRunner {
     ///
     /// This is the primitive behind the coordinator-threads `send_message_to_thread`
     /// tool. Unlike [`AgentRunner::run`] (persist = false, no cwd), a coordinator
-    /// spawns durable workers whose transcripts it later reads back, and each
-    /// worker runs in its own worktree so parallel workers never collide in the
-    /// same checkout. The worktree is created lazily and reused across turns by
-    /// `route_chat_stream`'s persistent-session logic, keyed on `conversation_id`.
+    /// spawns durable workers whose transcripts it later reads back. Worktree
+    /// isolation is optional; when requested, the worktree is created lazily and
+    /// reused across turns by `route_chat_stream`'s persistent-session logic,
+    /// keyed on `conversation_id`.
     pub async fn run_worker(
         &self,
         agent_id: Option<String>,

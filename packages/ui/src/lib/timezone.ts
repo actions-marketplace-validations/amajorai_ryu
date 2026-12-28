@@ -2,13 +2,13 @@
 //
 // The CORE of the one shared, persisted display time zone every wall-clock
 // timestamp in the product renders through. The stored value is either the
-// sentinel `"system"` (follow the machine's zone — the default) or an IANA zone
+// sentinel `"system"` (follow the machine's zone, the default) or an IANA zone
 // id like `"Europe/London"`.
 //
 // Why this half lives in `@ryu/ui` and not in the desktop app: the chat
 // transcript is `@ryu/blocks`, which depends on `@ryu/ui` but NOT on
 // `apps/desktop`. Leaving the store there meant the transcript could not reach
-// it and kept hardcoding `en-GB` with no `timeZone` — the exact drift this
+// it and kept hardcoding `en-GB` with no `timeZone`, the exact drift this
 // module exists to prevent. This is a SPLIT, not a move: the picker-only
 // surface (`timezoneOptions`, `zoneOffsetLabel`, `timezoneLabel` and their ~450
 // entries) stays in `apps/desktop/src/lib/timezone.ts`, which re-exports
@@ -19,10 +19,14 @@
 // here instead of calling `toLocaleDateString` / `toLocaleTimeString` directly,
 // so switching the setting moves every surface at once. Relative ages
 // (`compactAge` in the desktop's ./time.ts) are zone-independent and stay as
-// they are — but day *bucketing* is not, which is why `startOfTodayMs()` lives
+// they are, but day *bucketing* is not, which is why `startOfTodayMs()` lives
 // here too.
 
+import { activeLocale, dateFormatter, subscribeLocale } from "@ryu/i18n/lite";
 import { useSyncExternalStore } from "react";
+import { z } from "zod";
+
+const calendarStringSchema = z.string();
 
 /** localStorage key holding `"system"` or an IANA zone id. */
 export const TIMEZONE_KEY = "ryu:timezone";
@@ -45,17 +49,20 @@ export const SYSTEM_TIMEZONE = "system";
 const listeners = new Set<() => void>();
 
 let cached: string | null = null;
+// A local CSS mirror must not become an external host preference after clear().
+let selfPublishedTimezone: string | null = null;
 
 function storedTimezone(): string | null {
 	try {
 		return localStorage.getItem(TIMEZONE_KEY);
 	} catch {
+		// Storage blocked (private mode, sandbox): no stored preference, the default applies.
 		return null;
 	}
 }
 
 function documentToken(name: string): string | null {
-	if (typeof document === "undefined") {
+	if (globalThis.document === undefined) {
 		return null;
 	}
 	try {
@@ -64,6 +71,7 @@ function documentToken(name: string): string | null {
 			.trim();
 		return value.length > 0 ? value : null;
 	} catch {
+		// No computed style (detached document): no hosted token, the local preference rules.
 		return null;
 	}
 }
@@ -74,7 +82,7 @@ function hostedTimezone(): string | null {
 }
 
 function embeddedDocument(): boolean {
-	return typeof window !== "undefined" && window.parent !== window;
+	return globalThis.window !== undefined && window.parent !== window;
 }
 
 function effectiveTimezoneToken(preference: string): string {
@@ -86,15 +94,14 @@ function effectiveTimezoneToken(preference: string): string {
 
 /** Mirror the current effective zone onto the local root for bridge observers. */
 function syncDocumentTimezoneToken(preference?: string): void {
-	if (typeof document === "undefined") {
+	if (globalThis.document === undefined) {
 		return;
 	}
 	const value = preference ?? storedTimezone() ?? DEFAULT_TIMEZONE;
 	try {
-		document.documentElement.style.setProperty(
-			TIMEZONE_TOKEN,
-			effectiveTimezoneToken(value)
-		);
+		const effective = effectiveTimezoneToken(value);
+		document.documentElement.style.setProperty(TIMEZONE_TOKEN, effective);
+		selfPublishedTimezone = effective;
 	} catch {
 		// DOM projection is best-effort; the local preference remains authoritative.
 	}
@@ -108,7 +115,10 @@ export function getTimezonePreference(): string {
 	// while Island and null-origin frames have no local preference store. Prefer
 	// the host projection in those isolated documents without changing Desktop's
 	// picker value from `"system"` to the machine's resolved IANA zone.
-	if (host && (embeddedDocument() || stored === null)) {
+	if (
+		host &&
+		(embeddedDocument() || (stored === null && host !== selfPublishedTimezone))
+	) {
 		return host;
 	}
 	if (cached !== null) {
@@ -132,6 +142,7 @@ export function systemTimeZone(): string {
 	try {
 		return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 	} catch {
+		// Documented above: UTC when the runtime cannot name its zone.
 		return "UTC";
 	}
 }
@@ -155,7 +166,15 @@ export function subscribeTimezone(cb: () => void): () => void {
 		cb();
 	};
 	const onStorage = (e: StorageEvent) => {
-		if (e.key === TIMEZONE_KEY) {
+		try {
+			if (e.storageArea !== localStorage) {
+				return;
+			}
+		} catch {
+			// Storage blocked: there is no stored preference this event could change.
+			return;
+		}
+		if (e.key === TIMEZONE_KEY || e.key === null) {
 			cached = null;
 			syncDocumentTimezoneToken(storedTimezone() ?? DEFAULT_TIMEZONE);
 			notifyIfChanged();
@@ -164,7 +183,8 @@ export function subscribeTimezone(cb: () => void): () => void {
 	};
 	window.addEventListener("storage", onStorage);
 	const observer =
-		typeof document !== "undefined" && typeof MutationObserver !== "undefined"
+		globalThis.document !== undefined &&
+		globalThis.MutationObserver !== undefined
 			? new MutationObserver(notifyIfChanged)
 			: null;
 	observer?.observe(document.documentElement, {
@@ -191,7 +211,7 @@ export function setTimezonePreference(value: string): void {
 	for (const cb of listeners) {
 		cb();
 	}
-	if (typeof window !== "undefined") {
+	if (globalThis.window !== undefined) {
 		window.dispatchEvent(new Event(TIMEZONE_CHANGE_EVENT));
 	}
 }
@@ -204,7 +224,7 @@ export function resetTimezone(): void {
 // --- React binding ---------------------------------------------------------
 
 /**
- * Subscribe to zone changes without caring what the zone is — for components
+ * Subscribe to zone changes without caring what the zone is, for components
  * that only render formatted timestamps and just need to repaint.
  *
  * It is also the dependency to list on any memo whose OUTPUT depends on where
@@ -213,7 +233,7 @@ export function resetTimezone(): void {
  * screen.
  *
  * Lives beside the store rather than in a hooks file so `@ryu/blocks` can reach
- * it — the transcript needs the revision, and it cannot import `apps/desktop`.
+ * it, the transcript needs the revision, and it cannot import `apps/desktop`.
  */
 export function useTimezoneRevision(): string {
 	return useSyncExternalStore(
@@ -234,20 +254,87 @@ export type DateLike = Date | number | string;
  */
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 
+/**
+ * The locale dates render in: the host's projected locale in isolated
+ * Companion documents, otherwise the language the Ryu UI is showing (not the
+ * OS or webview locale, which can disagree with the chosen UI language).
+ */
+export function getDisplayLocale(): string | undefined {
+	return hostDisplayLocale() ?? activeLocale();
+}
+
+/** The locale the host projected for this document, if it chose one. */
+function hostDisplayLocale(): string | undefined {
+	const rawLocale = documentToken(LOCALE_TOKEN);
+	return rawLocale && rawLocale !== "system" ? rawLocale : undefined;
+}
+
+/**
+ * The locale calendars localize to: the host's projected locale, else the UI's
+ * language unless that is plain English, where DayPicker's own English (its
+ * two-letter weekdays, Sunday-first week) stays.
+ */
+function calendarDisplayLocale(): string | undefined {
+	const host = hostDisplayLocale();
+	if (host) {
+		return host;
+	}
+	const locale = activeLocale();
+	return locale === "en" ? undefined : locale;
+}
+
+/** Observe the host locale projection, including isolated Companion documents. */
+function subscribeDisplayLocale(notify: () => void): () => void {
+	if (
+		globalThis.document === undefined ||
+		globalThis.MutationObserver === undefined
+	) {
+		return subscribeLocale(notify);
+	}
+	let previous = calendarDisplayLocale();
+	const notifyIfChanged = () => {
+		const next = calendarDisplayLocale();
+		if (next === previous) {
+			return;
+		}
+		previous = next;
+		notify();
+	};
+	const unsubscribeLocale = subscribeLocale(notifyIfChanged);
+	const observer = new MutationObserver(notifyIfChanged);
+	observer.observe(document.documentElement, {
+		attributes: true,
+		attributeFilter: ["style"],
+	});
+	return () => {
+		observer.disconnect();
+		unsubscribeLocale();
+	};
+}
+
+/** The calendar display locale (see `calendarDisplayLocale`), re-rendering when it changes. */
+export function useDisplayLocale(): string | undefined {
+	return useSyncExternalStore(
+		subscribeDisplayLocale,
+		calendarDisplayLocale,
+		() => undefined
+	);
+}
+
 function formatterFor(
 	options: Intl.DateTimeFormatOptions,
 	timeZone = resolveTimeZone()
 ): Intl.DateTimeFormat {
-	const rawLocale = documentToken(LOCALE_TOKEN);
-	const locale = rawLocale && rawLocale !== "system" ? rawLocale : undefined;
-	const key = `${locale ?? ""}|${timeZone ?? ""}|${JSON.stringify(options)}`;
+	const locale = getDisplayLocale();
+	// A native formatter captures the default zone when it is constructed.
+	// System clocks must stop reusing it after the runtime's zone changes.
+	const zoneKey = timeZone ?? `system:${systemTimeZone()}`;
+	const key = `${locale ?? ""}|${zoneKey}|${JSON.stringify(options)}`;
 	const hit = formatterCache.get(key);
 	if (hit) {
 		return hit;
 	}
-	// `undefined` locale = the user's locale, matching the `toLocale*String`
-	// calls this replaces.
-	const made = new Intl.DateTimeFormat(locale ?? undefined, {
+	const made = new Intl.DateTimeFormat(locale, {
 		...options,
 		timeZone,
 	});
@@ -273,11 +360,12 @@ function formatInZone(
 		return formatterFor(options, timeZone).format(date);
 	} catch {
 		// An unsupported zone id (stale preference, exotic runtime) must never
-		// blank a timestamp — fall back to the machine's zone.
+		// blank a timestamp, fall back to the machine's zone.
 		try {
-			return new Intl.DateTimeFormat(undefined, options).format(date);
+			return dateFormatter(getDisplayLocale(), options).format(date);
 		} catch {
-			return new Intl.DateTimeFormat(undefined).format(date);
+			// Options this runtime rejects: plain default formatting still shows the time.
+			return dateFormatter(getDisplayLocale()).format(date);
 		}
 	}
 }
@@ -291,12 +379,26 @@ export function formatDate(
 	value: DateLike,
 	options: Intl.DateTimeFormatOptions = { dateStyle: "medium" }
 ): string {
+	// Some locale patterns render a standalone year+day as an awkward `2026 (day:
+	// 26)` because there is no month to anchor the date. Callers that deliberately
+	// omit the month for a compact range still need a readable calendar date.
+	const dateOptions =
+		options.day !== undefined &&
+		options.year !== undefined &&
+		options.month === undefined &&
+		options.dateStyle === undefined
+			? { ...options, month: "short" as const }
+			: options;
 	// Date-only fields are calendar values, not instants. Anchor them at noon UTC
 	// and format in UTC so a display zone cannot move `2026-01-15` to the prior day.
-	if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-		return formatInZone(`${value}T12:00:00.000Z`, options, "UTC");
+	const calendarString = calendarStringSchema.safeParse(value);
+	if (
+		calendarString.success &&
+		/^\d{4}-\d{2}-\d{2}$/.test(calendarString.data)
+	) {
+		return formatInZone(`${value}T12:00:00.000Z`, dateOptions, "UTC");
 	}
-	return format(value, options);
+	return format(value, dateOptions);
 }
 
 /** Clock time only, in the display zone. Drop-in for `toLocaleTimeString`. */
@@ -327,56 +429,11 @@ export function formatDateTime(
 	return format(value, options);
 }
 
-// --- day boundaries --------------------------------------------------------
-
-const HOURS_PER_DAY = 24;
-const MINUTES_PER_HOUR = 60;
-const SECONDS_PER_MINUTE = 60;
-const MS_PER_SECOND = 1000;
-
-const DAY_PARTS_OPTIONS: Intl.DateTimeFormatOptions = {
-	hourCycle: "h23",
-	hour: "2-digit",
-	minute: "2-digit",
-	second: "2-digit",
-};
-
-/**
- * Epoch ms for midnight of the day CONTAINING `at`, **in the display zone**
- * (defaults to now, hence the name).
- *
- * Day buckets (Today / Yesterday / Last week) and the transcript's date
- * separators are the one place a display zone changes more than the text: a
- * 09:00 Tokyo stamp filed under the machine's midnight would read as
- * "Yesterday". Callers computing buckets must use this rather than
- * `new Date().setHours(0, 0, 0, 0)`.
- */
-export function startOfTodayMs(now: number = Date.now()): number {
-	const timeZone = resolveTimeZone();
-	if (!timeZone) {
-		const local = new Date(now);
-		local.setHours(0, 0, 0, 0);
-		return local.getTime();
-	}
-	try {
-		const parts = formatterFor(DAY_PARTS_OPTIONS).formatToParts(new Date(now));
-		const read = (type: string) => {
-			const raw = parts.find((p) => p.type === type)?.value ?? "0";
-			return Number.parseInt(raw, 10) || 0;
-		};
-		// `h23` should never yield 24, but a runtime that ignores it would push
-		// midnight a full day back — clamp instead of trusting it.
-		const hour = read("hour") % HOURS_PER_DAY;
-		const secondsIntoDay =
-			(hour * MINUTES_PER_HOUR + read("minute")) * SECONDS_PER_MINUTE +
-			read("second");
-		const msIntoDay =
-			secondsIntoDay * MS_PER_SECOND +
-			(((now % MS_PER_SECOND) + MS_PER_SECOND) % MS_PER_SECOND);
-		return now - msIntoDay;
-	} catch {
-		const local = new Date(now);
-		local.setHours(0, 0, 0, 0);
-		return local.getTime();
-	}
-}
+export {
+	type DisplayWallClock,
+	displayWallClock,
+	nextDisplayDayBoundaryMs,
+	startOfDisplayCivilDayMs,
+	startOfDisplayDayMs,
+	startOfTodayMs,
+} from "./timezone-days.ts";

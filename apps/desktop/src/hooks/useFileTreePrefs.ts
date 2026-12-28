@@ -1,3 +1,4 @@
+import { z } from "zod";
 // apps/desktop/src/hooks/useFileTreePrefs.ts
 //
 // localStorage-backed preferences for the workspace "Files" tab file tree
@@ -9,6 +10,27 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { TREE_THEME_INHERIT } from "@/src/lib/pierre-themes.ts";
 
+const storedPreferences = z
+	.object({
+		coloredIcons: z.boolean(),
+		darkTheme: z.string(),
+		lightTheme: z.string(),
+		density: z.enum(["compact", "default", "relaxed"]),
+		dragAndDrop: z.boolean(),
+		flattenEmptyDirectories: z.boolean(),
+		iconSet: z.enum(["minimal", "standard", "complete", "none"]),
+		initialExpansion: z.enum(["closed", "open"]),
+		renaming: z.boolean(),
+		searchMode: z.enum([
+			"expand-matches",
+			"collapse-non-matches",
+			"hide-non-matches",
+		]),
+		showSearch: z.boolean(),
+		stickyFolders: z.boolean(),
+	})
+	.partial();
+
 const STORAGE_KEY = "ryu:file-tree-prefs";
 
 // User-facing shape. Translated to `@pierre/trees` `FileTreeOptions` at the
@@ -19,7 +41,7 @@ export interface FileTreePrefs {
 	/**
 	 * Theme applied while the app is in dark mode, or `TREE_THEME_INHERIT` to
 	 * keep the app's own surface colors. Not a `@pierre/trees` constructor
-	 * option — it becomes `--trees-theme-*` CSS variables on the host, see
+	 * option, it becomes `--trees-theme-*` CSS variables on the host, see
 	 * `useFileTreeThemeStyles`.
 	 */
 	darkTheme: string;
@@ -74,7 +96,7 @@ function read(): FileTreePrefs {
 		cache = raw
 			? {
 					...DEFAULT_FILE_TREE_PREFS,
-					...(JSON.parse(raw) as Partial<FileTreePrefs>),
+					...storedPreferences.parse(JSON.parse(raw)),
 				}
 			: DEFAULT_FILE_TREE_PREFS;
 	} catch {
@@ -115,7 +137,7 @@ function write(next: FileTreePrefs) {
  *
  * `lightTheme`/`darkTheme` are deliberately NOT here: they are host CSS
  * variables, not constructor options. Call sites remount the tree (keyed on
- * these options) when a constructor-time option changes — keying on the raw
+ * these options) when a constructor-time option changes, keying on the raw
  * prefs instead would throw away expansion/scroll state on every theme change.
  */
 export function fileTreePrefsToOptions(prefs: FileTreePrefs) {

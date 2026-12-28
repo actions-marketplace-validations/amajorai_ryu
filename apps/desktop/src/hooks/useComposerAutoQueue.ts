@@ -1,6 +1,7 @@
+import { z } from "zod";
 // apps/desktop/src/hooks/useComposerAutoQueue.ts
 //
-// "Don't start this now — the machine is already full."
+// "Don't start this now, the machine is already full."
 //
 // When `auto_queue_enabled` is on and the node is already running `max_concurrent`
 // agents, pressing send does not send: the message becomes a draft armed with
@@ -11,7 +12,7 @@
 //
 // The running count is read at SUBMIT time, not cached from the dispatcher's tick.
 // A send happens a few times a minute at most, so one request buys a reading that is
-// actually current — and a stale "2 running" from nine seconds ago is exactly how a
+// actually current, and a stale "2 running" from nine seconds ago is exactly how a
 // message gets sent into a node that just filled up.
 //
 // Fail-OPEN here, which is the opposite of the dispatcher's rule and deliberate: if
@@ -20,12 +21,9 @@
 // queue on an unreadable signal is that their message silently does not happen.
 
 import { useCallback } from "react";
-import { useAppShellPath } from "@/src/contributions/app-shell-routes.ts";
 import { request, toTarget } from "@/src/lib/api/client.ts";
 import {
 	armDraft,
-	DRAFTS_BUTTON_ID,
-	DRAFTS_PLUGIN_ID,
 	getDraftsSettings,
 	saveDraft,
 } from "@/src/lib/api/drafts.ts";
@@ -33,25 +31,20 @@ import { useActiveNode } from "./useActiveNode.ts";
 import {
 	type ComposerDraftContext,
 	draftIdFor,
+	useComposerDraftsEnabled,
 } from "./useComposerDraftAutosave.ts";
-
-interface RunWire {
-	run_status?: string;
-}
 
 /**
  * Returns a predicate the composer calls before sending: `true` means the message
  * was queued as a draft and must NOT be sent.
  *
- * Always resolves — never throws into the submit path.
+ * Always resolves: never throws into the submit path.
  */
 export function useComposerAutoQueue(
 	context: ComposerDraftContext
 ): (text: string) => Promise<boolean> {
 	const node = useActiveNode();
-	const enabled =
-		context.persist !== false &&
-		useAppShellPath(DRAFTS_PLUGIN_ID, DRAFTS_BUTTON_ID) !== null;
+	const enabled = useComposerDraftsEnabled(context);
 
 	return useCallback(
 		async (text: string) => {
@@ -64,7 +57,12 @@ export function useComposerAutoQueue(
 				if (!settings.auto_queue_enabled) {
 					return false;
 				}
-				const body = await request<{ runs?: RunWire[] }>(target, "/api/runs");
+				const body = await request(
+					target,
+					"/api/runs",
+					undefined,
+					autoQueueRunsResponseSchema
+				);
 				const running = (body?.runs ?? []).filter(
 					(r) => r.run_status === "running"
 				).length;
@@ -72,8 +70,8 @@ export function useComposerAutoQueue(
 					return false;
 				}
 				// The SAME row the autosave has been writing, armed in place. Minting a
-				// new id would leave two drafts holding the same text — the autosaved
-				// one and the queued one — and the autosave's next blank flush would
+				// new id would leave two drafts holding the same text, the autosaved
+				// one and the queued one, and the autosave's next blank flush would
 				// only clear one of them.
 				const id = draftIdFor(context.conversationId);
 				await saveDraft(target, {
@@ -98,3 +96,11 @@ export function useComposerAutoQueue(
 		[enabled, node, context]
 	);
 }
+
+const runWireResponseSchema = z
+	.object({ run_status: z.string().nullish() })
+	.passthrough();
+
+const autoQueueRunsResponseSchema = z
+	.object({ runs: z.array(runWireResponseSchema).optional() })
+	.passthrough();

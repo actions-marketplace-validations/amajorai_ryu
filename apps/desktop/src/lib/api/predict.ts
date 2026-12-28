@@ -1,10 +1,12 @@
+import { z } from "zod";
+import { gatewayJsonValueSchema } from "./gateway-json-contracts.ts";
 // apps/desktop/src/lib/api/predict.ts
 //
 // Typed client for Core's predictive-typing config (`/api/predict/config`). This
 // is the SYSTEM-WIDE inline autocomplete (the `apps-store/predict` overlay): the model
 // / agent behind it, the per-app allowlist, and the debounce. Core applies the
 // secure-field denylist + the app allowlist server-side and routes the
-// prediction through the Gateway — nothing is hardcoded.
+// prediction through the Gateway, nothing is hardcoded.
 //
 // The in-editor copilot ghost text (PlateJS, inside Spaces docs) is a SEPARATE
 // surface configured by Settings → Editor & Embeddings ("Inline AI editing").
@@ -44,12 +46,32 @@ export const DEFAULT_PREDICT_CONFIG: PredictConfig = {
 };
 
 /** Read the predictive-typing config (defaults applied), or defaults on error. */
+const predictConfigResponseCodec: z.ZodType<PredictConfig> = z
+	.object({
+		agentId: z.string().optional(),
+		appAllowlist: z.array(z.string()),
+		debounceMs: z.number(),
+		effort: z.string(),
+		maxChars: z.number(),
+		model: z.string(),
+	})
+	.passthrough();
 export async function getPredictConfig(
-	target: ApiTarget
+	target: ApiTarget,
+	options: { fallbackOnError?: boolean } = {}
 ): Promise<PredictConfig> {
 	try {
-		return await request<PredictConfig>(target, "/api/predict/config");
-	} catch {
+		return await request<PredictConfig>(
+			target,
+			"/api/predict/config",
+			{},
+			predictConfigResponseCodec
+		);
+	} catch (error) {
+		if (options.fallbackOnError === false) {
+			throw error;
+		}
+		// Documented fallback; the settings page opts out above to show its error.
 		return { ...DEFAULT_PREDICT_CONFIG };
 	}
 }
@@ -60,12 +82,18 @@ export async function setPredictConfig(
 	config: PredictConfig
 ): Promise<boolean> {
 	try {
-		await request(target, "/api/predict/config", {
-			method: "PUT",
-			body: config,
-		});
+		await request(
+			target,
+			"/api/predict/config",
+			{
+				method: "PUT",
+				body: config,
+			},
+			gatewayJsonValueSchema
+		);
 		return true;
 	} catch {
+		// False by contract: the settings page toasts and restores the saved values.
 		return false;
 	}
 }

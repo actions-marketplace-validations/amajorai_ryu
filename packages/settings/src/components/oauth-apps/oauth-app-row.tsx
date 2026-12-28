@@ -1,8 +1,18 @@
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { formatDistanceToNow } from "date-fns";
-import { KeyRound, RefreshCw, Trash2 } from "lucide-react";
+import {
+	Delete02Icon,
+	Key01Icon,
+	RefreshIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { activeLocale, formatList, formatRelativeTime } from "@ryu/i18n/lite";
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import type { OwnedOAuthApp } from "../../utils/api-client.ts";
+import { oauthApplicationTypeLabel } from "../settings-protocol-labels.ts";
+import {
+	SETTINGS_ROW_REVEAL_CLASS,
+	SettingsItem,
+} from "../shared/settings-rows.tsx";
 import { type PendingAction, scopeLabel } from "./shared.ts";
 
 export function OAuthAppRow({
@@ -16,80 +26,99 @@ export function OAuthAppRow({
 	onAction: (action: PendingAction) => void;
 	onCancelAction: () => void;
 }) {
+	const tl = useLiteralMessages();
+	const locale = useOptionalI18n()?.locale ?? activeLocale();
 	const isDeleting =
 		pendingAction?.kind === "delete" && pendingAction.clientId === app.clientId;
 	const isRotating =
 		pendingAction?.kind === "rotate" && pendingAction.clientId === app.clientId;
 	const isPending = isDeleting || isRotating;
 
+	const created = app.createdAt
+		? formatRelativeTime(locale, new Date(app.createdAt))
+		: tl("recently");
+
 	return (
-		<div className="space-y-3 rounded-lg border p-3">
-			<div className="flex flex-wrap items-start gap-3">
-				<KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-				<div className="min-w-0 flex-1">
-					<div className="flex flex-wrap items-center gap-2">
-						<p className="font-medium text-sm">{app.clientName}</p>
-						<Badge variant="secondary">
-							{app.clientType === "public" ? "Public" : "Confidential"}
-						</Badge>
-						<Badge variant="outline">{app.applicationType}</Badge>
-					</div>
-					<p className="mt-1 break-all font-mono text-muted-foreground text-xs">
-						{app.clientId}
-					</p>
-					<p className="mt-1 text-muted-foreground text-xs">
-						Created{" "}
-						{app.createdAt
-							? formatDistanceToNow(new Date(app.createdAt), {
-									addSuffix: true,
-								})
-							: "recently"}
-					</p>
-				</div>
-				<div className="flex shrink-0 items-center gap-1">
+		<SettingsItem
+			actions={
+				// Two revealed icon buttons rather than a menu: both stay plain
+				// buttons so their accessible names keep working for keyboard and
+				// assistive tech, and the slot reserves its width while hidden.
+				<div className={SETTINGS_ROW_REVEAL_CLASS}>
 					{app.clientType === "confidential" ? (
 						<Button
-							aria-label={`Rotate secret for ${app.clientName}`}
+							aria-label={tl("Rotate secret for {clientName}", {
+								clientName: app.clientName,
+							})}
 							disabled={isPending}
 							onClick={() =>
 								onAction({ clientId: app.clientId, kind: "rotate" })
 							}
-							size="icon"
-							variant="ghost"
+							size="icon-sm"
+							variant="ghost-muted"
 						>
-							<RefreshCw className="size-4" />
+							<HugeiconsIcon icon={RefreshIcon} size={16} />
 						</Button>
 					) : null}
 					<Button
-						aria-label={`Delete ${app.clientName}`}
+						aria-label={tl("Delete {clientName}", {
+							clientName: app.clientName,
+						})}
 						disabled={isPending}
 						onClick={() => onAction({ clientId: app.clientId, kind: "delete" })}
-						size="icon"
-						variant="ghost"
+						size="icon-sm"
+						variant="ghost-muted"
 					>
-						<Trash2 className="size-4 text-status-destructive" />
+						<HugeiconsIcon icon={Delete02Icon} size={16} />
 					</Button>
 				</div>
-			</div>
-
-			<div className="space-y-1 text-muted-foreground text-xs">
-				<p>
-					<strong className="font-medium text-foreground">
-						Redirect URIs:
-					</strong>{" "}
-					{app.redirectUris.join(", ")}
-				</p>
-				<p>
-					<strong className="font-medium text-foreground">
-						Allowed scopes:
-					</strong>{" "}
-					{app.scopes.map(scopeLabel).join(", ") || "None"}
-				</p>
-			</div>
+			}
+			description={tl("{clientType} · {applicationType} · Created {created}", {
+				clientType:
+					app.clientType === "public" ? tl("Public") : tl("Confidential"),
+				applicationType: oauthApplicationTypeLabel(tl, app.applicationType),
+				created,
+			})}
+			title={
+				<span className="flex min-w-0 items-center gap-2">
+					<HugeiconsIcon
+						className="shrink-0 text-muted-foreground"
+						icon={Key01Icon}
+						size={16}
+					/>
+					<span className="truncate">{app.clientName}</span>
+				</span>
+			}
+		>
+			<details className="group/details motion-details text-detail text-muted-foreground">
+				<summary className="w-fit cursor-pointer select-none rounded-lg hover:text-foreground">
+					Details
+				</summary>
+				<dl className="mt-2 flex flex-col gap-1">
+					<div>
+						<dt className="sr-only">Client ID</dt>
+						<dd className="break-all font-mono">{app.clientId}</dd>
+					</div>
+					<div className="flex gap-1">
+						<dt className="text-foreground">Redirect URIs:</dt>
+						<dd className="min-w-0 break-all">
+							{formatList(app.redirectUris, "conjunction", locale)}
+						</dd>
+					</div>
+					<div className="flex gap-1">
+						<dt className="text-foreground">Allowed scopes:</dt>
+						<dd className="min-w-0">
+							{app.scopes.length > 0
+								? formatList(app.scopes.map(scopeLabel), "conjunction", locale)
+								: tl("None")}
+						</dd>
+					</div>
+				</dl>
+			</details>
 
 			{isPending ? (
-				<div className="flex flex-wrap items-center gap-2 border-t pt-3">
-					<span className="text-muted-foreground text-xs">
+				<div className="flex flex-wrap items-center gap-2 pt-1">
+					<span className="text-detail text-muted-foreground">
 						{isDeleting
 							? "Delete this OAuth app and revoke its tokens?"
 							: "Rotate the secret now? The old secret stops working immediately."}
@@ -97,7 +126,7 @@ export function OAuthAppRow({
 					<Button
 						onClick={() => onAction(pendingAction)}
 						size="sm"
-						variant={isDeleting ? "destructive" : "default"}
+						variant={isDeleting ? "destructive" : "outline"}
 					>
 						{isDeleting ? "Delete" : "Rotate"}
 					</Button>
@@ -106,6 +135,6 @@ export function OAuthAppRow({
 					</Button>
 				</div>
 			) : null}
-		</div>
+		</SettingsItem>
 	);
 }

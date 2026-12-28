@@ -15,12 +15,8 @@ import {
 	VIEW_MODE,
 	VIEW_MODE_ARRAY,
 } from "@platejs/code-drawing";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/editor/ui/button.tsx";
-import {
-	Popover,
-	PopoverAnchor,
-	PopoverContent,
-} from "@ryu/ui/components/editor/ui/popover.tsx";
 import {
 	Select,
 	SelectContent,
@@ -28,7 +24,14 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@ryu/ui/components/editor/ui/select.tsx";
+import {
+	Popover,
+	PopoverAnchor,
+	PopoverContent,
+} from "@ryu/ui/components/popover.tsx";
 import { useIsMobile } from "@ryu/ui/hooks/use-mobile.ts";
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import debounce from "lodash/debounce.js";
 import { DownloadIcon, Trash2 } from "lucide-react";
 import type { PlateElementProps } from "platejs/react";
@@ -44,14 +47,18 @@ import {
 import {
 	type ChangeEvent,
 	type Dispatch,
-	type ReactNode,
 	type SetStateAction,
 	useCallback,
 	useEffect,
 	useMemo,
-	useRef,
 	useState,
 } from "react";
+import editorStyles from "../editor-lint.module.css";
+import {
+	CodeDrawingPreviewArea,
+	CodeDrawingTextarea,
+	type EditorVariableStyle,
+} from "./code-drawing-panes.tsx";
 
 function createDebouncedCodeDrawingRenderer(
 	setImage: Dispatch<SetStateAction<string>>,
@@ -61,7 +68,10 @@ function createDebouncedCodeDrawingRenderer(
 	let lastRequestId = 0;
 
 	return debounce(
-		async (code: string | undefined, drawingType: string | undefined) => {
+		async (
+			code: string | undefined,
+			drawingType: CodeDrawingType | undefined
+		) => {
 			lastRequestId += 1;
 			const requestId = lastRequestId;
 
@@ -76,10 +86,7 @@ function createDebouncedCodeDrawingRenderer(
 			setError(null);
 
 			try {
-				const imageData = await renderCodeDrawing(
-					drawingType as CodeDrawingType,
-					code
-				);
+				const imageData = await renderCodeDrawing(drawingType, code);
 
 				if (lastRequestId === requestId) {
 					setImage(imageData);
@@ -150,6 +157,7 @@ export function CodeDrawingElement(
 	const isFocusedLast = useFocusedLast();
 	const element = useElement<TCodeDrawingElement>();
 	const { removeNode, image, loading } = useCodeDrawingElement({ element });
+	const tl = useLiteralMessages();
 
 	const handleDownload = useCallback(() => {
 		if (!image) {
@@ -250,7 +258,7 @@ export function CodeDrawingElement(
 	}
 
 	return (
-		<Popover modal={false} open={open}>
+		<Popover mobile="anchored" modal={false} open={open}>
 			<PopoverAnchor>{content}</PopoverAnchor>
 			<PopoverContent
 				className="w-auto p-1"
@@ -263,7 +271,7 @@ export function CodeDrawingElement(
 							className="size-8"
 							onClick={handleDownload}
 							size="icon"
-							title="Export"
+							title={tl("Export")}
 							variant="ghost"
 						>
 							<DownloadIcon className="size-4" />
@@ -273,7 +281,7 @@ export function CodeDrawingElement(
 						className="size-8"
 						onClick={removeNode}
 						size="icon"
-						title="Delete"
+						title={tl("Delete")}
 						variant="ghost"
 					>
 						<Trash2 className="size-4" />
@@ -329,12 +337,20 @@ function CodeDrawingPreview({
 		/>
 	);
 
+	const editorcodeDrawingNode1Style: EditorVariableStyle = {
+		"--editorcodeDrawingNode1-min-height": isNativeNumber(
+			`${DEFAULT_MIN_HEIGHT}px`
+		)
+			? `${`${DEFAULT_MIN_HEIGHT}px`}px`
+			: `${DEFAULT_MIN_HEIGHT}px`,
+	};
 	return (
 		<div
-			className={`flex ${isMobile ? "flex-col-reverse" : "flex-col"} group my-4 w-full items-stretch border bg-muted/50 md:flex-row`}
-			style={{
-				minHeight: `${DEFAULT_MIN_HEIGHT}px`,
-			}}
+			className={cn(
+				`flex ${isMobile ? "flex-col-reverse" : "flex-col"} group my-4 w-full items-stretch border bg-muted/50 md:flex-row`,
+				editorStyles.editorcodeDrawingNode1
+			)}
+			style={editorcodeDrawingNode1Style}
 		>
 			{showCode && (
 				<CodeDrawingTextarea
@@ -412,7 +428,7 @@ function CodeDrawingToolbar({
 				>
 					<SelectTrigger
 						className={`h-8 w-[120px] border-0 bg-muted/50 text-xs shadow-none ${
-							isMobile ? "" : "transition-colors hover:bg-zinc-200"
+							isMobile ? "" : "transition-colors hover:bg-input"
 						}`}
 					>
 						<SelectValue />
@@ -436,7 +452,7 @@ function CodeDrawingToolbar({
 				>
 					<SelectTrigger
 						className={`h-8 w-[80px] border-0 bg-muted/50 text-xs shadow-none ${
-							isMobile ? "" : "transition-colors hover:bg-zinc-200"
+							isMobile ? "" : "transition-colors hover:bg-input"
 						}`}
 					>
 						<SelectValue />
@@ -449,158 +465,6 @@ function CodeDrawingToolbar({
 						))}
 					</SelectContent>
 				</Select>
-			)}
-		</div>
-	);
-}
-
-function CodeDrawingTextarea({
-	code,
-	viewMode,
-	readOnly = false,
-	isMobile = false,
-	showBorder = false,
-	onCodeChange,
-	toolbar,
-}: {
-	code: string;
-	viewMode: ViewMode;
-	readOnly?: boolean;
-	isMobile?: boolean;
-	showBorder?: boolean;
-	onCodeChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
-	toolbar?: ReactNode;
-}) {
-	const textareaRef = useRef<HTMLTextAreaElement>(null);
-	const isCodeOnlyMode = viewMode === VIEW_MODE.Code;
-
-	const [internalCode, setInternalCode] = useState(code);
-	const lastExternalCodeRef = useRef(code);
-
-	useEffect(() => {
-		if (code !== lastExternalCodeRef.current) {
-			lastExternalCodeRef.current = code;
-			setInternalCode(code);
-		}
-	}, [code]);
-
-	const handleChange = useCallback(
-		(e: ChangeEvent<HTMLTextAreaElement>) => {
-			const newValue = e.target.value;
-			setInternalCode(newValue);
-			onCodeChange(e);
-		},
-		[onCodeChange]
-	);
-
-	return (
-		<div
-			className={`${
-				isCodeOnlyMode ? "w-full" : "min-w-0 flex-1"
-			} flex flex-col ${isCodeOnlyMode && !isMobile ? "relative" : ""} ${
-				showBorder && !isMobile ? "border-r" : ""
-			}`}
-		>
-			{toolbar && isCodeOnlyMode && (
-				<div
-					className={
-						isMobile
-							? "mt-2 mb-2 flex justify-end px-2"
-							: "absolute right-2 z-10 mt-2"
-					}
-				>
-					{toolbar}
-				</div>
-			)}
-
-			<div className="relative flex-1 rounded-md">
-				<pre
-					className={
-						"m-0 overflow-x-auto p-8 pr-4 font-mono text-sm leading-[normal] [tab-size:2] print:break-inside-avoid"
-					}
-					style={{ minHeight: `${DEFAULT_MIN_HEIGHT}px`, height: "100%" }}
-				>
-					<code className="block h-full w-full">
-						<textarea
-							className="m-0 h-full w-full resize-none overflow-auto border-0 bg-transparent p-0 font-mono text-sm outline-none"
-							onChange={handleChange}
-							placeholder="Enter your code here..."
-							readOnly={readOnly}
-							ref={textareaRef}
-							spellCheck={false}
-							style={{ minHeight: `${DEFAULT_MIN_HEIGHT}px` }}
-							value={internalCode}
-						/>
-					</code>
-				</pre>
-			</div>
-		</div>
-	);
-}
-
-function CodeDrawingPreviewArea({
-	image,
-	loading,
-	code,
-	viewMode,
-	readOnly: _readOnly = false,
-	isMobile = false,
-	showBorder = false,
-	toolbar,
-}: {
-	image: string;
-	loading: boolean;
-	code: string;
-	viewMode: ViewMode;
-	readOnly?: boolean;
-	isMobile?: boolean;
-	showBorder?: boolean;
-	toolbar?: ReactNode;
-}) {
-	const showImage = viewMode === VIEW_MODE.Both || viewMode === VIEW_MODE.Image;
-
-	return (
-		<div
-			className={`flex min-w-0 flex-1 flex-col ${isMobile ? "" : "relative"} ${
-				showBorder && isMobile ? "border-b" : ""
-			}`}
-		>
-			{toolbar && (
-				<div
-					className={
-						isMobile
-							? "mt-2 mb-2 flex justify-end px-2"
-							: "absolute right-2 z-10 mt-2"
-					}
-				>
-					{toolbar}
-				</div>
-			)}
-
-			{showImage ? (
-				<div
-					className={
-						"flex flex-1 items-center justify-center rounded-md bg-muted/30 p-4"
-					}
-				>
-					{loading && <div className="text-muted-foreground">Loading...</div>}
-					{!loading && image && (
-						<img
-							alt="Code drawing"
-							className="max-h-full max-w-full object-contain"
-							src={image}
-						/>
-					)}
-					{!(loading || image) && (
-						<div className="text-muted-foreground">
-							{code.trim() ? "Rendering..." : "Preview will appear here"}
-						</div>
-					)}
-				</div>
-			) : (
-				<div className="pointer-events-none flex flex-1 items-center justify-center rounded-md border bg-muted/30 p-4 opacity-0">
-					{/* Placeholder to maintain height */}
-				</div>
 			)}
 		</div>
 	);

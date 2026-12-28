@@ -1,17 +1,8 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
-
-use base64::Engine as _;
-use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 use tauri_plugin_store::StoreExt;
 use tauri_plugin_updater::UpdaterExt;
-use tempfile::NamedTempFile;
 
 const CACHE_SCHEMA_VERSION: u8 = 1;
 const MANIFEST_FILE: &str = "manifest.json";
@@ -48,230 +39,78 @@ pub struct AppUpdateState {
     operation: tokio::sync::Mutex<()>,
 }
 
-#[derive(Debug, Clone)]
-struct PreparedUpdateCandidate {
-    version: String,
-    source: AppUpdateSource,
-    signature: String,
-}
+mod runtime_guard;
+mod source;
+mod store;
+#[cfg(test)]
+mod tests;
+#[path = "update_error.rs"]
+mod update_error;
 
-struct PreparedUpdateStore {
-    root: PathBuf,
-}
+use update_error::{AppUpdateError, AppUpdateErrorCode as Code, Coded};
 
-impl PreparedUpdateStore {
-    fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
+pub(crate) use runtime_guard::runtime_update_in_progress;
+use runtime_guard::RuntimeUpdateGuard;
+use source::feed_release;
+pub use source::FeedRelease;
 
-    fn manifest_path(&self) -> PathBuf {
-        self.root.join(MANIFEST_FILE)
-    }
+#[cfg(test)]
+use store::install_then_clear;
+pub(crate) use store::verify_minisign;
+use store::{
+    download_preference, is_prepared_newer, prepared_metadata_matches_feed,
+    PreparedUpdateCandidate, PreparedUpdateStore,
+};
 
-    fn read(&self) -> Result<Option<PreparedAppUpdate>, String> {
-        let bytes = match fs::read(self.manifest_path()) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
+async fn stop_runtime_for_update(
+    app: &tauri::AppHandle,
+) -> Result<Option<crate::core::process::RyuCoreProcess>, AppUpdateError> {
+    let handle = app.clone();
+    let lifecycle_state = app.state::<crate::CoreState>();
+    let operation = lifecycle_state.operation.lock().await;
+    let process = tokio::task::spawn_blocking(move || {
+        let state = handle.state::<crate::CoreState>();
+        let mut guard = state.process.lock().map_err(|error| error.to_string())?;
+        if !guard.as_ref().is_some_and(|process| process.owns_process()) {
+            return Ok(None); // Operator-owned nodes are outside this update transaction.
+        }
+        let Some(mut process) = guard.take() else {
+            return Ok(None);
         };
-        let prepared: PreparedAppUpdate =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        self.validate_manifest(&prepared)?;
-        Ok(Some(prepared))
-    }
-
-    fn validate_manifest(&self, prepared: &PreparedAppUpdate) -> Result<(), String> {
-        if prepared.schema_version != CACHE_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported prepared update schema: {}",
-                prepared.schema_version
-            ));
+        if let Err(error) = process.try_stop() {
+            *guard = Some(process);
+            return Err(error.to_string());
         }
-        let expected_file = artifact_file(&prepared.version)?;
-        if prepared.artifact_file != expected_file {
-            return Err("prepared update artifact path is invalid".to_string());
+        Ok(Some(process))
+    })
+    .await
+    .coded(Code::RuntimeStopFailed)?
+    .coded(Code::RuntimeStopFailed)?;
+    drop(operation);
+    if let Some(process) = process {
+        if process.is_already_running().await {
+            restore_runtime_after_update_failure(app, process).await?;
+            return Err(AppUpdateError::new(Code::RuntimeStillRunning));
         }
-        prepared.source.endpoint()?;
-        let metadata = fs::metadata(self.root.join(&prepared.artifact_file))
-            .map_err(|error| error.to_string())?;
-        if metadata.len() != prepared.artifact_size {
-            return Err("prepared update artifact size changed".to_string());
-        }
-        Ok(())
+        return Ok(Some(process));
     }
-
-    fn artifact_bytes(&self, prepared: &PreparedAppUpdate) -> Result<Vec<u8>, String> {
-        self.validate_manifest(prepared)?;
-        fs::read(self.root.join(&prepared.artifact_file)).map_err(|error| error.to_string())
-    }
-
-    fn verified_artifact(
-        &self,
-        prepared: &PreparedAppUpdate,
-        public_key: &str,
-    ) -> Result<Vec<u8>, String> {
-        let bytes = self.artifact_bytes(prepared)?;
-        verify_minisign(&bytes, &prepared.signature, public_key)?;
-        Ok(bytes)
-    }
-
-    fn commit(
-        &self,
-        candidate: PreparedUpdateCandidate,
-        bytes: &[u8],
-    ) -> Result<PreparedAppUpdate, String> {
-        self.commit_with_manifest_writer(candidate, bytes, atomic_write_manifest)
-    }
-
-    fn commit_with_manifest_writer<F>(
-        &self,
-        candidate: PreparedUpdateCandidate,
-        bytes: &[u8],
-        manifest_writer: F,
-    ) -> Result<PreparedAppUpdate, String>
-    where
-        F: FnOnce(&Path, &[u8]) -> io::Result<()>,
-    {
-        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        let artifact_file = artifact_file(&candidate.version)?;
-        let artifact_path = self.root.join(&artifact_file);
-
-        let mut temporary_artifact =
-            NamedTempFile::new_in(&self.root).map_err(|error| error.to_string())?;
-        temporary_artifact
-            .write_all(bytes)
-            .map_err(|error| error.to_string())?;
-        temporary_artifact
-            .as_file()
-            .sync_all()
-            .map_err(|error| error.to_string())?;
-        temporary_artifact
-            .persist(&artifact_path)
-            .map_err(|error| error.error.to_string())?;
-
-        let prepared = PreparedAppUpdate {
-            schema_version: CACHE_SCHEMA_VERSION,
-            version: candidate.version,
-            source: candidate.source,
-            signature: candidate.signature,
-            artifact_size: bytes.len() as u64,
-            artifact_file,
-        };
-        let manifest = serde_json::to_vec_pretty(&prepared).map_err(|error| error.to_string())?;
-        manifest_writer(&self.root, &manifest).map_err(|error| error.to_string())?;
-        self.remove_superseded_artifacts(&prepared)?;
-        Ok(prepared)
-    }
-
-    fn remove_superseded_artifacts(&self, prepared: &PreparedAppUpdate) -> Result<(), String> {
-        let entries = fs::read_dir(&self.root).map_err(|error| error.to_string())?;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let name = entry.file_name();
-            if name == MANIFEST_FILE || name == prepared.artifact_file.as_str() {
-                continue;
-            }
-            if entry
-                .file_type()
-                .map_err(|error| error.to_string())?
-                .is_file()
-            {
-                fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.to_string()),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            if entry
-                .file_type()
-                .map_err(|error| error.to_string())?
-                .is_file()
-            {
-                fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
-            }
-        }
-        Ok(())
-    }
+    Ok(None)
 }
 
-fn artifact_file(version: &str) -> Result<String, String> {
-    let parsed = Version::parse(version.trim_start_matches('v'))
-        .map_err(|error| format!("invalid update version: {error}"))?;
-    Ok(format!("ryu-update-{parsed}.bin"))
-}
-
-fn atomic_write_manifest(directory: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut temporary_manifest = NamedTempFile::new_in(directory)?;
-    temporary_manifest.write_all(bytes)?;
-    temporary_manifest.as_file().sync_all()?;
-    temporary_manifest
-        .persist(directory.join(MANIFEST_FILE))
-        .map_err(|error| error.error)?;
-    Ok(())
-}
-
-fn decode_base64_text(value: &str) -> Result<String, String> {
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .map_err(|error| error.to_string())?;
-    String::from_utf8(decoded).map_err(|error| error.to_string())
-}
-
-fn verify_minisign(data: &[u8], signature: &str, public_key: &str) -> Result<(), String> {
-    let key_text = decode_base64_text(public_key)?;
-    let signature_text = decode_base64_text(signature)?;
-    let key = PublicKey::decode(&key_text).map_err(|error| error.to_string())?;
-    let signature = Signature::decode(&signature_text).map_err(|error| error.to_string())?;
-    key.verify(data, &signature, true)
+async fn restore_runtime_after_update_failure(
+    app: &tauri::AppHandle,
+    mut process: crate::core::process::RyuCoreProcess,
+) -> Result<(), AppUpdateError> {
+    let state = app.state::<crate::CoreState>();
+    let _operation = state.operation.lock().await;
+    let restarted = process.start().await.coded(Code::RuntimeRestartFailed);
+    let mut guard = state
+        .process
+        .lock()
         .map_err(|error| error.to_string())
-}
-
-fn download_preference(value: Option<&serde_json::Value>) -> bool {
-    value.and_then(serde_json::Value::as_bool) != Some(false)
-}
-
-fn is_prepared_newer(prepared: &str, running: &str) -> bool {
-    let Ok(prepared) = Version::parse(prepared.trim_start_matches('v')) else {
-        return false;
-    };
-    let Ok(running) = Version::parse(running.trim_start_matches('v')) else {
-        return false;
-    };
-    prepared > running
-}
-
-fn prepared_metadata_matches_feed(
-    prepared_version: &str,
-    prepared_signature: &str,
-    offered_version: &str,
-    offered_signature: &str,
-) -> bool {
-    let Ok(prepared_version) = parse_version(prepared_version) else {
-        return false;
-    };
-    let Ok(offered_version) = parse_version(offered_version) else {
-        return false;
-    };
-    prepared_version == offered_version && prepared_signature == offered_signature
-}
-
-/// Install first, then remove the prepared bytes. A transient installer failure
-/// must leave the already-downloaded, signature-verified artifact available for
-/// retry instead of charging the user another full download.
-fn install_then_clear(
-    store: &PreparedUpdateStore,
-    install: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    install()?;
-    store.clear()
+        .coded(Code::RuntimeRestartFailed)?;
+    *guard = Some(process);
+    restarted
 }
 
 fn cache_store(app: &tauri::AppHandle) -> Result<PreparedUpdateStore, String> {
@@ -301,7 +140,7 @@ fn updater_for_source(
     source: &AppUpdateSource,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let endpoint = source
-        .endpoint()?
+        .endpoint_for_app(app)?
         .parse()
         .map_err(|error| format!("invalid app-owned updater endpoint: {error}"))?;
     app.updater_builder()
@@ -316,6 +155,14 @@ fn parse_version(value: &str) -> Result<Version, String> {
         .map_err(|error| format!("invalid update version: {error}"))
 }
 
+pub(crate) fn require_update_window(label: &str) -> Result<(), String> {
+    if label == "main" {
+        Ok(())
+    } else {
+        Err("Only the main application can change app updates".into())
+    }
+}
+
 #[tauri::command]
 pub fn get_app_update_download_preference(app: tauri::AppHandle) -> bool {
     let value = app
@@ -327,9 +174,11 @@ pub fn get_app_update_download_preference(app: tauri::AppHandle) -> bool {
 
 #[tauri::command]
 pub fn set_app_update_download_preference(
+    window: tauri::Window,
     app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
+    require_update_window(window.label())?;
     let store = app
         .store(crate::tray::SETTINGS_FILE)
         .map_err(|error| error.to_string())?;
@@ -368,91 +217,202 @@ pub async fn get_prepared_app_update(
 
 #[tauri::command]
 pub async fn clear_prepared_app_update(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppUpdateState>,
 ) -> Result<(), String> {
+    require_update_window(window.label())?;
     let _guard = state.operation.lock().await;
     cache_store(&app)?.clear()
 }
 
+/// Ask the signed feed for `source` whether a release newer than this app
+/// exists, without downloading it. The webview's quiet updater asks this when
+/// Core cannot answer, as on a fresh install before onboarding starts Core;
+/// `prepare_app_update` then downloads and verifies the artifact as usual.
+#[tauri::command]
+pub async fn check_app_update_feed(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    source: AppUpdateSource,
+) -> Result<Option<FeedRelease>, AppUpdateError> {
+    require_update_window(window.label()).coded(Code::NotMainWindow)?;
+    let updater = updater_for_source(&app, &source).coded(Code::NotConfigured)?;
+    let update = match updater.check().await {
+        Ok(Some(update)) => update,
+        Ok(None) | Err(tauri_plugin_updater::Error::ReleaseNotFound) => return Ok(None),
+        Err(error) => return Err(AppUpdateError::with_detail(Code::DownloadFailed, error)),
+    };
+    let date = update
+        .raw_json
+        .get("pub_date")
+        .and_then(serde_json::Value::as_str);
+    let notes = update.body.clone();
+    let base = crate::distribution::release_base(&app).coded(Code::NotConfigured)?;
+    let release =
+        feed_release(&update.version, notes, date, &source, &base).coded(Code::DownloadFailed)?;
+    tracing::info!(version = %release.version, "app_update feed_offers");
+    Ok(Some(release))
+}
+
 #[tauri::command]
 pub async fn prepare_app_update(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppUpdateState>,
     request: PrepareAppUpdateRequest,
-) -> Result<Option<PreparedAppUpdate>, String> {
+) -> Result<Option<PreparedAppUpdate>, AppUpdateError> {
+    require_update_window(window.label()).coded(Code::NotMainWindow)?;
     let _guard = state.operation.lock().await;
-    let expected_version = parse_version(&request.expected_version)?;
-    let store = cache_store(&app)?;
-    let public_key = updater_public_key(&app)?;
+    let expected_version = parse_version(&request.expected_version).coded(Code::NotConfigured)?;
+    let store = cache_store(&app).coded(Code::CacheFailed)?;
+    let public_key = updater_public_key(&app).coded(Code::NotConfigured)?;
 
     if let Ok(Some(prepared)) = store.read() {
         if parse_version(&prepared.version).ok().as_ref() == Some(&expected_version)
             && store.verified_artifact(&prepared, &public_key).is_ok()
         {
             tracing::info!(version = %prepared.version, "app_update prepare_reused");
+            crate::core::install::prepare_app_runtime(&app, &prepared.version)
+                .await
+                .coded(Code::RuntimePrepareFailed)?;
             return Ok(Some(prepared));
         }
     }
 
     tracing::info!(version = %expected_version, "app_update prepare_started");
-    let updater = updater_for_source(&app, &request.source)?;
+    let updater = updater_for_source(&app, &request.source).coded(Code::NotConfigured)?;
     let found = match updater.check().await {
         Ok(found) => found,
         Err(tauri_plugin_updater::Error::ReleaseNotFound) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(AppUpdateError::with_detail(Code::DownloadFailed, error)),
     };
     let Some(update) = found else {
         return Ok(None);
     };
-    let offered_version = parse_version(&update.version)?;
+    let offered_version = parse_version(&update.version).coded(Code::DownloadFailed)?;
     if offered_version != expected_version {
-        return Err(format!(
-            "the signed feed moved from v{expected_version} to v{offered_version}; check again before downloading"
+        return Err(AppUpdateError::feed_moved(
+            expected_version,
+            offered_version,
         ));
     }
     let signature = update.signature.clone();
     let bytes = update
         .download(|_, _| {}, || {})
         .await
-        .map_err(|error| error.to_string())?;
-    verify_minisign(&bytes, &signature, &public_key)?;
-    let prepared = store.commit(
-        PreparedUpdateCandidate {
-            version: offered_version.to_string(),
-            source: request.source,
-            signature,
-        },
-        &bytes,
-    )?;
+        .coded(Code::DownloadFailed)?;
+    verify_minisign(&bytes, &signature, &public_key).coded(Code::SignatureInvalid)?;
+    crate::core::install::prepare_app_runtime(&app, &offered_version.to_string())
+        .await
+        .coded(Code::RuntimePrepareFailed)?;
+    let prepared = store
+        .commit(
+            PreparedUpdateCandidate {
+                version: offered_version.to_string(),
+                source: request.source,
+                signature,
+            },
+            &bytes,
+        )
+        .coded(Code::CacheFailed)?;
     tracing::info!(version = %prepared.version, bytes = prepared.artifact_size, "app_update prepare_ready");
     Ok(Some(prepared))
 }
 
+/// How many local chats, agent runs and workflows are running right now. The
+/// webview waits for zero before it starts an update restart.
+#[tauri::command]
+pub async fn get_active_local_run_count() -> u64 {
+    crate::tray::active_local_run_count().await
+}
+
+/// Install the prepared update. Clicking "Restart to update" (or the next idle
+/// launch) is the consent, so there is no native confirmation. `resume_route`
+/// is where the webview is, reopened once after the restart.
+///
+/// `Ok(None)` means nothing was started and the prepared update is kept: local
+/// work began running after the webview checked, so the caller waits again.
 #[tauri::command]
 pub async fn install_prepared_app_update(
+    window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppUpdateState>,
-) -> Result<bool, String> {
+    resume_route: Option<String>,
+) -> Result<Option<bool>, AppUpdateError> {
+    require_update_window(window.label()).coded(Code::NotMainWindow)?;
+    install_prepared(&app, &state, resume_route).await
+}
+
+/// Apply a prepared, verified update while the user quits from the tray or the
+/// app menu. Returns `true` when the install took over the exit; on `false` the
+/// caller quits normally and the update is offered again next launch. The
+/// update guard relaunches the new build to confirm it is healthy, so Ryu opens
+/// once on the new version, with the same window and tabs.
+pub(crate) async fn install_prepared_on_quit(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<AppUpdateState>() else {
+        return false;
+    };
+    // A download or install already running owns the cache; never make the
+    // quit wait for it.
+    if state.operation.try_lock().is_err() {
+        return false;
+    }
+    match cache_store(app).map(|store| store.read()) {
+        Ok(Ok(Some(prepared)))
+            if is_prepared_newer(&prepared.version, &app.package_info().version.to_string()) => {}
+        _ => return false,
+    }
+    if !quit_install_allowed(
+        crate::update_schedule::get_pending_app_update().is_some(),
+        crate::update_schedule::due_app_update().is_some(),
+    ) {
+        tracing::info!("app_update install_on_quit_skipped; booked for the quiet hour");
+        return false;
+    }
+    match install_prepared(app, &state, None).await {
+        Ok(Some(true)) => true,
+        Ok(_) => false,
+        Err(error) => {
+            tracing::warn!(error = ?error, "app_update install_on_quit_failed");
+            false
+        }
+    }
+}
+
+/// "Install later" books the install for the quiet hour; a quit before then
+/// keeps that promise and leaves the machine alone. A booking already due (or
+/// none at all) lets the quit install.
+pub(crate) fn quit_install_allowed(booked: bool, booking_due: bool) -> bool {
+    !booked || booking_due
+}
+
+async fn install_prepared(
+    app: &tauri::AppHandle,
+    state: &AppUpdateState,
+    resume_route: Option<String>,
+) -> Result<Option<bool>, AppUpdateError> {
     let _guard = state.operation.lock().await;
-    let store = cache_store(&app)?;
-    let Some(prepared) = store.read()? else {
-        return Ok(false);
+    let store = cache_store(app).coded(Code::CacheFailed)?;
+    let Some(prepared) = store.read().coded(Code::CacheFailed)? else {
+        return Ok(Some(false));
     };
     if !is_prepared_newer(&prepared.version, &app.package_info().version.to_string()) {
-        store.clear()?;
-        return Ok(false);
+        store.clear().coded(Code::CacheFailed)?;
+        return Ok(Some(false));
     }
-    let public_key = updater_public_key(&app)?;
-    let bytes = store.verified_artifact(&prepared, &public_key)?;
-    let updater = updater_for_source(&app, &prepared.source)?;
+    let public_key = updater_public_key(app).coded(Code::NotConfigured)?;
+    let bytes = store
+        .verified_artifact(&prepared, &public_key)
+        .coded(Code::SignatureInvalid)?;
+    let updater = updater_for_source(app, &prepared.source).coded(Code::NotConfigured)?;
     let update = match updater.check().await {
         Ok(Some(update)) => update,
         Ok(None) => {
-            store.clear()?;
-            return Ok(false);
+            store.clear().coded(Code::CacheFailed)?;
+            return Ok(Some(false));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(AppUpdateError::with_detail(Code::DownloadFailed, error)),
     };
     if !prepared_metadata_matches_feed(
         &prepared.version,
@@ -460,303 +420,58 @@ pub async fn install_prepared_app_update(
         &update.version,
         &update.signature,
     ) {
-        store.clear()?;
-        return Err(
-            "the prepared update no longer matches the current signed feed; download it again"
-                .to_string(),
-        );
+        store.clear().coded(Code::CacheFailed)?;
+        return Err(AppUpdateError::new(Code::PreparedMismatch));
     }
 
-    tracing::info!(version = %prepared.version, "app_update install_explicit");
-    install_then_clear(&store, || {
-        update.install(&bytes).map_err(|error| error.to_string())
-    })?;
-    Ok(true)
-}
-
-impl AppUpdateSource {
-    fn endpoint(&self) -> Result<String, String> {
-        match self {
-            Self::Stable => Ok(
-                "https://github.com/amajorai/ryu/releases/latest/download/latest.json".to_string(),
-            ),
-            Self::Channel { channel } if channel == "beta" => Ok(
-                "https://github.com/amajorai/ryu/releases/latest/download/latest-beta.json"
-                    .to_string(),
-            ),
-            Self::Channel { channel } if matches!(channel.as_str(), "nightly" | "canary") => {
-                Ok(format!(
-                    "https://github.com/amajorai/ryu/releases/download/{channel}/latest-{channel}.json"
-                ))
-            }
-            Self::Channel { channel } => Err(format!("unsupported release channel: {channel}")),
-            Self::Tag { tag, channel } => {
-                if !is_safe_url_segment(tag, |character| {
-                    character.is_ascii_alphanumeric()
-                        || matches!(character, '.' | '_' | '+' | '-')
-                }) || !matches!(channel.as_str(), "stable" | "beta")
-                {
-                    return Err("invalid release tag or channel".to_string());
-                }
-                let file = if channel == "stable" {
-                    "latest.json".to_string()
-                } else {
-                    format!("latest-{channel}.json")
-                };
-                Ok(format!(
-                    "https://github.com/amajorai/ryu/releases/download/{tag}/{file}"
-                ))
-            }
+    crate::core::install::prepare_app_runtime(app, &prepared.version)
+        .await
+        .coded(Code::RuntimePrepareFailed)?;
+    let mut handoff = crate::update_handoff::prepare(app, &prepared, &update, &bytes)
+        .await
+        .coded(Code::HandoffUnavailable)?;
+    // Never stop Core under running work. The webview already waited for zero;
+    // this closes the gap between its last poll and the stop below.
+    let active = crate::tray::active_local_run_count().await;
+    if active > 0 {
+        tracing::info!(version = %prepared.version, active_runs = active, "app_update install_waiting; prepared update retained");
+        return Ok(None);
+    }
+    tracing::info!(version = %prepared.version, "app_update install_started");
+    let mut runtime_guard = RuntimeUpdateGuard::enter()?;
+    crate::update_resume::save(app, &prepared.version, resume_route);
+    let stopped_runtime = match stop_runtime_for_update(app).await {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            crate::update_resume::discard();
+            return Err(error);
         }
-    }
-}
-
-fn is_safe_url_segment(segment: &str, allowed: impl Fn(char) -> bool) -> bool {
-    const MAX_SEGMENT_LEN: usize = 64;
-    !segment.is_empty()
-        && segment.len() <= MAX_SEGMENT_LEN
-        && !segment.starts_with('.')
-        && !segment.starts_with('-')
-        && !segment.contains("..")
-        && segment.chars().all(allowed)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io;
-
-    use base64::Engine as _;
-
-    use super::{
-        download_preference, install_then_clear, is_prepared_newer, prepared_metadata_matches_feed,
-        verify_minisign, AppUpdateSource, PreparedUpdateCandidate, PreparedUpdateStore,
     };
-
-    const PUBLIC_KEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
-    const SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
-
-    fn encoded(value: &str) -> String {
-        base64::engine::general_purpose::STANDARD.encode(value)
-    }
-
-    fn candidate(version: &str) -> PreparedUpdateCandidate {
-        PreparedUpdateCandidate {
-            signature: encoded(SIGNATURE),
-            source: AppUpdateSource::Stable,
-            version: version.to_string(),
-        }
-    }
-
-    #[test]
-    fn update_sources_only_resolve_app_owned_https_feeds() {
-        let stable = AppUpdateSource::Stable.endpoint().expect("stable endpoint");
-        assert_eq!(
-            stable.as_str(),
-            "https://github.com/amajorai/ryu/releases/latest/download/latest.json"
-        );
-
-        let nightly = AppUpdateSource::Channel {
-            channel: "nightly".to_string(),
-        }
-        .endpoint()
-        .expect("nightly endpoint");
-        assert_eq!(
-            nightly.as_str(),
-            "https://github.com/amajorai/ryu/releases/download/nightly/latest-nightly.json"
-        );
-
-        let pinned = AppUpdateSource::Tag {
-            tag: "v0.2.1".to_string(),
-            channel: "stable".to_string(),
-        }
-        .endpoint()
-        .expect("pinned endpoint");
-        assert_eq!(
-            pinned.as_str(),
-            "https://github.com/amajorai/ryu/releases/download/v0.2.1/latest.json"
-        );
-    }
-
-    #[test]
-    fn update_sources_reject_path_traversal_and_unknown_channels() {
-        let traversal = AppUpdateSource::Tag {
-            tag: "../v0.2.1".to_string(),
-            channel: "stable".to_string(),
+    let installed =
+        match crate::update_handoff::verify_quiesced(&handoff, stopped_runtime.is_some()).await {
+            Ok(()) => crate::update_handoff::accept(&mut handoff)
+                .await
+                .coded(Code::HandoffFailed),
+            Err(error) => Err(AppUpdateError::with_detail(
+                Code::RuntimeStillRunning,
+                error,
+            )),
         };
-        assert!(traversal.endpoint().is_err());
-
-        let unknown = AppUpdateSource::Channel {
-            channel: "preview".to_string(),
-        };
-        assert!(unknown.endpoint().is_err());
-
-        let injected = AppUpdateSource::Tag {
-            tag: "v0.2.1".to_string(),
-            channel: "stable/../../nightly".to_string(),
-        };
-        assert!(injected.endpoint().is_err());
+    if let Err(error) = installed {
+        crate::update_resume::discard();
+        let cleanup = ryu_runtime_install::handoff::cancel_handoff(&handoff.request).err();
+        if let Some(process) = stopped_runtime {
+            if let Err(recovery) = restore_runtime_after_update_failure(app, process).await {
+                return Err(recovery.also(error));
+            }
+        }
+        if let Some(cleanup) = cleanup {
+            return Err(error.also(format_args!("startup fence not released: {cleanup:#}")));
+        }
+        return Err(error);
     }
-
-    #[test]
-    fn minisign_verification_accepts_the_signed_bytes_and_rejects_tampering() {
-        let public_key = encoded(PUBLIC_KEY);
-        let signature = encoded(SIGNATURE);
-        assert!(verify_minisign(b"test", &signature, &public_key).is_ok());
-        assert!(verify_minisign(b"Test", &signature, &public_key).is_err());
-    }
-
-    #[test]
-    fn prepared_store_commits_the_manifest_last_and_preserves_the_previous_record() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        store
-            .commit(candidate("0.2.1"), b"old artifact")
-            .expect("first prepared update");
-
-        let failed = store.commit_with_manifest_writer(
-            candidate("0.2.2"),
-            b"new artifact",
-            |_directory, _manifest| Err(io::Error::other("simulated manifest failure")),
-        );
-        assert!(failed.is_err());
-
-        let prepared = store.read().expect("read cache").expect("prepared update");
-        assert_eq!(prepared.version, "0.2.1");
-        assert_eq!(
-            store.artifact_bytes(&prepared).expect("old artifact"),
-            b"old artifact"
-        );
-    }
-
-    #[test]
-    fn prepared_store_keeps_only_the_committed_artifact() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        store
-            .commit(candidate("0.2.1"), b"old artifact")
-            .expect("first prepared update");
-        let current = store
-            .commit(candidate("0.2.2"), b"new artifact")
-            .expect("replacement prepared update");
-
-        let entries = std::fs::read_dir(root.path())
-            .expect("list cache")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("cache entries");
-        assert_eq!(entries.len(), 2, "manifest plus one artifact");
-        assert_eq!(
-            store.artifact_bytes(&current).expect("new artifact"),
-            b"new artifact"
-        );
-    }
-
-    #[test]
-    fn automatic_download_defaults_on_and_only_an_explicit_false_disables_it() {
-        assert!(download_preference(None));
-        assert!(download_preference(Some(&serde_json::json!("invalid"))));
-        assert!(download_preference(Some(&serde_json::json!(true))));
-        assert!(!download_preference(Some(&serde_json::json!(false))));
-    }
-
-    #[test]
-    fn prepared_version_must_be_strictly_newer_than_the_running_app() {
-        assert!(is_prepared_newer("0.2.1", "0.2.0"));
-        assert!(!is_prepared_newer("0.2.1", "0.2.1"));
-        assert!(!is_prepared_newer("0.2.0", "0.2.1"));
-        assert!(!is_prepared_newer("not-semver", "0.2.0"));
-    }
-
-    #[test]
-    fn prepared_metadata_must_match_the_current_signed_feed() {
-        assert!(prepared_metadata_matches_feed(
-            "0.2.1",
-            "signature-a",
-            "0.2.1",
-            "signature-a"
-        ));
-        assert!(!prepared_metadata_matches_feed(
-            "0.2.2",
-            "signature-a",
-            "0.2.1",
-            "signature-a"
-        ));
-        assert!(!prepared_metadata_matches_feed(
-            "0.2.1",
-            "signature-a",
-            "0.2.1",
-            "signature-b"
-        ));
-        assert!(!prepared_metadata_matches_feed(
-            "not-semver",
-            "signature-a",
-            "also-invalid",
-            "signature-a"
-        ));
-    }
-
-    #[test]
-    fn prepared_store_rejects_bytes_changed_after_commit() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        let prepared = store
-            .commit(candidate("0.2.1"), b"test")
-            .expect("prepared update");
-        assert!(store
-            .verified_artifact(&prepared, &encoded(PUBLIC_KEY))
-            .is_ok());
-
-        std::fs::write(root.path().join(&prepared.artifact_file), b"Test")
-            .expect("tamper artifact");
-        assert!(store
-            .verified_artifact(&prepared, &encoded(PUBLIC_KEY))
-            .is_err());
-    }
-
-    #[test]
-    fn clearing_a_prepared_update_removes_manifest_and_artifacts() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        store
-            .commit(candidate("0.2.1"), b"test")
-            .expect("prepared update");
-
-        store.clear().expect("clear cache");
-
-        assert!(store.read().expect("read cache").is_none());
-        assert_eq!(
-            std::fs::read_dir(root.path()).expect("list cache").count(),
-            0
-        );
-    }
-
-    #[test]
-    fn failed_install_keeps_the_verified_download_available_for_retry() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        let prepared = store
-            .commit(candidate("0.2.1"), b"test")
-            .expect("prepared update");
-
-        let error = install_then_clear(&store, || Err("simulated install failure".to_string()))
-            .expect_err("install must fail");
-
-        assert_eq!(error, "simulated install failure");
-        assert_eq!(
-            store.read().expect("read cache after failure"),
-            Some(prepared)
-        );
-    }
-
-    #[test]
-    fn successful_install_clears_the_prepared_download() {
-        let root = tempfile::tempdir().expect("temporary cache");
-        let store = PreparedUpdateStore::new(root.path().to_path_buf());
-        store
-            .commit(candidate("0.2.1"), b"test")
-            .expect("prepared update");
-
-        install_then_clear(&store, || Ok(())).expect("install and clear");
-
-        assert!(store.read().expect("read cache after install").is_none());
-    }
+    runtime_guard.wait_for_relaunch();
+    crate::tray::begin_quit();
+    app.exit(0);
+    Ok(Some(true))
 }

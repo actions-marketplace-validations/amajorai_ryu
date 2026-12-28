@@ -1,11 +1,11 @@
-// The CSV import wizard — upload, map, dry-run, apply.
+// The CSV import wizard, upload, map, dry-run, apply.
 //
 // This is in v1 rather than deferred because an empty CRM is unusable, and the
 // import is the step every CRM defers and every user needs on day one.
 //
 // The dry run is the point of the whole flow. Nothing is written until Apply, and
 // the preview says exactly how many rows would be created, updated and skipped,
-// which rows conflict with an existing value, and which columns nobody mapped —
+// which rows conflict with an existing value, and which columns nobody mapped,
 // so "import 4,000 contacts" stops being an act of faith. The counts are exact for
 // the whole file even when the per-row sample list is truncated.
 //
@@ -15,13 +15,14 @@
 
 import { Alert01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Label } from "@ryu/ui/components/label";
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	NativeSelect,
 	NativeSelectOption,
-} from "@ryu/ui/components/native-select";
+} from "@ryu/ui/components/native-select.tsx";
 import {
 	Table,
 	TableBody,
@@ -29,7 +30,7 @@ import {
 	TableHead,
 	TableHeader,
 	TableRow,
-} from "@ryu/ui/components/table";
+} from "@ryu/ui/components/table.tsx";
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import { useCallback, useState } from "react";
 import type {
@@ -40,10 +41,12 @@ import type {
 	ImportResult,
 	ObjectWithFields,
 } from "@/src/lib/api/crm.ts";
+import { importResultLabels } from "./import-result-labels.ts";
+import { importRowsLabel } from "./import-rows-label.ts";
 
 type Step = "apply" | "map" | "preview" | "upload";
 
-/** `null` field_id means "do not import this column" — an explicit decision the
+/** `null` field_id means "do not import this column", an explicit decision the
  *  server stores, distinct from a column nobody has looked at. */
 const SKIP = "__skip__";
 
@@ -57,6 +60,11 @@ export function ImportWizard({
 	onDone: () => void;
 	subject: ObjectWithFields;
 }) {
+	const tl = useLiteralMessages();
+	const i18n = useOptionalI18n();
+	const resultLabels = importResultLabels(
+		(id, fallback) => i18n?.t(id, {}, fallback) ?? fallback
+	);
 	const [step, setStep] = useState<Step>("upload");
 	const [job, setJob] = useState<ImportJob | null>(null);
 	const [mappings, setMappings] = useState<ImportMapping[]>([]);
@@ -86,7 +94,7 @@ export function ImportWizard({
 				);
 				setJob(created);
 				// Seed the mapping from the server's own per-column type guess, so a
-				// tidy file needs no mapping work at all — the user confirms rather
+				// tidy file needs no mapping work at all, the user confirms rather
 				// than assigns.
 				setMappings(
 					created.columns.map((column) => ({
@@ -146,8 +154,10 @@ export function ImportWizard({
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<header className="border-b px-4 py-3">
-				<h2 className="font-medium text-base">
-					Import {subject.object.plural}
+				<h2 className="font-semibold text-sm">
+					{tl("Import {objectPlural}", {
+						objectPlural: subject.object.plural,
+					})}
 				</h2>
 				<p className="text-muted-foreground text-xs">
 					Nothing is written until you apply. The dry run tells you exactly what
@@ -168,7 +178,7 @@ export function ImportWizard({
 						<Label htmlFor="crm-import-file">CSV file</Label>
 						<input
 							accept=".csv,text/csv"
-							className="block w-full text-sm file:mr-3 file:rounded-md file:border file:border-input file:bg-background file:px-3 file:py-1.5 file:text-sm"
+							className="block w-full text-sm file:me-3 file:rounded-lg file:border file:border-input file:bg-background file:px-3 file:py-1.5 file:text-sm"
 							disabled={busy}
 							id="crm-import-file"
 							onChange={(event) => {
@@ -189,8 +199,10 @@ export function ImportWizard({
 				{step === "map" && job && (
 					<div className="space-y-4">
 						<div className="text-muted-foreground text-xs">
-							{formatNumber(job.row_count)} rows ·{" "}
-							{formatNumber(job.columns.length)} columns
+							{tl("{rowCount} rows · {columnCount} columns", {
+								columnCount: formatNumber(job.columns.length),
+								rowCount: formatNumber(job.row_count),
+							})}
 							{job.filename ? ` · ${job.filename}` : ""}
 						</div>
 
@@ -210,15 +222,17 @@ export function ImportWizard({
 										);
 										return (
 											<TableRow key={column.index}>
-												<TableCell className="font-medium">
+												<TableCell presentation="row-header">
 													{column.name}
 												</TableCell>
-												<TableCell className="text-muted-foreground text-xs">
+												<TableCell presentation="metadata">
 													{column.samples.slice(0, 3).join(", ") || "—"}
 												</TableCell>
 												<TableCell>
 													<NativeSelect
-														aria-label={`Import column ${column.name} as`}
+														aria-label={tl("Import column {columnName} as", {
+															columnName: column.name,
+														})}
 														onChange={(event) => {
 															const value = event.target.value;
 															setMappings((current) =>
@@ -300,7 +314,9 @@ export function ImportWizard({
 						{preview.unmapped_columns &&
 							preview.unmapped_columns.length > 0 && (
 								<p className="text-muted-foreground text-xs">
-									Not imported: {preview.unmapped_columns.join(", ")}
+									{tl("Not imported: {columnNames}", {
+										columnNames: preview.unmapped_columns.join(", "),
+									})}
 								</p>
 							)}
 
@@ -308,7 +324,7 @@ export function ImportWizard({
 							<div>
 								<h3 className="mb-1 font-medium text-sm">
 									Conflicts{" "}
-									<Badge className="font-normal" variant="secondary">
+									<Badge typography="normal" variant="secondary">
 										{preview.conflicts.length}
 									</Badge>
 								</h3>
@@ -331,11 +347,11 @@ export function ImportWizard({
 												<TableRow
 													key={`${conflict.row_index}-${conflict.field_id}`}
 												>
-													<TableCell className="tabular-nums">
+													<TableCell presentation="numeric">
 														{conflict.row_index + 1}
 													</TableCell>
 													<TableCell>{conflict.field_slug}</TableCell>
-													<TableCell className="text-muted-foreground">
+													<TableCell presentation="muted">
 														{String(conflict.existing ?? "—")}
 													</TableCell>
 													<TableCell>
@@ -368,7 +384,10 @@ export function ImportWizard({
 							<Button disabled={busy} onClick={() => void runApply()} size="sm">
 								{busy
 									? "Importing…"
-									: `Import ${preview.create_count + preview.update_count} rows`}
+									: importRowsLabel(
+											tl,
+											preview.create_count + preview.update_count
+										)}
 							</Button>
 						</div>
 					</div>
@@ -377,8 +396,8 @@ export function ImportWizard({
 				{step === "apply" && result && (
 					<div className="space-y-3">
 						<div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-							<Stat label="Created" value={result.created} />
-							<Stat label="Updated" value={result.updated} />
+							<Stat label={resultLabels.created} value={result.created} />
+							<Stat label={resultLabels.updated} value={result.updated} />
 							<Stat label="Skipped" value={result.skipped} />
 							<Stat label="Failed" value={result.failed} />
 						</div>
@@ -407,7 +426,7 @@ export function ImportWizard({
 
 function Stat({ label, value }: { label: string; value: number }) {
 	return (
-		<div className="rounded-md border bg-card p-3">
+		<div className="rounded-lg border bg-card p-3">
 			<div className="font-medium text-lg tabular-nums">
 				{formatNumber(value)}
 			</div>

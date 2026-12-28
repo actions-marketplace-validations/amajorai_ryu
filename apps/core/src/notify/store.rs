@@ -1,227 +1,181 @@
 //! SQLite-backed persistence for the kernel notification-delivery store.
 //!
-//! Four tables live in `~/.ryu/notify.db` — the shared notification-delivery
+//! Four tables live in `~/.ryu/notify.db`, the shared notification-delivery
 //! state that USED to live inside the monitors crate but is **kernel** (an
 //! adjudicated not-a-capability), so it stays compiled into Core and keeps
 //! serving `notifications_api`, `policy_alerts`, `workflow`, and `approvals`
 //! even after the monitor ENGINE moves out-of-process:
 //!
-//!   - `notifications` — the app-inbox feed: user-scoped pings a workflow (or any
+//!   - `notifications`: the app-inbox feed: user-scoped pings a workflow (or any
 //!     Core subsystem) pushes to a specific member. `ack_required` marks a HITL
 //!     notification whose ack resumes a suspended workflow run.
-//!   - `policy_alert_dedupe` — one row per gateway `dedupe_key`, with the last
+//!   - `policy_alert_dedupe`: one row per gateway `dedupe_key`, with the last
 //!     time it fired; a short cooldown debounces the same stamp re-read on every
 //!     tool-loop iteration so a single turn delivers a policy alert once.
-//!   - `alert_delivery` — a single JSON row holding the node-level fan-out
+//!   - `alert_delivery`: a single JSON row holding the node-level fan-out
 //!     channels + email recipients that policy alerts deliver to.
-//!   - `push_tokens` — Expo push tokens registered by mobile devices, so a
-//!     triggered alert / user notification can fan out to them.
+//!   - `push_tokens`: Expo push tokens registered by mobile devices, so a
+//!     triggered alert / user notification can fan out to them, with the
+//!     locale each device registered so pushes are rendered in its language.
 //!
-//! Placement (Core vs Gateway): this stores *what was delivered to whom* — it
-//! opens delivery sockets, it does not decide policy — so it is Core kernel.
+//! Credentials are sealed at rest with the master key (`enc:v1:`): the whole
+//! `alert_delivery` JSON (Telegram bot tokens, Slack/Discord incoming-webhook
+//! URLs, Expo tokens, email recipients), and every `push_tokens.token`. A push
+//! token is looked up by `token_hash` (SHA-256 of the high-entropy token), so the
+//! sealed value can use a fresh nonce. Reads accept legacy plaintext; opening the
+//! store seals what is still plaintext once, under `secure_delete`, and records
+//! the scrub debt (`vacuum_pending`, store [`NOTIFY_STORE`]) in the same
+//! transaction. The freed pages are then scrubbed and the file vacuumed by the
+//! shared gated flow (`finish_store`, a size-gated `VACUUM` on the boot path and
+//! a deferred compaction for a large file). A scrub that fails is logged and
+//! stays owed; it never stops the store from opening. Writes fail closed when
+//! the master key is unavailable.
+//!
+//! Placement (Core vs Gateway): this stores *what was delivered to whom*, it
+//! opens delivery sockets, it does not decide policy, so it is Core kernel.
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use ryu_crypto::{looks_sealed, FieldCipher, SecretSealer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use ryu_notify::AlertDeliveryTargets;
 
+mod inbox;
+mod push_tokens;
+mod schema;
+
+pub use inbox::NotificationRow;
+pub use push_tokens::PushTarget;
+
+/// The name `notify.db`'s seal and scrub record is kept under in
+/// `ryu_content_seal`.
+pub(crate) const NOTIFY_STORE: &str = "notify.db";
+
+/// How long a statement waits for another connection. The driver default,
+/// stated here so the scrub's checkpoint wait is explicit; short under test so
+/// a blocked checkpoint is observable without a long wait.
+const BUSY_TIMEOUT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(50)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
 fn default_db_path() -> PathBuf {
-    crate::paths::ryu_dir().join("notify.db")
+    crate::paths::db_path("notify.db")
 }
 
 /// SQLite-backed notification-delivery store. Cheap to clone (wraps an `Arc`).
 #[derive(Clone)]
 pub struct NotifyStore {
     conn: Arc<Mutex<Connection>>,
+    /// The master-key cipher, or `None` when the key could not be resolved at
+    /// open. The inbox keeps working without it; storing a credential fails
+    /// closed and a sealed credential cannot be read.
+    cipher: Option<FieldCipher>,
+}
+
+/// The lookup key of a push token: SHA-256 of the token. Expo tokens are
+/// high-entropy bearer identifiers, so the digest does not reveal them.
+fn push_token_hash(token: &str) -> String {
+    ryu_crypto::sha256_hex(token.as_bytes())
 }
 
 impl NotifyStore {
-    /// Open (or create) the store at the default path (`~/.ryu/notify.db`).
+    /// Open (or create) the store at the default path (`<data dir>/db/notify.db`).
     pub fn open_default() -> Result<Self> {
         Self::open(default_db_path())
     }
 
     /// Open (or create) the store at a specific path and run migrations.
     pub fn open(path: PathBuf) -> Result<Self> {
+        // Idempotent; lets tests and embedders open the store without Core's boot.
+        crate::crypto_host::install();
+        let cipher = match ryu_crypto::global_cipher() {
+            Ok(cipher) => Some(cipher),
+            Err(error) => {
+                tracing::warn!(
+                    "notify store: master key unavailable ({error:#}); alert delivery targets and push tokens cannot be stored"
+                );
+                None
+            }
+        };
+        Self::open_with_cipher(path, cipher)
+    }
+
+    fn open_with_cipher(path: PathBuf, cipher: Option<FieldCipher>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating db dir {}", parent.display()))?;
         }
         let conn = Connection::open(&path)
             .with_context(|| format!("opening notify db {}", path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .context("setting the notify db busy timeout")?;
+        // Every rewritten or deleted cell is zeroed, so a resealed credential
+        // does not stay readable in the page it replaced.
+        ryu_crypto::content_sqlite::enable_secure_delete(&conn)?;
         Self::init_schema(&conn)?;
-        // One-time, best-effort import of the shared delivery state from the
-        // pre-decomposition `monitors.db` sibling (see `migrate_from_monitors`).
-        let monitors_db = path.parent().map(|p| p.join("monitors.db"));
-        Self::migrate_from_monitors(&conn, monitors_db.as_deref());
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
-    }
-
-    /// One-time, best-effort import of the shared notification-delivery state
-    /// (`alert_delivery` + `push_tokens`) from the pre-decomposition
-    /// `monitors.db`, where those rows lived before this store was extracted to
-    /// the kernel. Without it, an upgraded node silently drops its configured
-    /// policy-alert recipients (webhook / Telegram / email) and registered mobile
-    /// push tokens, because the old rows still sit in `monitors.db` but are no
-    /// longer read.
-    ///
-    /// Idempotent and never boot-fatal: it runs only when this store holds NO such
-    /// rows yet AND a sibling `monitors.db` exists, and every step is wrapped so a
-    /// missing, locked, or old-schema `monitors.db` is logged-and-skipped, never
-    /// propagated.
-    fn migrate_from_monitors(conn: &Connection, monitors_db: Option<&std::path::Path>) {
-        if let Err(e) = Self::try_migrate_from_monitors(conn, monitors_db) {
-            tracing::debug!("notify: monitors.db delivery-state migration skipped: {e}");
-        }
-    }
-
-    fn try_migrate_from_monitors(
-        conn: &Connection,
-        monitors_db: Option<&std::path::Path>,
-    ) -> Result<()> {
-        let Some(monitors_db) = monitors_db else {
-            return Ok(());
+        let resealed = match &cipher {
+            Some(cipher) => Self::reseal_plaintext_credentials(&conn, cipher)?,
+            None => 0,
         };
-        if !monitors_db.exists() {
-            return Ok(());
+        Self::scrub_after_reseal(&conn, &path, resealed);
+        let compaction_owed =
+            ryu_crypto::content_sqlite::compaction_owed(&conn, NOTIFY_STORE).unwrap_or(false);
+        let conn = Arc::new(Mutex::new(conn));
+        if compaction_owed {
+            // Too large to compact while Core boots: the background worker
+            // runs it later under this store's connection lock.
+            ryu_crypto::content_sqlite::defer_compaction_with(
+                NOTIFY_STORE,
+                &path,
+                &conn,
+                |owner, run| run(&*owner.blocking_lock()),
+            );
         }
-
-        // Idempotency: only seed a store with NO delivery rows yet, so a later user
-        // edit (or a prior migration) is never clobbered or double-applied. Once
-        // `alert_delivery` OR `push_tokens` holds anything, this is a no-op forever.
-        let have_delivery: i64 = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM alert_delivery WHERE id = 1)",
-            [],
-            |r| r.get(0),
-        )?;
-        let have_tokens: i64 =
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM push_tokens)", [], |r| r.get(0))?;
-        if have_delivery != 0 || have_tokens != 0 {
-            return Ok(());
-        }
-
-        // Open the legacy db read-write (the monitors sidecar has not spawned yet at
-        // Core boot, so there is no contention; read-write also sidesteps the WAL
-        // read-only "unable to open" failure that would skip a valid migration).
-        let old = Connection::open(monitors_db)
-            .with_context(|| format!("opening legacy monitors db {}", monitors_db.display()))?;
-
-        // `alert_delivery` is a single JSON row (id = 1). The type is byte-identical
-        // across the extraction, so the raw JSON round-trips.
-        if let Some(json) = old
-            .query_row("SELECT json FROM alert_delivery WHERE id = 1", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()
-            .context("reading legacy alert_delivery")?
-        {
-            conn.execute(
-                "INSERT OR IGNORE INTO alert_delivery (id, json) VALUES (1, ?1)",
-                params![json],
-            )
-            .context("seeding alert_delivery")?;
-        }
-
-        // `push_tokens` is column-based; copy every row verbatim.
-        let mut stmt = old
-            .prepare("SELECT token, platform, user_id, created_at FROM push_tokens")
-            .context("preparing legacy push_tokens read")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })
-            .context("reading legacy push_tokens")?;
-        let mut copied = 0usize;
-        for row in rows {
-            let (token, platform, user_id, created_at) =
-                row.context("row from legacy push_tokens")?;
-            conn.execute(
-                "INSERT OR IGNORE INTO push_tokens (token, platform, user_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![token, platform, user_id, created_at],
-            )
-            .context("seeding push_token")?;
-            copied += 1;
-        }
-        tracing::info!("notify: migrated delivery state from monitors.db ({copied} push tokens)");
-        Ok(())
+        Ok(Self { conn, cipher })
     }
 
-    fn init_schema(conn: &Connection) -> Result<()> {
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS push_tokens (
-                 token       TEXT PRIMARY KEY,
-                 platform    TEXT,
-                 user_id     TEXT,
-                 created_at  TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_push_tokens_user
-                 ON push_tokens(user_id);
-             CREATE TABLE IF NOT EXISTS notifications (
-                 id              TEXT PRIMARY KEY,
-                 user_id         TEXT,
-                 title           TEXT NOT NULL,
-                 body            TEXT,
-                 level           TEXT NOT NULL DEFAULT 'info',
-                 workflow_run_id TEXT,
-                 node_id         TEXT,
-                 ack_required    INTEGER NOT NULL DEFAULT 0,
-                 acked           INTEGER NOT NULL DEFAULT 0,
-                 read_at         TEXT,
-                 created_at      TEXT NOT NULL,
-                 source_app_id   TEXT,
-                 archived_at     TEXT
-             );
-             CREATE INDEX IF NOT EXISTS idx_notifications_user
-                 ON notifications(user_id, created_at DESC);
-             CREATE TABLE IF NOT EXISTS policy_alert_dedupe (
-                 dedupe_key TEXT PRIMARY KEY,
-                 fired_at   TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS alert_delivery (
-                 id   INTEGER PRIMARY KEY CHECK (id = 1),
-                 json TEXT NOT NULL
-             );",
-        )
-        .context("initializing notify schema")?;
-        // Idempotent additive migration for DBs created before the app-inbox feed
-        // recorded who sent a row (`source_app_id`) or whether the user archived it
-        // (`archived_at`). `CREATE TABLE IF NOT EXISTS` above already shapes a fresh
-        // DB; an existing one gains the two columns here, one ALTER per missing one.
-        for (column, decl) in [
-            (
-                "source_app_id",
-                "ALTER TABLE notifications ADD COLUMN source_app_id TEXT",
-            ),
-            (
-                "archived_at",
-                "ALTER TABLE notifications ADD COLUMN archived_at TEXT",
-            ),
-        ] {
-            let has: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('notifications') WHERE name = ?1",
-                    params![column],
-                    |r| r.get(0),
-                )
-                .context("reading notifications columns")?;
-            if has == 0 {
-                conn.execute(decl, [])
-                    .with_context(|| format!("adding notifications.{column}"))?;
+    /// Scrub the pages a reseal freed, or the debt an earlier start left. A
+    /// failure (low disk for the `VACUUM`, a reader blocking the checkpoint) is
+    /// logged and the debt stays recorded for the next start: the credentials
+    /// are already sealed, so the store must still open.
+    fn scrub_after_reseal(conn: &Connection, path: &std::path::Path, resealed: usize) {
+        if resealed > 0 {
+            if let Err(error) = ryu_crypto::content_sqlite::finish_store(conn, path, NOTIFY_STORE) {
+                tracing::warn!(%error, "notify store: credential page scrub deferred");
+            }
+        } else if ryu_crypto::content_sqlite::compaction_owed(conn, NOTIFY_STORE).unwrap_or(false) {
+            // Core's boot path: a file over `VACUUM_NOW_MAX_BYTES` only gets its
+            // freelist scrub here; its `VACUUM` is deferred by the caller.
+            if let Err(error) =
+                ryu_crypto::content_sqlite::run_pending_vacuum_gated(conn, path, NOTIFY_STORE)
+            {
+                tracing::warn!(%error, "notify store: credential page scrub deferred");
             }
         }
-        Ok(())
+    }
+
+    fn cipher(&self) -> Result<&FieldCipher> {
+        self.cipher
+            .as_ref()
+            .ok_or_else(|| anyhow!("refusing to store a notification credential unsealed: the at-rest master key is unavailable"))
+    }
+
+    /// Open a stored credential: legacy plaintext passes through; a sealed value
+    /// needs the key and must open.
+    fn open_value(&self, stored: &str) -> Result<String> {
+        if !looks_sealed(stored) {
+            return Ok(stored.to_owned());
+        }
+        let cipher = self
+            .cipher
+            .as_ref()
+            .ok_or_else(|| anyhow!("the at-rest master key is unavailable"))?;
+        SecretSealer::open(cipher, stored)
     }
 
     // ---- policy alerts (dedupe + delivery targets) ------------------------
@@ -261,6 +215,8 @@ impl NotifyStore {
     }
 
     /// Read the node-level alert delivery targets (empty default when unset).
+    /// A sealed row that cannot be opened, or JSON that does not parse, is an
+    /// error: answering "no targets" would let the next save silently drop them.
     pub async fn get_alert_delivery(&self) -> Result<AlertDeliveryTargets> {
         let conn = self.conn.lock().await;
         let json: Option<String> = conn
@@ -269,15 +225,26 @@ impl NotifyStore {
             })
             .optional()
             .context("reading alert delivery targets")?;
+        drop(conn);
         match json {
-            Some(j) => Ok(serde_json::from_str(&j).unwrap_or_default()),
+            Some(stored) => {
+                let json = self
+                    .open_value(&stored)
+                    .context("opening the sealed alert delivery targets")?;
+                serde_json::from_str(&json).context("parsing alert delivery targets")
+            }
             None => Ok(AlertDeliveryTargets::default()),
         }
     }
 
-    /// Persist the node-level alert delivery targets (single-row upsert).
+    /// Persist the node-level alert delivery targets (single-row upsert), sealed
+    /// with the master key. Fails closed without the key.
     pub async fn set_alert_delivery(&self, cfg: &AlertDeliveryTargets) -> Result<()> {
         let json = serde_json::to_string(cfg).context("serializing alert delivery targets")?;
+        let json = self
+            .cipher()?
+            .seal(&json)
+            .context("sealing alert delivery targets")?;
         let conn = self.conn.lock().await;
         conn.execute(
             "INSERT INTO alert_delivery (id, json) VALUES (1, ?1)
@@ -287,463 +254,7 @@ impl NotifyStore {
         .context("writing alert delivery targets")?;
         Ok(())
     }
-
-    // ---- push tokens ------------------------------------------------------
-
-    /// Register (or refresh) an Expo push token for mobile notifications.
-    ///
-    /// `user_id` scopes the token to the member who registered it so a workflow
-    /// can push to a specific person's devices. It is optional: an anonymous /
-    /// single-user node registers `None` and the token still receives the
-    /// broadcast fan-out (monitor alerts).
-    pub async fn register_push_token(
-        &self,
-        token: &str,
-        platform: Option<&str>,
-        user_id: Option<&str>,
-    ) -> Result<bool> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().await;
-        let changed = conn.execute(
-            "INSERT INTO push_tokens (token, platform, user_id, created_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(token) DO UPDATE SET platform = ?2, created_at = ?4
-             WHERE push_tokens.user_id IS ?3",
-            params![token, platform, user_id, now],
-        )
-        .context("registering push token")?;
-        Ok(changed > 0)
-    }
-
-    /// Remove a push token (device opted out / token rotated).
-    pub async fn remove_push_token(&self, token: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
-        let n = conn.execute("DELETE FROM push_tokens WHERE token = ?1", params![token])?;
-        Ok(n > 0)
-    }
-
-    /// Remove a push token only when it belongs to `user_id`.
-    ///
-    /// The token is the public path identifier, so callers handling an
-    /// authenticated member request must use this owner-scoped variant rather
-    /// than the node-level removal above.
-    pub async fn remove_push_token_for_user(&self, token: &str, user_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
-        let n = conn.execute(
-            "DELETE FROM push_tokens WHERE token = ?1 AND user_id = ?2",
-            params![token, user_id],
-        )?;
-        Ok(n > 0)
-    }
-
-    /// All registered Expo push tokens.
-    pub async fn push_tokens(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare("SELECT token FROM push_tokens")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
-    }
-
-    /// Expo push tokens registered by a specific member. Used to push a
-    /// user-targeted notification to just that person's devices rather than the
-    /// whole-node broadcast.
-    pub async fn push_tokens_for_user(&self, user_id: &str) -> Result<Vec<String>> {
-        let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare("SELECT token FROM push_tokens WHERE user_id = ?1")?;
-        let rows = stmt.query_map(params![user_id], |row| row.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
-    }
-
-    // ---- notifications (app inbox) ----------------------------------------
-
-    /// Insert a user-scoped notification into the app-inbox feed.
-    pub async fn insert_notification(&self, n: &NotificationRow) -> Result<()> {
-        let conn = self.conn.lock().await;
-        conn.execute(
-            "INSERT INTO notifications
-                 (id, user_id, title, body, level, workflow_run_id, node_id, ack_required, acked, read_at, created_at, source_app_id, archived_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                n.id,
-                n.user_id,
-                n.title,
-                n.body,
-                n.level,
-                n.workflow_run_id,
-                n.node_id,
-                n.ack_required as i64,
-                n.acked as i64,
-                n.read_at,
-                n.created_at,
-                n.source_app_id,
-                n.archived_at,
-            ],
-        )
-        .context("inserting notification")?;
-        Ok(())
-    }
-
-    /// The most recent notifications for a member, newest first.
-    ///
-    /// `archived` filters by the archive state: `None` = every row, `Some(true)` =
-    /// only archived rows, `Some(false)` (the API default) = only un-archived rows.
-    pub async fn list_notifications_for_user(
-        &self,
-        user_id: &str,
-        limit: i64,
-        archived: Option<bool>,
-    ) -> Result<Vec<NotificationRow>> {
-        let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT id, user_id, title, body, level, workflow_run_id, node_id,
-                    ack_required, acked, read_at, created_at, source_app_id, archived_at
-             FROM notifications
-             WHERE user_id = ?1
-               AND (?2 = 0 OR archived_at IS NOT NULL)
-               AND (?3 = 0 OR archived_at IS NULL)
-             ORDER BY created_at DESC
-             LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(
-            params![
-                user_id,
-                (archived == Some(true)) as i64,
-                (archived == Some(false)) as i64,
-                limit,
-            ],
-            NotificationRow::from_row,
-        )?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
-    }
-
-    /// Fetch a single notification by id.
-    pub async fn get_notification(&self, id: &str) -> Result<Option<NotificationRow>> {
-        let conn = self.conn.lock().await;
-        let row = conn
-            .query_row(
-                "SELECT id, user_id, title, body, level, workflow_run_id, node_id,
-                        ack_required, acked, read_at, created_at, source_app_id, archived_at
-                 FROM notifications WHERE id = ?1",
-                params![id],
-                NotificationRow::from_row,
-            )
-            .optional()
-            .context("reading notification")?;
-        Ok(row)
-    }
-
-    /// Mark a notification read (stamps `read_at`). Returns true when a row changed.
-    pub async fn mark_notification_read(&self, id: &str) -> Result<bool> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().await;
-        let n = conn.execute(
-            "UPDATE notifications SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
-            params![id, now],
-        )?;
-        Ok(n > 0)
-    }
-
-    /// Mark a notification acknowledged. Returns true when a row changed.
-    pub async fn mark_notification_acked(&self, id: &str) -> Result<bool> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().await;
-        let n = conn.execute(
-            "UPDATE notifications SET acked = 1, read_at = COALESCE(read_at, ?2) WHERE id = ?1",
-            params![id, now],
-        )?;
-        Ok(n > 0)
-    }
-
-    /// Archive a notification (stamps `archived_at`, also marking it read). Returns
-    /// true when a row changed. Idempotent: re-archiving an archived row is a no-op.
-    pub async fn mark_notification_archived(&self, id: &str) -> Result<bool> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().await;
-        let n = conn.execute(
-            "UPDATE notifications
-                SET archived_at = ?2, read_at = COALESCE(read_at, ?2)
-              WHERE id = ?1 AND archived_at IS NULL",
-            params![id, now],
-        )?;
-        Ok(n > 0)
-    }
-
-    /// Un-archive a notification (clears `archived_at`). Returns true when a row
-    /// changed. Idempotent: un-archiving an already-live row is a no-op.
-    pub async fn mark_notification_unarchived(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().await;
-        let n = conn.execute(
-            "UPDATE notifications SET archived_at = NULL
-              WHERE id = ?1 AND archived_at IS NOT NULL",
-            params![id],
-        )?;
-        Ok(n > 0)
-    }
-}
-
-/// One row of the app-inbox notification feed.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct NotificationRow {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    pub level: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workflow_run_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<String>,
-    pub ack_required: bool,
-    pub acked: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_at: Option<String>,
-    pub created_at: String,
-    /// The plugin/app id that raised this notification (an out-of-process app via
-    /// the `notify.deliver` kernel capability, or a Core-internal producer that
-    /// named itself). `None` for legacy Core producers that did not identify
-    /// themselves. The desktop resolves the app's icon/name from this.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_app_id: Option<String>,
-    /// When the user archived this row. `None` = live in the inbox.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<String>,
-}
-
-impl NotificationRow {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            id: row.get(0)?,
-            user_id: row.get(1)?,
-            title: row.get(2)?,
-            body: row.get(3)?,
-            level: row.get(4)?,
-            workflow_run_id: row.get(5)?,
-            node_id: row.get(6)?,
-            ack_required: row.get::<_, i64>(7)? != 0,
-            acked: row.get::<_, i64>(8)? != 0,
-            read_at: row.get(9)?,
-            created_at: row.get(10)?,
-            source_app_id: row.get(11)?,
-            archived_at: row.get(12)?,
-        })
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ryu_notify::NotifyTarget;
-
-    /// A NotifyStore in a fresh, unique temp DIRECTORY. The directory matters: the
-    /// one-time migration reads a `monitors.db` sibling of the store path, so an
-    /// isolated dir guarantees no stray legacy db leaks into these tests.
-    fn temp_dir() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("ryu-notify-test-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    fn temp_store() -> NotifyStore {
-        NotifyStore::open(temp_dir().join("notify.db")).expect("open temp store")
-    }
-
-    #[tokio::test]
-    async fn policy_alert_claim_debounces_within_cooldown() {
-        let store = temp_store();
-        assert!(store.claim_policy_alert("k1", 300).await.unwrap());
-        assert!(!store.claim_policy_alert("k1", 300).await.unwrap());
-        assert!(store.claim_policy_alert("k2", 300).await.unwrap());
-        assert!(store.claim_policy_alert("k1", 0).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn owner_scoped_push_token_removal_cannot_cross_members() {
-        let store = temp_store();
-        store
-            .register_push_token("tok-owner", Some("ios"), Some("alice"))
-            .await
-            .unwrap();
-
-        assert!(!store
-            .remove_push_token_for_user("tok-owner", "bob")
-            .await
-            .unwrap());
-        assert_eq!(store.push_tokens().await.unwrap(), vec!["tok-owner"]);
-        assert!(store
-            .remove_push_token_for_user("tok-owner", "alice")
-            .await
-            .unwrap());
-        assert!(store.push_tokens().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn push_token_registration_cannot_transfer_another_members_device() {
-        let store = temp_store();
-        assert!(store
-            .register_push_token("tok-owner", Some("ios"), Some("alice"))
-            .await
-            .unwrap());
-        assert!(!store
-            .register_push_token("tok-owner", Some("android"), Some("bob"))
-            .await
-            .unwrap());
-        assert!(store
-            .remove_push_token_for_user("tok-owner", "alice")
-            .await
-            .unwrap());
-    }
-
-    #[tokio::test]
-    async fn alert_delivery_roundtrips() {
-        let store = temp_store();
-        let empty = store.get_alert_delivery().await.unwrap();
-        assert!(empty.emails.is_empty() && empty.targets.is_empty());
-        let cfg = AlertDeliveryTargets {
-            targets: vec![NotifyTarget::Webhook {
-                url: "https://example.test/hook".to_string(),
-            }],
-            emails: vec!["ops@example.test".to_string()],
-        };
-        store.set_alert_delivery(&cfg).await.unwrap();
-        let read = store.get_alert_delivery().await.unwrap();
-        assert_eq!(read.emails, vec!["ops@example.test".to_string()]);
-        assert_eq!(read.targets.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn notification_roundtrips_and_acks() {
-        let store = temp_store();
-        let row = NotificationRow {
-            id: "ntf_1".into(),
-            user_id: Some("u1".into()),
-            title: "hi".into(),
-            body: None,
-            level: "info".into(),
-            workflow_run_id: None,
-            node_id: None,
-            ack_required: false,
-            acked: false,
-            read_at: None,
-            created_at: chrono::Utc::now().to_rfc3339(),
-            source_app_id: Some("@ryu/monitors".into()),
-            archived_at: None,
-        };
-        store.insert_notification(&row).await.unwrap();
-        // Un-archived filter is the default view.
-        let live = store
-            .list_notifications_for_user("u1", 10, Some(false))
-            .await
-            .unwrap();
-        assert_eq!(live.len(), 1);
-        assert_eq!(live[0].source_app_id.as_deref(), Some("@ryu/monitors"));
-        // No filter sees everything.
-        let all = store
-            .list_notifications_for_user("u1", 10, None)
-            .await
-            .unwrap();
-        assert_eq!(all.len(), 1);
-        assert!(store.mark_notification_read("ntf_1").await.unwrap());
-        assert!(store.mark_notification_acked("ntf_1").await.unwrap());
-        // Archive hides the row from the live feed but keeps it readable.
-        assert!(store.mark_notification_archived("ntf_1").await.unwrap());
-        assert!(store
-            .list_notifications_for_user("u1", 10, Some(false))
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            store
-                .list_notifications_for_user("u1", 10, Some(true))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        // Re-archive is a no-op; un-archive restores it.
-        assert!(!store.mark_notification_archived("ntf_1").await.unwrap());
-        assert!(store.mark_notification_unarchived("ntf_1").await.unwrap());
-        assert_eq!(
-            store
-                .list_notifications_for_user("u1", 10, Some(false))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    /// Seed a legacy `monitors.db` with the two pre-decomposition tables + rows.
-    fn seed_legacy_monitors_db(dir: &std::path::Path) {
-        let old = Connection::open(dir.join("monitors.db")).expect("open legacy db");
-        old.execute_batch(
-            "CREATE TABLE alert_delivery (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
-             CREATE TABLE push_tokens (
-                 token TEXT PRIMARY KEY, platform TEXT, user_id TEXT, created_at TEXT NOT NULL);",
-        )
-        .expect("create legacy tables");
-        old.execute(
-            "INSERT INTO alert_delivery (id, json) VALUES (1, ?1)",
-            params![r#"{"targets":[{"kind":"webhook","url":"https://x.test/h"}],"emails":["ops@x.test"]}"#],
-        )
-        .unwrap();
-        old.execute(
-            "INSERT INTO push_tokens (token, platform, user_id, created_at)
-             VALUES ('tok1', 'ios', 'u1', 't')",
-            [],
-        )
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn migrates_delivery_state_from_legacy_monitors_db() {
-        let dir = temp_dir();
-        seed_legacy_monitors_db(&dir);
-
-        // First open of a fresh, empty notify.db sibling → migration fires.
-        let store = NotifyStore::open(dir.join("notify.db")).unwrap();
-        let cfg = store.get_alert_delivery().await.unwrap();
-        assert_eq!(cfg.emails, vec!["ops@x.test".to_string()]);
-        assert_eq!(cfg.targets.len(), 1);
-        assert_eq!(store.push_tokens().await.unwrap(), vec!["tok1".to_string()]);
-
-        // Idempotent: a NEW token appears in the legacy db, but reopening notify.db
-        // must NOT re-import (the delivery row is already present).
-        {
-            let old = Connection::open(dir.join("monitors.db")).unwrap();
-            old.execute(
-                "INSERT INTO push_tokens (token, platform, user_id, created_at)
-                 VALUES ('tok2', 'ios', 'u1', 't')",
-                [],
-            )
-            .unwrap();
-        }
-        let store2 = NotifyStore::open(dir.join("notify.db")).unwrap();
-        assert_eq!(
-            store2.push_tokens().await.unwrap(),
-            vec!["tok1".to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn migration_is_a_noop_without_a_legacy_db() {
-        // No sibling monitors.db → the migration is a clean no-op, store stays empty.
-        let store = temp_store();
-        let cfg = store.get_alert_delivery().await.unwrap();
-        assert!(cfg.emails.is_empty() && cfg.targets.is_empty());
-        assert!(store.push_tokens().await.unwrap().is_empty());
-    }
-}
+mod store_test;

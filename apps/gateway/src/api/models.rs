@@ -1,14 +1,14 @@
 use std::{
-    collections::HashSet,
-    sync::OnceLock,
+    collections::{HashMap, HashSet},
+    future::Future,
     time::{Duration, Instant},
 };
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Json};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::{router::builtin_model_list, state::SharedState};
+use crate::{error::GatewayError, router::builtin_model_list, state::SharedState};
 
 /// How long a discovered `/v1/models` result is served from memory before the
 /// next call re-probes upstream providers. Short enough that a newly-pulled
@@ -16,12 +16,30 @@ use crate::{router::builtin_model_list, state::SharedState};
 /// not hammer every upstream `/models` endpoint.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Process-wide cache of the merged model list. `None` until the first call.
-/// A `tokio::sync::Mutex` so the short critical section can be held across the
-/// (fast) clone without blocking the async runtime.
-static MODELS_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+/// One cache per immutable provider snapshot. Late discoveries remain isolated.
+#[derive(Default)]
+pub(crate) struct ModelCache(Mutex<Option<(Instant, Vec<Value>)>>);
 
-/// `GET /v1/models` — discovery-first with static fallback.
+impl ModelCache {
+    pub(crate) async fn get_or_discover(
+        &self,
+        discover: impl Future<Output = Vec<Value>>,
+    ) -> Vec<Value> {
+        let mut guard = self.0.lock().await;
+        if let Some((cached_at, models)) = guard.as_ref() {
+            if cached_at.elapsed() < CACHE_TTL {
+                return models.clone();
+            }
+        }
+        // The async mutex covers discovery so cold/expired bursts do not probe
+        // every upstream once per caller. Cancellation releases it for a retry.
+        let merged = discover.await;
+        *guard = Some((Instant::now(), merged.clone()));
+        merged
+    }
+}
+
+/// `GET /v1/models` â€” discovery-first with static fallback.
 ///
 /// Concurrently probes every configured public OpenAI-compatible upstream's
 /// `GET {base}/models`, merges the discovered ids with the static
@@ -30,50 +48,129 @@ static MODELS_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::
 /// or has no discovery endpoint simply contributes nothing, so its static
 /// entries remain only when that provider is configured; if *all* discovery
 /// fails the response is the configured-provider subset of the builtin list.
-/// The internal `classify` tier is never published. Never returns an error to the
-/// caller.
-pub async fn list_models(State(state): State<SharedState>) -> Json<Value> {
+/// The internal `classify` tier is never published.
+///
+/// Authenticated like inference when `require_auth` is on: the list can include
+/// private fine-tune ids, and a cold cache makes the Gateway call every upstream
+/// `/models` endpoint with the operator's provider keys. In no-auth (local dev)
+/// mode an anonymous caller still matches, so that behavior is unchanged.
+/// Discovery itself never fails the request.
+pub async fn list_models(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, GatewayError> {
+    let raw_key = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok());
+    crate::pipeline::authenticate(&state, crate::pipeline::AuthInputs::with_key(raw_key)).await?;
     let models = cached_or_discover(&state).await;
-    Json(json!({
+    Ok(Json(json!({
         "object": "list",
         "data": models,
-    }))
+    })))
 }
 
 async fn cached_or_discover(state: &SharedState) -> Vec<Value> {
-    let cell = MODELS_CACHE.get_or_init(|| Mutex::new(None));
-
-    {
-        let guard = cell.lock().await;
-        if let Some((cached_at, models)) = guard.as_ref() {
-            if cached_at.elapsed() < CACHE_TTL {
-                return models.clone();
-            }
-        }
-    }
-
-    let merged = discover_and_merge(state).await;
-
-    let mut guard = cell.lock().await;
-    *guard = Some((Instant::now(), merged.clone()));
-    merged
+    let snapshot = state.provider_runtime.snapshot();
+    snapshot
+        .models_cache
+        .get_or_discover(discover_and_merge(&snapshot))
+        .await
 }
 
 /// Probe every configured provider concurrently and merge the discovered models
 /// with the static fallback list, deduped by `id` (discovery-first).
-async fn discover_and_merge(state: &SharedState) -> Vec<Value> {
-    let ids = state.providers.available_providers();
-    let probes = ids
+async fn discover_and_merge(snapshot: &crate::providers::ProviderSnapshot) -> Vec<Value> {
+    let ids = snapshot.providers.available_providers();
+    let owners: Vec<_> = ids
         .iter()
         .filter(|id| is_public_discovery_provider(id))
-        .filter_map(|id| state.providers.get(id))
+        .filter(|id| snapshot.providers.get(id).is_some())
+        .collect();
+    let probes = owners
+        .iter()
+        .filter_map(|id| snapshot.providers.get(id))
         .map(|provider| provider.discover_models());
     let results = futures_util::future::join_all(probes).await;
-    let discovered: Vec<Vec<Value>> = results.into_iter().flatten().collect();
-    merge_models(discovered, builtin_model_list(), &ids)
+    let discovered: Vec<Vec<Value>> = results
+        .into_iter()
+        .zip(owners)
+        .filter_map(|(models, owner)| models.map(|models| (models, owner)))
+        .map(|(models, owner)| {
+            models
+                .into_iter()
+                .filter_map(|mut model| {
+                    if let Some(descriptor) = ryu_gw_credentials::sdk_provider_by_id(owner) {
+                        let id = model.get("id").and_then(Value::as_str)?;
+                        if ryu_gw_providers::sdk_descriptor_for_model(id)
+                            .is_some_and(|resolved| resolved.kind != descriptor.kind)
+                            && id.contains("::")
+                        {
+                            return None;
+                        }
+                        if !id.contains("::") && descriptor.kind != "gemini" {
+                            model["id"] = Value::String(format!("{}::{id}", descriptor.kind));
+                        }
+                        model["modality"] = Value::String("chat".to_owned());
+                    }
+                    model["owned_by"] = Value::String(owner.clone());
+                    Some(model)
+                })
+                .collect()
+        })
+        .collect();
+    append_pool_alias_models(
+        merge_models(discovered, builtin_model_list(), &ids),
+        &snapshot.routing,
+    )
+}
+
+fn append_pool_alias_models(
+    mut models: Vec<Value>,
+    routing: &crate::config::RoutingConfig,
+) -> Vec<Value> {
+    let mut positions: HashMap<String, usize> = models
+        .iter()
+        .enumerate()
+        .filter_map(|(index, model)| {
+            model
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|id| (id.to_owned(), index))
+        })
+        .collect();
+    let mut aliases: Vec<_> = routing
+        .model_map
+        .iter()
+        .filter(|(_, mapping)| mapping.provider.as_str().starts_with("pool:"))
+        .collect();
+    aliases.sort_by_key(|(alias, _)| *alias);
+    for (alias, mapping) in aliases {
+        let entry = json!({
+            "id": alias,
+            "object": "model",
+            "owned_by": mapping.provider.as_str(),
+        });
+        if let Some(index) = positions.get(alias) {
+            models[*index] = entry;
+        } else {
+            positions.insert(alias.clone(), models.len());
+            models.push(entry);
+        }
+    }
+    models
 }
 
 fn is_public_discovery_provider(id: &str) -> bool {
+    if ryu_gw_credentials::web::web_provider_by_id(id).is_some() {
+        return false;
+    }
+    // Ryu-held slots (own supply, and retired Bedrock) are never listed: their
+    // ids name the supplier (`owned_by: "bedrock"`) and their models are reached
+    // as Ryu Router ids, which own-supply routing serves when free credit pays.
+    if crate::credit_pools::is_ryu_held_slot(id) {
+        return false;
+    }
     id != "classify"
 }
 
@@ -102,6 +199,39 @@ fn merge_models(
     }
 
     for model in builtin {
+        // Publish SDK chat aliases with executable namespaces and separate owners.
+        // Native service rows cannot imply unimplemented SDK speech/embedding support.
+        let source_owner = model.get("owned_by").and_then(Value::as_str);
+        let is_chat = model
+            .get("modality")
+            .and_then(Value::as_str)
+            .is_none_or(|modality| modality == "chat");
+        if is_chat {
+            for descriptor in ryu_gw_credentials::SDK_PROVIDERS
+                .iter()
+                .filter(|descriptor| {
+                    source_owner == Some(descriptor.brand)
+                        && matches!(descriptor.kind, "openai" | "openai_resp" | "anthropic")
+                })
+            {
+                if available_providers
+                    .iter()
+                    .any(|id| id == descriptor.provider_id)
+                {
+                    if let Some(id) = model.get("id").and_then(Value::as_str) {
+                        let qualified = format!("{}::{id}", descriptor.kind);
+                        if seen.insert(qualified.clone()) {
+                            let mut sdk_model = model.clone();
+                            sdk_model["id"] = Value::String(qualified);
+                            sdk_model["owned_by"] =
+                                Value::String(descriptor.provider_id.to_owned());
+                            sdk_model["modality"] = Value::String("chat".to_owned());
+                            merged.push(sdk_model);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(id) = model.get("id").and_then(Value::as_str) {
             let provider = model.get("owned_by").and_then(Value::as_str);
             if provider.is_some_and(|provider| {
@@ -129,99 +259,4 @@ fn normalize_model(mut model: Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_adds_missing_object_field() {
-        let out = normalize_model(json!({ "id": "gpt-x" }));
-        assert_eq!(out["object"], json!("model"));
-        assert_eq!(out["id"], json!("gpt-x"));
-    }
-
-    #[test]
-    fn normalize_preserves_existing_object_field() {
-        let out = normalize_model(json!({ "id": "m", "object": "model", "owned_by": "x" }));
-        assert_eq!(out["object"], json!("model"));
-        assert_eq!(out["owned_by"], json!("x"));
-    }
-
-    fn ids(models: &[Value]) -> Vec<String> {
-        models
-            .iter()
-            .map(|m| m["id"].as_str().unwrap_or_default().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn all_discovery_failed_returns_builtin_unchanged() {
-        let builtin = builtin_model_list();
-        let available = ["openai", "anthropic", "local", "openrouter", "core"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let merged = merge_models(Vec::new(), builtin.clone(), &available);
-        assert_eq!(merged, builtin);
-    }
-
-    #[test]
-    fn static_models_only_include_registered_providers() {
-        let available = vec!["local".to_owned()];
-        let merged = merge_models(Vec::new(), builtin_model_list(), &available);
-        let ids = ids(&merged);
-        assert!(ids.iter().all(|id| {
-            matches!(
-                id.as_str(),
-                "llama3.2:latest" | "mistral:latest" | "phi4:latest" | "deepseek-r1:latest"
-            )
-        }));
-        assert_eq!(ids.len(), 4);
-    }
-
-    #[test]
-    fn classify_is_not_published_as_a_public_model_provider() {
-        assert!(!is_public_discovery_provider("classify"));
-        assert!(is_public_discovery_provider("local"));
-        assert!(is_public_discovery_provider("openrouter"));
-    }
-
-    #[test]
-    fn discovered_models_are_merged_and_deduped_discovery_first() {
-        let discovered = vec![
-            vec![
-                json!({ "id": "live-model-a", "owned_by": "upstream" }),
-                json!({ "id": "gpt-4o", "object": "model", "owned_by": "upstream" }),
-            ],
-            vec![json!({ "id": "live-model-b" })],
-        ];
-        let builtin = vec![
-            json!({ "id": "gpt-4o", "object": "model", "owned_by": "openai" }),
-            json!({ "id": "static-only", "object": "model", "owned_by": "openai" }),
-        ];
-        let available = ["openai", "upstream"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let merged = merge_models(discovered, builtin, &available);
-        let merged_ids = ids(&merged);
-
-        // Live-only ids present, static-only id retained, no duplicate gpt-4o.
-        assert!(merged_ids.contains(&"live-model-a".to_string()));
-        assert!(merged_ids.contains(&"live-model-b".to_string()));
-        assert!(merged_ids.contains(&"static-only".to_string()));
-        assert_eq!(merged_ids.iter().filter(|id| *id == "gpt-4o").count(), 1);
-
-        // Discovery-first: the gpt-4o entry is the discovered one.
-        let gpt = merged
-            .iter()
-            .find(|m| m["id"] == json!("gpt-4o"))
-            .expect("gpt-4o present");
-        assert_eq!(gpt["owned_by"], json!("upstream"));
-        // Discovered entry missing `object` got normalized.
-        let a = merged
-            .iter()
-            .find(|m| m["id"] == json!("live-model-a"))
-            .expect("live-model-a present");
-        assert_eq!(a["object"], json!("model"));
-    }
-}
+mod tests;

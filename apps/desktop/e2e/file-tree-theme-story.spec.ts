@@ -3,12 +3,12 @@
 // `useFileTreeThemeStyles` hook + a REAL `@pierre/trees` `<FileTree>`.
 //
 // What's actually at risk (and therefore what's asserted):
-//   • `@pierre/trees` has no light/dark modes — the hook resolves the chosen
+//   • `@pierre/trees` has no light/dark modes, the hook resolves the chosen
 //     theme through `@pierre/diffs`' Shiki cache (an async `import()` that only
 //     runs in a browser) and turns it into `--trees-theme-*` custom properties
 //     on the host element;
 //   • the `TREE_THEME_INHERIT` default must push NOTHING, so the tree keeps the
-//     app's own surface colors — that's what makes the new pref backwards
+//     app's own surface colors, that's what makes the new pref backwards
 //     compatible with how the Files tab renders today.
 
 import { expect, test } from "@playwright/test";
@@ -20,6 +20,14 @@ test.describe.configure({ timeout: 90_000 });
 const STORY_URL = "/file-tree-theme-story.html";
 
 test.describe("file tree theming — real hook in isolation", () => {
+	test("inherit keeps the selected app light mode when the OS is dark", async ({
+		page,
+	}) => {
+		await page.emulateMedia({ colorScheme: "dark" });
+		await page.goto(STORY_URL);
+		await expect(page.getByTestId("tree")).toHaveCSS("color-scheme", "light");
+	});
+
 	test("the inherit default pushes no theme variables", async ({ page }) => {
 		await page.goto(STORY_URL);
 		const tree = page.getByTestId("tree");
@@ -51,8 +59,8 @@ test.describe("file tree theming — real hook in isolation", () => {
 		await page.goto(STORY_URL);
 		await expect(page.getByTestId("tree")).toBeVisible();
 		const failed = await page.evaluate(() =>
-			(
-				window as unknown as {
+			/* SAFETY: file-tree-theme-story.tsx installs __resolveEveryCatalogTheme before this proof page is evaluated. */ (
+				window as Window & {
 					__resolveEveryCatalogTheme: () => Promise<string[]>;
 				}
 			).__resolveEveryCatalogTheme()

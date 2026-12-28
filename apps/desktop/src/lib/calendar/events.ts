@@ -3,28 +3,36 @@
 // Turns the scheduled jobs returned by Core (`useSchedules`) into dated calendar
 // events for the Calendar page. Two sources feed the calendar:
 //
-//   • Past runs    — real executions from `job.history` (Core keeps up to 50 per
+//   • Past runs: real executions from `job.history` (Core keeps up to 50 per
 //                    job), each carrying a success/failure outcome.
-//   • Upcoming runs — projected fire times computed from the job's schedule:
+//   • Upcoming runs: projected fire times computed from the job's schedule:
 //                    cron expressions via `cron-parser` (the job's UTC/IANA
 //                    zone, matching Core's scheduler), fixed intervals via stepping.
 //
 // Cron expressions use the job's optional IANA zone (or UTC when absent), and
 // intervals are absolute durations. The resulting `Date`s are instants; the
-// calendar renders them in the user's local zone.
+// calendar files and labels them in the selected display time zone (see
+// ./display-days.ts), not the machine's.
 //
 // High-frequency schedules (sub-hourly intervals, or cron expressions that fire
 // many times a day) would flood a month grid with thousands of cells, so those
 // are collapsed into one aggregate marker per day carrying a run count instead
 // of one event per fire.
 
-import type { RunStatusTimelineEntry } from "@ryu/ui/components/run-status-timeline";
+import type { LiteralMessage } from "@ryu/i18n/react";
+import {
+	nextDisplayDayBoundaryMs,
+	startOfDisplayDayMs,
+} from "@ryu/ui/lib/timezone.ts";
 import { CronExpressionParser } from "cron-parser";
-import type {
-	ExecOutcome,
-	Schedule,
-	ScheduledJob,
-} from "@/src/lib/api/schedules.ts";
+import type { ExecOutcome, ScheduledJob } from "@/src/lib/api/schedules.ts";
+import {
+	displayDayKey,
+	displayMidday,
+} from "@/src/lib/calendar/display-days.ts";
+import { describeSchedule } from "@/src/lib/calendar/schedule-label.ts";
+
+export { describeSchedule } from "@/src/lib/calendar/schedule-label.ts";
 
 export type CalendarEventKind = "past" | "upcoming";
 
@@ -36,6 +44,9 @@ export interface CalendarEvent {
 	 * single day (used for high-frequency schedules to keep the grid readable).
 	 */
 	aggregateCount?: number;
+	/** The persistent chat an agent job appends every firing to
+	 *  (`target.conversationId`), when it has one. */
+	conversationId?: string;
 	/** Finished instant for a past run, when Core returned a valid timestamp. */
 	end?: Date;
 	/** Error message for a failed past run, if any. */
@@ -47,6 +58,11 @@ export interface CalendarEvent {
 	kind: CalendarEventKind;
 	/** Present only for past runs. */
 	outcome?: ExecOutcome;
+	/** The job waits for approval before each run (`require_approval`). */
+	requireApproval?: boolean;
+	/** Core's run id for a past run (the per-firing `agentrun_*` conversation);
+	 *  null when Core recorded none (failed per-firing runs, workflow runs). */
+	runId?: string | null;
 	/** Human schedule phrase, e.g. "Daily at 9 AM". */
 	scheduleLabel: string;
 	/** When the run happened (past) or is projected to happen (upcoming). */
@@ -67,6 +83,8 @@ export interface CalendarEvent {
 
 interface TargetInfo {
 	agentId?: string;
+	conversationId?: string;
+	requireApproval?: boolean;
 	system?: boolean;
 	workflowId?: string;
 	workflowName?: string;
@@ -85,62 +103,20 @@ function targetInfo(
 	if (job.system) {
 		return { system: true };
 	}
+	const requireApproval = job.requireApproval || undefined;
 	if (job.target.type === "workflow") {
 		const workflowId = job.target.workflowId;
-		return { workflowId, workflowName: workflowNames?.get(workflowId) };
-	}
-	return { agentId: job.target.agentId };
-}
-
-// ── Schedule formatting ──────────────────────────────────────────────────────
-
-const DAYS_OF_WEEK = [
-	"Sunday",
-	"Monday",
-	"Tuesday",
-	"Wednesday",
-	"Thursday",
-	"Friday",
-	"Saturday",
-];
-
-const DAILY_CRON = /^0 (\d+) \* \* \*$/;
-const WEEKLY_CRON = /^0 (\d+) \* \* (\d)$/;
-
-function formatHour(h: number): string {
-	if (h === 0) {
-		return "12 AM";
-	}
-	if (h === 12) {
-		return "12 PM";
-	}
-	return h < 12 ? `${h} AM` : `${h - 12} PM`;
-}
-
-/** Human-readable phrase for a job's schedule, shared with the automations list. */
-export function describeSchedule(schedule: Schedule): string {
-	if (schedule.kind === "every") {
-		const map: Record<string, string> = {
-			"5m": "Every 5 minutes",
-			"10m": "Every 10 minutes",
-			"15m": "Every 15 minutes",
-			"30m": "Every 30 minutes",
-			"1h": "Every hour",
-			"3600": "Every hour",
+		return {
+			requireApproval,
+			workflowId,
+			workflowName: workflowNames?.get(workflowId),
 		};
-		return map[schedule.interval] ?? `Every ${schedule.interval}`;
 	}
-	const expr = schedule.expr.trim();
-	const daily = DAILY_CRON.exec(expr);
-	if (daily) {
-		return `Daily at ${formatHour(Number(daily[1]))}`;
-	}
-	const weekly = WEEKLY_CRON.exec(expr);
-	if (weekly) {
-		const day = DAYS_OF_WEEK[Number(weekly[2])] ?? weekly[2];
-		return `Weekly on ${day} at ${formatHour(Number(weekly[1]))}`;
-	}
-	return `cron: ${expr}`;
+	return {
+		agentId: job.target.agentId,
+		conversationId: job.target.conversationId || undefined,
+		requireApproval,
+	};
 }
 
 // ── Interval parsing ─────────────────────────────────────────────────────────
@@ -173,19 +149,10 @@ function parseIntervalSeconds(interval: string): number | null {
 }
 
 // ── Occurrence projection ────────────────────────────────────────────────────
-
 // Anything that would fire more than this many times within the window is
 // collapsed to a per-day count rather than rendered as individual events.
 const HIGH_FREQUENCY_SECONDS = 3600; // sub-hourly intervals aggregate
 const MAX_OCCURRENCES_PER_JOB = 500; // hard cap so a "* * * * *" cron can't run away
-
-function dayKey(d: Date): string {
-	return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-}
-
-function startOfLocalDay(d: Date): Date {
-	return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
 
 /** Projected fire times for an interval job within [windowStart, windowEnd). */
 function intervalOccurrences(
@@ -193,6 +160,7 @@ function intervalOccurrences(
 	stepSeconds: number,
 	windowStart: Date,
 	windowEnd: Date,
+	tl: LiteralMessage,
 	workflowNames?: Map<string, string>
 ): CalendarEvent[] {
 	const stepMs = stepSeconds * 1000;
@@ -200,7 +168,7 @@ function intervalOccurrences(
 	const anchorMs = new Date(anchorIso).getTime();
 	const startMs = windowStart.getTime();
 	const endMs = windowEnd.getTime();
-	const label = describeSchedule(job.schedule);
+	const label = describeSchedule(job.schedule, tl);
 	const target = targetInfo(job, workflowNames);
 
 	// First occurrence at or after the window start, aligned to the anchor.
@@ -211,41 +179,42 @@ function intervalOccurrences(
 		firstMs += steps * stepMs;
 	}
 
-	// High-frequency: one aggregate marker per day with a count.
+	// High-frequency: one aggregate marker per display-zone day with a count.
 	if (stepSeconds < HIGH_FREQUENCY_SECONDS) {
 		const events: CalendarEvent[] = [];
-		for (let day = startOfLocalDay(windowStart); day.getTime() < endMs; ) {
-			const nextDay = new Date(day);
-			nextDay.setDate(nextDay.getDate() + 1);
-			const dayStartMs = Math.max(day.getTime(), startMs);
-			const dayEndMs = Math.min(nextDay.getTime(), endMs);
+		for (let dayStartMs = startOfDisplayDayMs(startMs); dayStartMs < endMs; ) {
+			const nextDayMs = nextDisplayDayBoundaryMs(dayStartMs);
+			if (!(nextDayMs > dayStartMs)) {
+				break;
+			}
+			const windowDayStartMs = Math.max(dayStartMs, startMs);
+			const windowDayEndMs = Math.min(nextDayMs, endMs);
 			let firstInDayMs = firstMs;
-			if (firstInDayMs < dayStartMs) {
+			if (firstInDayMs < windowDayStartMs) {
 				firstInDayMs +=
-					Math.ceil((dayStartMs - firstInDayMs) / stepMs) * stepMs;
+					Math.ceil((windowDayStartMs - firstInDayMs) / stepMs) * stepMs;
 			}
-			if (firstInDayMs >= dayEndMs) {
-				day = nextDay;
+			if (firstInDayMs >= windowDayEndMs) {
+				dayStartMs = nextDayMs;
 				continue;
 			}
-			const count = Math.floor((dayEndMs - 1 - firstInDayMs) / stepMs) + 1;
+			const count =
+				Math.floor((windowDayEndMs - 1 - firstInDayMs) / stepMs) + 1;
 			if (count <= 0) {
-				day = nextDay;
+				dayStartMs = nextDayMs;
 				continue;
 			}
-			const noonOfDay = new Date(day);
-			noonOfDay.setHours(12, 0, 0, 0);
 			events.push({
-				id: `${job.id}-agg-${day.getTime()}`,
+				id: `${job.id}-agg-${dayStartMs}`,
 				jobId: job.id,
 				jobName: job.name,
-				start: noonOfDay,
+				start: displayMidday(dayStartMs),
 				kind: "upcoming",
 				...target,
 				scheduleLabel: label,
 				aggregateCount: count,
 			});
-			day = nextDay;
+			dayStartMs = nextDayMs;
 		}
 		return events;
 	}
@@ -269,15 +238,45 @@ function intervalOccurrences(
 	return events;
 }
 
+/**
+ * A cron job's fire instants within [windowStart, windowEnd], in the job's
+ * zone (UTC when absent), exactly as Core's scheduler fires them. Empty for an
+ * interval job or an unparseable expression.
+ */
+export function cronFireTimes(
+	job: ScheduledJob,
+	windowStart: Date,
+	windowEnd: Date
+): Date[] {
+	if (job.schedule.kind !== "cron") {
+		return [];
+	}
+	try {
+		return CronExpressionParser.parse(job.schedule.expr, {
+			// The parser starts strictly after currentDate; step back so a fire at
+			// windowStart itself is included.
+			currentDate: new Date(windowStart.getTime() - 1),
+			endDate: windowEnd,
+			tz: job.schedule.tz ?? "UTC",
+		})
+			.take(MAX_OCCURRENCES_PER_JOB)
+			.map((fire) => fire.toDate());
+	} catch {
+		// Documented: an unparseable expression projects no fires rather than crashing the calendar.
+		return [];
+	}
+}
+
 /** Projected fire times for a cron job within [windowStart, windowEnd). */
 function cronOccurrences(
 	job: ScheduledJob,
 	expr: string,
 	windowStart: Date,
 	windowEnd: Date,
+	tl: LiteralMessage,
 	workflowNames?: Map<string, string>
 ): CalendarEvent[] {
-	const label = describeSchedule(job.schedule);
+	const label = describeSchedule(job.schedule, tl);
 	const target = targetInfo(job, workflowNames);
 	let fires: Date[];
 	try {
@@ -288,14 +287,14 @@ function cronOccurrences(
 		});
 		fires = iter.take(MAX_OCCURRENCES_PER_JOB).map((d) => d.toDate());
 	} catch {
-		// Unparseable cron — surface nothing rather than crashing the calendar.
+		// Unparseable cron: surface nothing rather than crashing the calendar.
 		return [];
 	}
 
 	// Collapse to a per-day count when a cron fires many times in one day.
 	const perDay = new Map<string, Date[]>();
 	for (const fire of fires) {
-		const key = dayKey(fire);
+		const key = displayDayKey(fire);
 		const bucket = perDay.get(key);
 		if (bucket) {
 			bucket.push(fire);
@@ -307,13 +306,11 @@ function cronOccurrences(
 	const events: CalendarEvent[] = [];
 	for (const [, dayFires] of perDay) {
 		if (dayFires.length > 6) {
-			const noon = startOfLocalDay(dayFires[0]);
-			noon.setHours(12);
 			events.push({
-				id: `${job.id}-cronagg-${dayKey(dayFires[0])}`,
+				id: `${job.id}-cronagg-${displayDayKey(dayFires[0])}`,
 				jobId: job.id,
 				jobName: job.name,
-				start: noon,
+				start: displayMidday(dayFires[0]),
 				kind: "upcoming",
 				...target,
 				scheduleLabel: label,
@@ -341,9 +338,10 @@ function pastOccurrences(
 	job: ScheduledJob,
 	windowStart: Date,
 	windowEnd: Date,
+	tl: LiteralMessage,
 	workflowNames?: Map<string, string>
 ): CalendarEvent[] {
-	const label = describeSchedule(job.schedule);
+	const label = describeSchedule(job.schedule, tl);
 	const target = targetInfo(job, workflowNames);
 	const startMs = windowStart.getTime();
 	const endMs = windowEnd.getTime();
@@ -364,6 +362,7 @@ function pastOccurrences(
 			kind: "past",
 			outcome: record.outcome,
 			error: record.error,
+			runId: record.runId,
 			end:
 				Number.isFinite(finishedMs) && finishedMs >= ms ? finished : undefined,
 			...target,
@@ -387,13 +386,16 @@ export function buildCalendarEvents(
 	jobs: ScheduledJob[],
 	windowStart: Date,
 	windowEnd: Date,
+	tl: LiteralMessage,
 	workflowNames?: Map<string, string>
 ): CalendarEvent[] {
 	const events: CalendarEvent[] = [];
 	for (const job of jobs) {
-		events.push(...pastOccurrences(job, windowStart, windowEnd, workflowNames));
+		events.push(
+			...pastOccurrences(job, windowStart, windowEnd, tl, workflowNames)
+		);
 
-		// Only project future runs for enabled jobs — a disabled job won't fire.
+		// Only project future runs for enabled jobs, a disabled job won't fire.
 		if (!job.enabled) {
 			continue;
 		}
@@ -404,6 +406,7 @@ export function buildCalendarEvents(
 					job.schedule.expr,
 					windowStart,
 					windowEnd,
+					tl,
 					workflowNames
 				)
 			);
@@ -416,6 +419,7 @@ export function buildCalendarEvents(
 						seconds,
 						windowStart,
 						windowEnd,
+						tl,
 						workflowNames
 					)
 				);
@@ -426,84 +430,14 @@ export function buildCalendarEvents(
 	return events;
 }
 
-/** Group events by local calendar day for grid rendering. */
-export function groupEventsByDay(
-	events: CalendarEvent[]
-): Map<string, CalendarEvent[]> {
-	const map = new Map<string, CalendarEvent[]>();
-	for (const event of events) {
-		const key = dayKey(event.start);
-		const bucket = map.get(key);
-		if (bucket) {
-			bucket.push(event);
-		} else {
-			map.set(key, [event]);
-		}
-	}
-	return map;
-}
+export {
+	buildRunStatusTimelineEntries,
+	groupEventsByDay,
+	groupEventsByJob,
+} from "@/src/lib/calendar/events-grouping.ts";
 
-/** Group a status-page window by scheduled job while preserving event order. */
-export function groupEventsByJob(
-	events: CalendarEvent[]
-): Map<string, CalendarEvent[]> {
-	const map = new Map<string, CalendarEvent[]>();
-	for (const event of events) {
-		const bucket = map.get(event.jobId);
-		if (bucket) {
-			bucket.push(event);
-		} else {
-			map.set(event.jobId, [event]);
-		}
-	}
-	return map;
-}
-
-/** Convert one calendar day into the status entries used by the Agenda strip. */
-export function buildRunStatusTimelineEntries(
-	dayStart: Date,
-	dayEnd: Date,
-	events: CalendarEvent[]
-): RunStatusTimelineEntry[] {
-	const dayStartAt = dayStart.getTime();
-	const dayEndAt = dayEnd.getTime();
-	if (!(Number.isFinite(dayStartAt) && Number.isFinite(dayEndAt))) {
-		return [];
-	}
-
-	return events.flatMap((event): RunStatusTimelineEntry[] => {
-		const eventStartAt = event.start.getTime();
-		if (!Number.isFinite(eventStartAt)) {
-			return [];
-		}
-		const aggregate = event.aggregateCount != null;
-		const startAt = aggregate ? dayStartAt : eventStartAt;
-		const endAt = aggregate ? dayEndAt : event.end?.getTime();
-		const status =
-			event.kind === "past"
-				? event.outcome === "failure"
-					? "failure"
-					: "success"
-				: "scheduled";
-		const runLabel = aggregate
-			? `${event.aggregateCount} projected runs; times collapsed`
-			: event.scheduleLabel;
-
-		return [
-			{
-				...(endAt != null && Number.isFinite(endAt) && endAt > startAt
-					? { endAt }
-					: {}),
-				id: event.id,
-				label: `${event.jobName} · ${
-					event.kind === "past" ? "Completed" : "Scheduled"
-				} · ${runLabel}`,
-				startAt,
-				status,
-			},
-		];
-	});
-}
-
-/** Day key for a Date — exported so the grid keys cells the same way. */
-export { dayKey as eventDayKey };
+/**
+ * Key of the display-zone day an event's instant falls on. A grid column keys
+ * itself with `civilDayKey` (./display-days.ts), which reads the same shape.
+ */
+export { displayDayKey as eventDayKey };

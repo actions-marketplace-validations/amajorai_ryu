@@ -14,7 +14,7 @@
 //     from the conversation, so every save edits the same row.
 //  2. Clearing the composer deletes the draft. The sidecar treats a blank upsert as
 //     a delete, so sending a message (which clears the text) removes the draft
-//     without a second call — and without a race where the delete lands before the
+//     without a second call, and without a race where the delete lands before the
 //     send.
 //  3. Nothing is written until the text is worth keeping: the app must be enabled,
 //     autosave must be on, and the text must clear `autosave_min_chars`.
@@ -45,7 +45,7 @@ const SETTINGS_TTL_MS = 60_000;
  *
  * One stable id per conversation, so every save EDITS that row rather than leaving a
  * trail of one draft per typing pause. Characters outside `[a-zA-Z0-9_-]` are
- * stripped because the sidecar refuses ids with separators — they are primary keys
+ * stripped because the sidecar refuses ids with separators, they are primary keys
  * and path segments.
  *
  * Exported because the auto-queue path in `ChatPage` arms the SAME row: a queued
@@ -59,7 +59,7 @@ export function draftIdFor(conversationId?: string): string {
 export interface ComposerDraftContext {
 	agentId?: string;
 	/** The conversation being typed into. A tab with no conversation yet still
-	 *  autosaves — under its provisional id — because the launchpad is exactly
+	 *  autosaves (under its provisional id) because the launchpad is exactly
 	 *  where a long unsent prompt gets abandoned. */
 	conversationId?: string;
 	folderPath?: string;
@@ -76,6 +76,23 @@ interface PendingDraftWrite {
 }
 
 /**
+ * Whether this composer keeps drafts: the Drafts app is on and the chat is not
+ * temporary.
+ *
+ * The Drafts lookup is a hook, so it runs on every render whatever `persist` says.
+ * Short-circuiting it (`persist !== false && useAppShellPath(...)`) skips it while a
+ * chat is temporary, which changes the page's hook order the moment "Temporary chat"
+ * is turned on and crashes the page.
+ */
+export function useComposerDraftsEnabled(
+	context: ComposerDraftContext
+): boolean {
+	const draftsAppEnabled =
+		useAppShellPath(DRAFTS_PLUGIN_ID, DRAFTS_BUTTON_ID) !== null;
+	return context.persist !== false && draftsAppEnabled;
+}
+
+/**
  * Returns the `onDraftChange` handler to hand to `AgentChat`.
  *
  * A no-op that still returns a stable callback when the app is disabled, so the
@@ -85,9 +102,7 @@ export function useComposerDraftAutosave(
 	context: ComposerDraftContext
 ): (draft: string) => void {
 	const node = useActiveNode();
-	const enabled =
-		context.persist !== false &&
-		useAppShellPath(DRAFTS_PLUGIN_ID, DRAFTS_BUTTON_ID) !== null;
+	const enabled = useComposerDraftsEnabled(context);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const settings = useRef<{ at: number; enabled: boolean; min: number } | null>(
 		null
@@ -229,9 +244,7 @@ export function useComposerDraftRestore(
 	context: ComposerDraftContext
 ): string | undefined {
 	const node = useActiveNode();
-	const enabled =
-		context.persist !== false &&
-		useAppShellPath(DRAFTS_PLUGIN_ID, DRAFTS_BUTTON_ID) !== null;
+	const enabled = useComposerDraftsEnabled(context);
 	const [restoredDraft, setRestoredDraft] = useState<string | undefined>();
 	const conversationId = context.conversationId;
 

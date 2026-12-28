@@ -1,5 +1,7 @@
 "use client";
 
+import { ArrowRight02Icon } from "@hugeicons/core-free-icons";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
 import { ditherAvatarHue } from "@ryu/ui/components/dither-kit/avatar.tsx";
 import { ShaderBackground } from "@ryu/ui/components/motion/shader-background.tsx";
 import {
@@ -14,7 +16,6 @@ import {
 	WARP_SWIRL,
 } from "@ryu/ui/components/pass-card-shell.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import { ArrowRight } from "lucide-react";
 import { useMemo } from "react";
 import { safeCssBackground } from "../safe-url.ts";
 import type { CatalogBanner } from "../types.ts";
@@ -82,10 +83,10 @@ export function MarketplacePromptBanner({
 		[banner, isDark, seed]
 	);
 	const visiblePrompts = prompts.slice(0, 3);
-	const foreground = isDark ? "text-white" : "text-neutral-950";
+	const foreground = isDark ? "text-white" : "text-black";
 	const rowClass = isDark
 		? "bg-black/65 text-white hover:bg-black/80"
-		: "bg-white/75 text-neutral-950 hover:bg-white/90";
+		: "bg-white/75 text-black hover:bg-white/90";
 
 	return (
 		<section
@@ -117,7 +118,7 @@ export function MarketplacePromptBanner({
 				{visiblePrompts.map((prompt) => (
 					<button
 						className={cn(
-							"group flex w-[min(34rem,100%)] min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80",
+							"group flex w-[min(34rem,100%)] min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-start text-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80",
 							rowClass
 						)}
 						key={prompt}
@@ -128,12 +129,14 @@ export function MarketplacePromptBanner({
 						<span className="min-w-0 max-w-[10rem] shrink-0 truncate rounded-full bg-black/5 px-2 py-1 font-medium text-primary text-xs dark:bg-white/10">
 							@{name}
 						</span>
-						<span className="min-w-0 flex-1 truncate">{prompt}</span>
+						<span className="min-w-0 flex-1 truncate" title={prompt}>
+							{prompt}
+						</span>
 						<span
 							aria-hidden="true"
-							className="flex size-6 shrink-0 items-center justify-center rounded-full bg-white/15 transition-transform group-hover:translate-x-0.5"
+							className="flex size-6 shrink-0 items-center justify-center rounded-full bg-white/15 transition-transform motion-safe:group-hover:translate-x-0.5 rtl:motion-safe:group-hover:-translate-x-0.5"
 						>
-							<ArrowRight className="size-3.5" />
+							<DirectionalIcon className="size-3.5" icon={ArrowRight02Icon} />
 						</span>
 					</button>
 				))}

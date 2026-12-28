@@ -7,10 +7,10 @@
   "termsOfServiceUrl": "https://ryuhq.com/terms",
   "id": "@ryu/recipes",
   "name": "Recipes",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "stability": "experimental",
   "category": "Automation",
-  "description": "Desktop-automation recipes: record → save → replay UI action sequences. Backed by Ghost's RecipeStore, so it declares Ghost as a dependency and the graph refuses to disable Ghost out from under it.",
+  "description": "Record a sequence of actions on your desktop, save it as a recipe, and replay it later. Recipes needs the Ghost app, and Ghost stays on while Recipes is in use.",
   "tagline": "Record a UI sequence once, replay it forever",
   "keywords": ["automation", "recipes", "desktop", "replay"],
   "icon": "repeat",
@@ -32,7 +32,7 @@
   "requires": {
     "apps": [
       {
-        "id": "ghost",
+        "id": "@ryu/ghost",
         "min_version": "0.1.14"
       }
     ]
@@ -98,49 +98,21 @@
     }
   ],
   "contributes": {
-    "chat_widget_templates": [
-      {
-        "id": "recipes.chat",
-        "title": "Recipes widget",
-        "description": "Recipes chat widget metadata is coming soon; no render tool is available yet.",
-        "triggers": ["recipes widget"],
-        "examples": ["Show me a recipes widget"],
-        "backing": {},
-        "display_mode": "inline",
-        "safe_action_ids": [],
-        "availability": "coming-soon"
-      }
-    ],
     "hook_events": [
       {
         "id": "@ryu/recipes#recording.ended",
         "title": "Desktop recording finished",
-        "description": "Fires when a recording session is stopped (POST /api/recipes/record/stop) and the captured action sequence has been turned into an editable recipe draft. The draft is NOT persisted anywhere — `save` is a separate, later call — so it travels in the payload: a consumer that wants to refine or install it must take it from here. Fires once per session; a session that is never stopped never fires. If the draft would push the payload past Core's event-size cap, it is omitted and `draft_omitted: true` is set — the event still fires, so a subscriber learns the recording ended and can tell the draft was shed rather than empty.",
+        "description": "Fires when a recording session is stopped (POST /api/recipes/record/stop) and the captured action sequence has been turned into an editable recipe draft. The payload says only that a recording ended: the task, the start time and the number of captured actions. The draft and the captured actions are NOT in the payload, because they hold what was on screen and what was pressed while recording. They are returned once, in the response to the stop call, to a caller that holds the `recipes.record` permission. Fires once per session; a session that is never stopped never fires.",
         "payload_example": {
           "task": "file a bug in Linear",
           "started_at": "2026-08-01T10:04:11Z",
-          "event_count": 12,
-          "draft": {
-            "schema_version": 2,
-            "name": "file-a-bug-in-linear",
-            "description": "file a bug in Linear",
-            "app": "Linear",
-            "params": {},
-            "steps": [
-              {
-                "id": 1,
-                "action": "click",
-                "note": "New issue"
-              }
-            ],
-            "on_failure": "abort"
-          }
+          "event_count": 12
         }
       },
       {
         "id": "@ryu/recipes#replay.ended",
         "title": "Recipe replay succeeded",
-        "description": "Fires when a recipe finished replaying against the native desktop without erroring. Carries ghost's structured run result (per-step success/timing), which is the only place that detail exists — nothing persists a run record. Fires once per replay, so a recipe run on a schedule fires on every run.",
+        "description": "Fires when a recipe finished replaying against the native desktop without erroring. Carries ghost's structured run result (per-step success/timing), which is the only place that detail exists: nothing persists a run record. Fires once per replay, so a recipe run on a schedule fires on every run.",
         "payload_example": {
           "recipe": "file-a-bug-in-linear",
           "result": {

@@ -7,11 +7,11 @@
   "termsOfServiceUrl": "https://ryuhq.com/terms",
   "id": "@ryu/healing",
   "name": "Self-Healing",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "stability": "experimental",
   "category": "Developer Tools",
   "description": "Self-healing: failed runs are diagnosed by a Gateway side-model and proposed fixes are delivered to the approvals inbox for human review before they apply.",
-  "tagline": "Failed runs diagnose and fix themselves — with your approval",
+  "tagline": "Failed runs diagnose and fix themselves, with your approval",
   "keywords": ["healing", "reliability", "automation", "approvals"],
   "icon": "health",
   "iconDither": {
@@ -78,12 +78,36 @@
             "method": "POST",
             "permission": "healing.approve"
           },
-          { "path": "/status", "method": "GET", "permission": "healing.view" }
+          { "path": "/status", "method": "GET", "permission": "healing.view" },
+          {
+            "path": "/report-failure",
+            "method": "POST",
+            "permission": "healing.approve"
+          }
+        ]
+      },
+      "host_api": {
+        "grants": [
+          "approvals:request",
+          "runs:rerun-agent",
+          "workflows:runstate"
         ]
       }
     }
   ],
-  "permission_grants": [],
+  "subscribes": [
+    {
+      "event": "core#run.failed",
+      "sidecar": "ryu-healing",
+      "route": "/report-failure"
+    }
+  ],
+  "permission_grants": [
+    "runs:failures",
+    "approvals:request",
+    "runs:rerun-agent",
+    "workflows:runstate"
+  ],
   "permission_levels": [
     {
       "id": "healing.view",
@@ -98,19 +122,6 @@
     }
   ],
   "contributes": {
-    "chat_widget_templates": [
-      {
-        "id": "healing.chat",
-        "title": "Self-Healing widget",
-        "description": "Self-Healing chat widget metadata is coming soon; no render tool is available yet.",
-        "triggers": ["self-healing widget"],
-        "examples": ["Show me a self-healing widget"],
-        "backing": {},
-        "display_mode": "inline",
-        "safe_action_ids": [],
-        "availability": "coming-soon"
-      }
-    ],
     "hook_events": [
       {
         "id": "@ryu/healing#diagnosis.ready",
@@ -128,12 +139,12 @@
       {
         "id": "@ryu/healing#attempts.exhausted",
         "title": "Auto-fix gave up",
-        "description": "Self-healing hit its per-source attempt cap and gave up on this run: no further fix is diagnosed or proposed for it, and a terminal review item is queued instead. Fires at most once per source — a later failure on the same source is dropped as 'already given up' — so this is the event to hang an escalation on.",
+        "description": "Self-healing hit its per-source attempt cap and gave up on this run: no further fix is diagnosed or proposed for it, and a terminal review item is queued instead. Fires at most once per source: a later failure on the same source is dropped as 'already given up', so this is the event to hang an escalation on.",
         "payload_example": {
           "source_id": "conv_9f2c1ab4",
           "kind": "agent",
           "attempts": 2,
-          "note": "It failed after 2 auto-fix attempt(s). Review it manually."
+          "note": "Auto-fix attempts used: 2. Review it manually."
         }
       }
     ]

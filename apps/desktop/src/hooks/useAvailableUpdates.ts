@@ -5,7 +5,7 @@
 // page). Detection already lives per-type in Core; this hook is the single
 // client-side join that surfaces them uniformly:
 //   - app        : the release-train binary (core/gateway/cli/desktop) via
-//                  /api/update/check — installed by the native updater, NOT the
+//                  /api/update/check, installed by the native updater, NOT the
 //                  download center, so its apply hands off to `installUpdate`.
 //   - agent      : /api/agents/catalog `version_status === "behind_latest"`.
 //   - engine/tool/voice/media : /api/catalog installed_version != latest_version.
@@ -14,16 +14,21 @@
 //                  UI already renders whatever this hook returns.
 //
 // Every source reuses the same react-query key the owning Store section uses, so
-// opening the popup does not trigger a fresh upstream (npm/GitHub) fan-out —
+// opening the popup does not trigger a fresh upstream (npm/GitHub) fan-out,
 // Core additionally caches the upstream versions (VersionCache).
 //
 // Per the Core-vs-Gateway rule this is a Core-facing concern (it decides *what
 // runs*, i.e. which build). No Gateway policy is evaluated here.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { sileo } from "sileo";
 import { applyReleaseUpdate } from "@/src/components/updater/AutoUpdater.tsx";
+import {
+	pluginHasUpdate,
+	showsAppUpdateRow,
+} from "@/src/hooks/available-updates-policy.ts";
 import { fetchAgentCatalog, runAgentUpdate } from "@/src/lib/api/agents.ts";
 import { type ApiTarget, toTarget } from "@/src/lib/api/client.ts";
 import { installMcpServer, listMcpUpdates } from "@/src/lib/api/mcp.ts";
@@ -34,107 +39,35 @@ import {
 	updateInstalledPlugin,
 } from "@/src/lib/api/plugins.ts";
 import { installSkill, listSkillUpdates } from "@/src/lib/api/skills.ts";
-import {
-	checkForUpdate,
-	type UpdateCheck,
-	updateCheckFailed,
-} from "@/src/lib/api/update.ts";
-import { getAppVersion, releaseIsNewerThanApp } from "@/src/lib/app-version.ts";
+import { checkForUpdate, updateCheckFailed } from "@/src/lib/api/update.ts";
+import { getAppVersion } from "@/src/lib/app-version.ts";
 import { fetchCatalog, installSidecar } from "@/src/lib/services-api.ts";
-import { useNodeStore } from "@/src/store/useNodeStore.ts";
+import { isLocalNode, useNodeStore } from "@/src/store/useNodeStore.ts";
+import {
+	AGENT_CATALOG_KEY,
+	APP_KEY,
+	APP_VERSION_KEY,
+	APPS_KEY,
+	catalogKind,
+	MCP_UPDATES_KEY,
+	MODEL_UPDATES_KEY,
+	PLUGINS_CATALOG_KEY,
+	SIDECAR_CATALOG_KEY,
+	SKILL_UPDATES_KEY,
+	UPDATES_STALE_MS,
+} from "./useAvailableUpdates-keys.ts";
+import { invalidateAfterApply } from "./useAvailableUpdates-settle.ts";
+import type {
+	ApplyOutcome,
+	AvailableUpdate,
+	UseAvailableUpdatesResult,
+} from "./useAvailableUpdates-types.ts";
 
-/** The artifact families that can carry an available update. */
-export type UpdateKind =
-	| "app"
-	| "agent"
-	| "engine"
-	| "tool"
-	| "voice"
-	| "media"
-	| "plugin"
-	| "skill"
-	| "mcp"
-	| "model";
-
-/** One artifact with a newer version available. `key` is globally unique. */
-export interface AvailableUpdate {
-	/** App updates carry the raw verdict so apply can hand off to the native updater. */
-	appVerdict?: UpdateCheck;
-	currentVersion: string | null;
-	/** The id/name the apply endpoint expects (agent id, sidecar name, plugin id). */
-	id: string;
-	/** `${kind}:${id}` — stable across refetches, used as the React key + apply id. */
-	key: string;
-	kind: UpdateKind;
-	latestVersion: string | null;
-	/** Extra apply payload for models (needs both repo + filename to re-download). */
-	model?: { repoId: string; file: string };
-	name: string;
-	/** Release notes / changelog, when the source provides them (app only today). */
-	notes?: string | null;
-}
-
-// Match the owning Store sections' react-query keys so no duplicate fetch fires.
-const APP_KEY = (url: string) => ["update", "check", url] as const;
-const AGENT_CATALOG_KEY = (url: string) => ["agents", "catalog", url] as const;
-const SIDECAR_CATALOG_KEY = (url: string) =>
-	["catalog", "sidecars", url] as const;
-const APPS_KEY = (url: string) => ["apps", "list", url] as const;
-const PLUGINS_CATALOG_KEY = (url: string) =>
-	["plugins", "catalog", "all", url] as const;
-const MODEL_UPDATES_KEY = (url: string) => ["models", "updates", url] as const;
-const SKILL_UPDATES_KEY = (url: string) => ["skills", "updates", url] as const;
-const MCP_UPDATES_KEY = (url: string) => ["mcp", "updates", url] as const;
-const APP_VERSION_KEY = ["app", "version"] as const;
-
-// Upstream version checks are cheap on Core (VersionCache) but still remote;
-// keep them fresh for a minute so re-opening the popup is instant.
-const UPDATES_STALE_MS = 60_000;
-
-// When Core does the work in the background, re-check on this ladder after an
-// apply so the row reflects reality instead of the pre-press snapshot.
-const BACKGROUND_RECHECK_MS = [4000, 15_000, 45_000];
-
-/** A catalog category maps to the update kind shown in the UI. */
-function catalogKind(category: string): UpdateKind {
-	switch (category) {
-		case "provider":
-			return "engine";
-		case "voice":
-			return "voice";
-		case "media":
-			return "media";
-		case "agent":
-			return "agent";
-		default:
-			return "tool";
-	}
-}
-
-/**
- * What an apply achieved, so the result can be reported rather than guessed at.
- *
- * `silent` marks the one path that owns its own user-facing progress — the
- * native desktop updater, which toasts download progress and then relaunches.
- * Everything else reports through this hook, so there is exactly one place that
- * decides what an update press says.
- */
-interface ApplyOutcome {
-	detail: string | null;
-	silent: boolean;
-}
-
-export interface UseAvailableUpdatesResult {
-	/** Keys currently being applied (for per-row spinners). */
-	applyingKeys: Set<string>;
-	/** Apply one update; resolves when the update action completes. */
-	applyUpdate: (update: AvailableUpdate) => Promise<void>;
-	/** True while the first fetch of any source is in flight. */
-	loading: boolean;
-	/** Re-run every source's check. */
-	refresh: () => void;
-	updates: AvailableUpdate[];
-}
+export type {
+	AvailableUpdate,
+	UpdateKind,
+	UseAvailableUpdatesResult,
+} from "./useAvailableUpdates-types.ts";
 
 export function useAvailableUpdates(): UseAvailableUpdatesResult {
 	const getNode = useNodeStore((s) => s.getActiveNode);
@@ -146,6 +79,7 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 	const url = node.url;
 	const token = node.token ?? null;
 	const qc = useQueryClient();
+	const tl = useLiteralMessages();
 
 	const queries = useMemo(
 		() =>
@@ -230,14 +164,18 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 	//
 	// Gated on the APP's own version, not on `verdict.current`. Core answers about
 	// ITSELF, and on macOS `ryu-core` is a separately-downloaded binary under
-	// `~/.ryu/bin` — one left behind at an older version made this row a permanent
+	// `~/.ryu/bin`, one left behind at an older version made this row a permanent
 	// "Ryu app 0.0.14 → 0.1.3" that could never clear: its apply reaches
 	// `installUpdate`, the Tauri updater correctly finds nothing newer than the
 	// running 0.1.3 bundle, and the user gets a manual-download toast instead.
+	//
+	// That gate is LOCAL-only. A remote node updates itself through
+	// `POST /api/update/apply`, so its own verdict is the truth there: a remote
+	// Core on 0.1.0 viewed from an app already on 0.1.3 still needs the update.
 	const appVerdict = appQ.data;
 	if (
-		appVerdict?.update_available &&
-		releaseIsNewerThanApp(appVersionQ.data, appVerdict.latest)
+		appVerdict &&
+		showsAppUpdateRow(appVerdict, isLocalNode(node), appVersionQ.data)
 	) {
 		updates.push({
 			key: "app:ryu",
@@ -251,13 +189,13 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 		});
 	}
 
-	// Agents (npm/npx registry agents) — behind_latest on the agent CLI.
+	// Agents (npm/npx registry agents), behind_latest on the agent CLI.
 	//
 	// Deliberately NOT on the bridge. An ACP bridge is spawned as `npx -y <pkg>@latest`,
 	// so npx re-resolves it on every launch: it is never a thing the user can be
 	// behind on, and there is no action that would clear such a row. Its "installed"
 	// side is itself a `@latest` probe, so the pair measures nothing but the skew
-	// between that live resolve and Core's cached npm latest — which produced a row
+	// between that live resolve and Core's cached npm latest, which produced a row
 	// with no version text (the text comes from the CLI pair, null here) that no
 	// press of Update could ever remove.
 	for (const entry of agentQ.data ?? []) {
@@ -273,11 +211,11 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 		}
 	}
 
-	// Engines / tools / voice / media — installed and trailing the catalog latest.
+	// Engines / tools / voice / media, installed and trailing the catalog latest.
 	for (const item of catalogQ.data ?? []) {
 		// Agent-category sidecars (e.g. zeroclaw/openclaw) are updated through the
 		// agents catalog source above (runAgentUpdate), not the sidecar reinstall
-		// path — skip them here so their apply hits the right endpoint and they
+		// path, skip them here so their apply hits the right endpoint and they
 		// don't collide keys with the agents source.
 		if (item.category === "agent") {
 			continue;
@@ -300,15 +238,18 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 		}
 	}
 
-	// Plugins — join installed apps (installedVersion) with the catalog (version).
+	// Plugins: join installed apps (installedVersion) with the catalog (version).
+	//
+	// Semver, within the installed build's channel. A plain `!==` offered
+	// downgrades (a stale catalog) and cross-channel "updates", a plugin on a
+	// beta train against the stable catalog version, that Core's channel-scoped
+	// apply resolves to a no-op, so the row could never clear.
 	const installedById = new Map((appsQ.data ?? []).map((a) => [a.id, a]));
 	for (const entry of pluginCatalogQ.data ?? []) {
 		const installed = installedById.get(entry.id);
 		if (
 			installed?.installed &&
-			installed.installedVersion &&
-			entry.version &&
-			installed.installedVersion !== entry.version
+			pluginHasUpdate(installed.installedVersion, entry.version)
 		) {
 			updates.push({
 				key: `plugin:${entry.id}`,
@@ -321,7 +262,7 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 		}
 	}
 
-	// Models — an installed GGUF whose on-disk file size trails the Hub's current
+	// Models: an installed GGUF whose on-disk file size trails the Hub's current
 	// upload (Core computes this; see /api/models/updates). Apply re-downloads the
 	// file through the download center.
 	for (const entry of modelQ.data ?? []) {
@@ -336,7 +277,7 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 		});
 	}
 
-	// Skills — installed skill whose local SKILL.md differs from upstream. Apply
+	// Skills: installed skill whose local SKILL.md differs from upstream. Apply
 	// re-installs the package (overwrites SKILL.md).
 	for (const entry of skillQ.data ?? []) {
 		updates.push({
@@ -344,12 +285,14 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 			kind: "skill",
 			id: entry.id,
 			name: entry.name,
+			slug: entry.slug,
 			currentVersion: null,
 			latestVersion: null,
+			source: entry.source,
 		});
 	}
 
-	// MCP — installed catalog server whose recorded version trails the registry.
+	// MCP: installed catalog server whose recorded version trails the registry.
 	// Apply force-reinstalls the server (preserving enabled state + env).
 	for (const entry of mcpQ.data ?? []) {
 		updates.push({
@@ -359,6 +302,7 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 			name: entry.name,
 			currentVersion: entry.currentVersion,
 			latestVersion: entry.latestVersion,
+			source: entry.source ?? undefined,
 		});
 	}
 
@@ -371,13 +315,14 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 						return { detail: "Already on the latest release.", silent: false };
 					}
 					// Which updater is correct depends on whether this node is the one
-					// the app is bundled with — `applyReleaseUpdate` owns that call.
+					// the app is bundled with, `applyReleaseUpdate` owns that call.
 					// A null message means the native updater took over and is already
 					// reporting its own progress.
 					const message = await applyReleaseUpdate(
 						target,
 						node,
-						update.appVerdict
+						update.appVerdict,
+						tl
 					);
 					return { detail: message, silent: message === null };
 				}
@@ -391,14 +336,19 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 						// Reporting the latter as up-to-date is what made the row look
 						// stuck: the version never moved and the toast said it had.
 						return {
-							detail: res.hint ?? `${update.name} is already up to date.`,
+							detail:
+								res.hint ??
+								tl("{name} is already up to date.", { name: update.name }),
 							silent: false,
 						};
 					}
 					return {
 						detail: res.installedVersion
-							? `${update.name} updated to ${res.installedVersion}.`
-							: `${update.name} updated.`,
+							? tl("{name} updated to {installedVersion}.", {
+									name: update.name,
+									installedVersion: res.installedVersion,
+								})
+							: tl("{name} updated.", { name: update.name }),
 						silent: false,
 					};
 				}
@@ -406,8 +356,11 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 					const res = await updateInstalledPlugin(target, update.id);
 					return {
 						detail: res.version
-							? `${update.name} updated to ${res.version}.`
-							: `${update.name} updated.`,
+							? tl("{name} updated to {version}.", {
+									name: update.name,
+									version: res.version,
+								})
+							: tl("{name} updated.", { name: update.name }),
 						silent: false,
 					};
 				}
@@ -430,7 +383,9 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 					// Core installs in the background and streams bytes through the
 					// download center, so this resolves at the START of the work.
 					return {
-						detail: `Downloading ${update.name} — progress is in Downloads.`,
+						detail: tl("Downloading {name} — progress is in Downloads.", {
+							name: update.name,
+						}),
 						silent: false,
 					};
 				}
@@ -446,17 +401,27 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 						update.model.file
 					);
 					return {
-						detail: `Downloading ${update.name} — progress is in Downloads.`,
+						detail: tl("Downloading {name} — progress is in Downloads.", {
+							name: update.name,
+						}),
 						silent: false,
 					};
 				}
 				case "skill": {
-					await installSkill(target, update.id);
-					return { detail: `${update.name} updated.`, silent: false };
+					// Apply on the source that found the update, not the active one.
+					await installSkill(target, update.id, update.source);
+					return {
+						detail: tl("{name} updated.", { name: update.name }),
+						silent: false,
+					};
 				}
 				case "mcp": {
-					await installMcpServer(target, update.id, true);
-					return { detail: `${update.name} updated.`, silent: false };
+					// Apply on the registry the check ran against, not the active one.
+					await installMcpServer(target, update.id, true, update.source);
+					return {
+						detail: tl("{name} updated.", { name: update.name }),
+						silent: false,
+					};
 				}
 				default:
 					throw new Error(`Updating ${update.kind} is not supported yet`);
@@ -470,62 +435,20 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 				return;
 			}
 			sileo.success({
-				title: `Updating ${update.name}`,
+				title: tl("Updating {name}", { name: update.name }),
 				description: outcome.detail ?? undefined,
 				duration: 4000,
 			});
 		},
 		onError: (err, update) => {
 			sileo.error({
-				title: `Couldn't update ${update.name}`,
+				title: tl("Couldn't update {name}", { name: update.name }),
 				description: err instanceof Error ? err.message : String(err),
 				duration: null,
 			});
 		},
 		onSettled: (_data, _err, update) => {
-			// Revalidate the source that owned this update so the row clears once
-			// the new version is installed.
-			const invalidate = (key: readonly unknown[]) =>
-				Promise.resolve(qc.invalidateQueries({ queryKey: key })).catch(
-					() => undefined
-				);
-			// Kinds Core installs in the BACKGROUND resolve their request the moment
-			// the work is queued, so an immediate refetch still reports the old
-			// version and the row stays put looking like nothing happened. Re-check
-			// on a short ladder: the first pass catches the "installing" state (which
-			// drops the row), the later ones catch the finished version.
-			const recheck = (key: readonly unknown[]) => {
-				invalidate(key);
-				for (const delayMs of BACKGROUND_RECHECK_MS) {
-					setTimeout(() => invalidate(key), delayMs);
-				}
-			};
-			switch (update.kind) {
-				case "app":
-					invalidate(APP_KEY(url));
-					break;
-				case "agent":
-					invalidate(AGENT_CATALOG_KEY(url));
-					// The Agents page's per-row control reads a DIFFERENT key, so
-					// without this it kept offering an update already applied here.
-					invalidate(["agent-update", url, update.id]);
-					break;
-				case "plugin":
-					invalidate(APPS_KEY(url));
-					invalidate(PLUGINS_CATALOG_KEY(url));
-					break;
-				case "model":
-					recheck(MODEL_UPDATES_KEY(url));
-					break;
-				case "skill":
-					invalidate(SKILL_UPDATES_KEY(url));
-					break;
-				case "mcp":
-					invalidate(MCP_UPDATES_KEY(url));
-					break;
-				default:
-					recheck(SIDECAR_CATALOG_KEY(url));
-			}
+			invalidateAfterApply(qc, url, update);
 		},
 	});
 
@@ -547,6 +470,7 @@ export function useAvailableUpdates(): UseAvailableUpdatesResult {
 			SKILL_UPDATES_KEY,
 			MCP_UPDATES_KEY,
 		]) {
+			// A failed refetch lands in that source query's own error state.
 			Promise.resolve(qc.invalidateQueries({ queryKey: q(url) })).catch(
 				() => undefined
 			);

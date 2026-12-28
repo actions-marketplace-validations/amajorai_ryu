@@ -1,5 +1,5 @@
 // The typed model behind the composer's "@" mention system. A Mention is a typed
-// reference the user drops into the chat composer — an agent, app, human,
+// reference the user drops into the chat composer, an agent, app, human,
 // team, space, skill, MCP server, project folder, connected integration, or
 // installed plugin.
 
@@ -38,6 +38,7 @@ export interface MentionSourceItem {
 	id: string;
 	name: string;
 	ownerId?: string;
+	resourceUri?: string;
 	target?: MentionTarget;
 	visualIcon?: ReactNode;
 }
@@ -52,8 +53,11 @@ export interface MentionItem {
 	/** Stable id: agent id, team id, space id, folder path, plugin id, … */
 	id: string;
 	kind: MentionKind;
-	/** Display label — also the text inserted for entity mentions. */
+	/** Display label: also the text inserted for entity mentions. */
 	label: string;
+	/** Owning app or plugin for app-contributed rows. */
+	ownerId?: string;
+	resourceUri?: string;
 	/** Host route for app rows, Space pages, and other navigable resources. */
 	target?: MentionTarget;
 	/** App-owned artwork, kept as a node so hosts can reuse their canonical icon. */

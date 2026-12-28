@@ -1,4 +1,4 @@
-/** API origin — vite.config.ts injects prod vs dev values at build/dev time. */
+/** API origin: vite.config.ts injects prod vs dev values at build/dev time. */
 export const BACKEND_URL =
 	import.meta.env.VITE_APP_BACKEND_URL ?? "http://localhost:3000";
 
@@ -6,6 +6,8 @@ export const BACKEND_URL =
 export const FRONTEND_URL =
 	import.meta.env.VITE_APP_FRONTEND_URL ?? "http://localhost:3001";
 
-/** In-app links to the web dashboard (gateway, connections, onboarding). */
-export const WEB_URL =
-	import.meta.env.VITE_APP_WEB_URL ?? "http://localhost:3001";
+/** In-app links to the web dashboard (gateway, connections, onboarding): the same origin. */
+export const WEB_URL = FRONTEND_URL;
+
+/** Documentation site. The guides live on their own host, not under FRONTEND_URL. */
+export const DOCS_URL = "https://docs.ryuhq.com";

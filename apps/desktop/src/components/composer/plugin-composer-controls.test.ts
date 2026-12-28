@@ -5,7 +5,7 @@
 //     and every one of them must still reach the "+" menu);
 //   - each newer type reaches the seam it is documented to render in, honouring
 //     `placement` and `order`;
-//   - an unknown/malformed control is SKIPPED silently — a composer that throws
+//   - an unknown/malformed control is SKIPPED silently, a composer that throws
 //     because an app shipped a control this build predates is the failure mode
 //     the open `type` string exists to prevent.
 
@@ -19,11 +19,14 @@ import {
 	composerSelectValue,
 	isComposerPluginSectionKey,
 	isKnownComposerControl,
-	type KnownComposerControl,
 	partitionComposerControls,
 	sortComposerControls,
 } from "./plugin-composer-controls.ts";
 
+function control(): PluginComposerControl & { type: "toggle" };
+function control<const TOverride extends Partial<PluginComposerControl>>(
+	over: TOverride
+): PluginComposerControl & TOverride;
 function control(
 	over: Partial<PluginComposerControl> = {}
 ): PluginComposerControl {
@@ -86,33 +89,17 @@ describe("validation", () => {
 describe("placement", () => {
 	test("an explicit placement wins", () => {
 		expect(
-			composerControlPlacement(
-				control({ type: "chip", placement: "menu" }) as KnownComposerControl
-			)
+			composerControlPlacement(control({ type: "chip", placement: "menu" }))
 		).toBe("menu");
 		expect(
-			composerControlPlacement(
-				control({ type: "select", placement: "bar" }) as KnownComposerControl
-			)
+			composerControlPlacement(control({ type: "select", placement: "bar" }))
 		).toBe("bar");
 	});
 
 	test("chips and actions default to the composer bar, selects to the menu", () => {
-		expect(
-			composerControlPlacement(
-				control({ type: "chip" }) as KnownComposerControl
-			)
-		).toBe("bar");
-		expect(
-			composerControlPlacement(
-				control({ type: "action" }) as KnownComposerControl
-			)
-		).toBe("bar");
-		expect(
-			composerControlPlacement(
-				control({ type: "select" }) as KnownComposerControl
-			)
-		).toBe("menu");
+		expect(composerControlPlacement(control({ type: "chip" }))).toBe("bar");
+		expect(composerControlPlacement(control({ type: "action" }))).toBe("bar");
+		expect(composerControlPlacement(control({ type: "select" }))).toBe("menu");
 	});
 });
 
@@ -199,7 +186,7 @@ describe("select values", () => {
 			// Malformed: unpickable / unreadable, so it is dropped.
 			{ value: "", label: "Broken" },
 		],
-	}) as KnownComposerControl;
+	});
 
 	test("drops unusable options", () => {
 		expect(composerSelectOptions(select).map((o) => o.value)).toEqual([
@@ -225,7 +212,7 @@ describe("select values", () => {
 				{ value: "fast", label: "Fast" },
 				{ value: "thorough", label: "Thorough" },
 			],
-		}) as KnownComposerControl;
+		});
 		expect(composerSelectValue(noDefault, {})).toBe("fast");
 	});
 
@@ -233,13 +220,13 @@ describe("select values", () => {
 		const empty = control({
 			type: "select",
 			flag: "mode",
-		}) as KnownComposerControl;
+		});
 		expect(composerSelectValue(empty, {})).toBeUndefined();
 	});
 });
 
 // The composer trigger summarises the sections it opens, but NOT the contributed
-// ones — an app's mode picker stays in the popover instead of
+// ones, an app's mode picker stays in the popover instead of
 // spending a permanent segment on a bar that is already narrow at compact density.
 // The section key is the whole discriminator, so it is asserted from both ends:
 // the builder and the predicate must agree, or the filter silently stops matching

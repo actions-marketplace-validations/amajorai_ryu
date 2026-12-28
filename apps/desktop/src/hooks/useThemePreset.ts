@@ -10,21 +10,21 @@ import {
 	applyScale as applyScaleDom,
 	applySpacing as applySpacingDom,
 	applyVariant as applyVariantDom,
+	COMFORTABLE_SPACING,
 	clearCardSpacing as clearCardSpacingDom,
 	clearVariant,
 	DEFAULT_RADIUS as DEFAULT_THEME_RADIUS,
 	isDarkMode,
-} from "@ryu/ui/theme/apply";
+} from "@ryu/ui/theme/apply.ts";
 import {
 	DEFAULT_CARD_SPACING as DEFAULT_THEME_CARD_SPACING,
 	DEFAULT_THEME_MODE,
 	DEFAULT_SCALE as DEFAULT_THEME_SCALE,
-	DEFAULT_SPACING as DEFAULT_THEME_SPACING,
 	THEME_APPEARANCE_CHANGE_EVENT,
 	THEME_PREFS_VERSION,
 	type ThemeMode,
 	type ThemePrefs,
-} from "@ryu/ui/theme/prefs";
+} from "@ryu/ui/theme/prefs.ts";
 import { useTheme } from "next-themes";
 import { useEffect } from "react";
 import { toTarget } from "@/src/lib/api/client.ts";
@@ -32,14 +32,17 @@ import { setThemePrefs } from "@/src/lib/api/preferences.ts";
 import {
 	type CustomTokens,
 	customTokensToVariant,
-	DEFAULT_DARK_ID,
-	DEFAULT_LIGHT_ID,
-	findVariant,
 	loadCustomThemes,
 	loadPluginThemes,
 	STORAGE_KEYS,
 	type ThemeVariant,
 } from "@/src/lib/themes/presets.ts";
+import {
+	activeVariant,
+	overrideCoversMode,
+	userPresetId,
+	useThemeOverride,
+} from "@/src/lib/themes/theme-override.ts";
 import { useNodeStore } from "@/src/store/useNodeStore.ts";
 
 export const DEFAULT_RADIUS = DEFAULT_THEME_RADIUS;
@@ -63,7 +66,9 @@ export function applyWindowRadius(radius: number) {
 }
 // Base unit (in rem) all Tailwind v4 spacing utilities derive from. Mirrors the
 // `--spacing` value in apps/desktop/src/index.css; acts as a global UI zoom.
-export const DEFAULT_SPACING = DEFAULT_THEME_SPACING;
+// The comfortable density (0.25rem) is the default; a user who chose a value,
+// including the compact 0.24rem, keeps it.
+export const DEFAULT_SPACING = COMFORTABLE_SPACING;
 // True browser-style UI scale (Chrome/Electron zoom). Applied as the CSS `zoom`
 // property on the root element, so it scales EVERYTHING — text, spacing, images,
 // canvas — with reflow, unlike `--spacing` which only rescales spacing-derived
@@ -145,10 +150,9 @@ function buildThemePrefs(localeOverride?: string): ThemePrefs {
 	return {
 		version: THEME_PREFS_VERSION,
 		mode,
-		lightPreset:
-			localStorage.getItem(STORAGE_KEYS.lightPreset) ?? DEFAULT_LIGHT_ID,
-		darkPreset:
-			localStorage.getItem(STORAGE_KEYS.darkPreset) ?? DEFAULT_DARK_ID,
+		// The user's own presets, never an interface's temporary colour theme.
+		lightPreset: userPresetId(false),
+		darkPreset: userPresetId(true),
 		contrast: currentContrast(),
 		radius: Number(localStorage.getItem(STORAGE_KEYS.radius) ?? DEFAULT_RADIUS),
 		spacing: Number(
@@ -168,9 +172,9 @@ function buildThemePrefs(localeOverride?: string): ThemePrefs {
 		timezone: effectiveTimeZone(),
 		locale:
 			localeOverride ??
-			(typeof document !== "undefined" && document.documentElement.lang
+			(globalThis.document !== undefined && document.documentElement.lang
 				? document.documentElement.lang
-				: typeof navigator === "undefined"
+				: globalThis.navigator === undefined
 					? undefined
 					: navigator.language),
 		// The island resolves the selected preset id against this list alone, so it
@@ -204,10 +208,6 @@ function applyFonts(uiFont: string, headingFont: string, codeFont: string) {
 }
 
 export function initTheme() {
-	const lightId =
-		localStorage.getItem(STORAGE_KEYS.lightPreset) ?? DEFAULT_LIGHT_ID;
-	const darkId =
-		localStorage.getItem(STORAGE_KEYS.darkPreset) ?? DEFAULT_DARK_ID;
 	const uiFont = localStorage.getItem(STORAGE_KEYS.uiFont) ?? UI_FONTS[0].value;
 	const headingFont =
 		localStorage.getItem(STORAGE_KEYS.headingFont) ?? HEADING_FONTS[0].value;
@@ -227,11 +227,6 @@ export function initTheme() {
 		localStorage.getItem(STORAGE_KEYS.chatWidth) ?? DEFAULT_CHAT_WIDTH
 	);
 
-	const variant = findVariant(storedIsDark() ? darkId : lightId);
-	if (variant) {
-		applyVariant(variant);
-	}
-
 	applyFonts(uiFont, headingFont, codeFont);
 	document.documentElement.style.setProperty("--radius", `${radius}rem`);
 	applyWindowRadius(radius);
@@ -249,26 +244,30 @@ export function initTheme() {
 		`${chatWidth}px`
 	);
 	document.documentElement.classList.remove("high-contrast");
+	// Last, so a theme's own --radius / --font-* tokens win over the settings
+	// above and give them back when the theme changes.
+	const variant = activeVariant(storedIsDark());
+	if (variant) {
+		applyVariant(variant);
+	}
 }
 
 export function useThemePreset() {
 	const { theme, resolvedTheme } = useTheme();
 	const { locale } = useI18n();
+	// An active interface's colour theme repaints when it starts or ends.
+	const override = useThemeOverride();
 
 	useEffect(() => {
-		const lightId =
-			localStorage.getItem(STORAGE_KEYS.lightPreset) ?? DEFAULT_LIGHT_ID;
-		const darkId =
-			localStorage.getItem(STORAGE_KEYS.darkPreset) ?? DEFAULT_DARK_ID;
 		const dark = isDarkMode(theme, resolvedTheme);
-		const variant = findVariant(dark ? darkId : lightId);
+		const variant = activeVariant(dark, override);
 		if (variant) {
 			applyVariant(variant);
 		} else {
 			clearVariant();
 		}
 		publishThemePrefs(locale);
-	}, [locale, resolvedTheme, theme]);
+	}, [locale, override, resolvedTheme, theme]);
 
 	useEffect(() => {
 		const publish = () => publishThemePrefs();
@@ -291,21 +290,19 @@ export function useThemePreset() {
  * Core so the island companion re-resolves against the same list.
  */
 export function reapplyActivePreset() {
-	const id =
-		localStorage.getItem(
-			storedIsDark() ? STORAGE_KEYS.darkPreset : STORAGE_KEYS.lightPreset
-		) ?? (storedIsDark() ? DEFAULT_DARK_ID : DEFAULT_LIGHT_ID);
-	const variant = findVariant(id);
+	const variant = activeVariant(storedIsDark());
 	if (variant) {
 		applyVariant(variant);
 	}
 	publishThemePrefs();
 }
 
+// A pick made while an interface's colour theme covers that mode is saved but
+// not painted; it shows once the interface is left.
 export function setLightPreset(id: string) {
 	localStorage.setItem(STORAGE_KEYS.lightPreset, id);
 	if (!storedIsDark()) {
-		const variant = findVariant(id);
+		const variant = activeVariant(false);
 		if (variant) {
 			applyVariant(variant);
 		}
@@ -316,7 +313,7 @@ export function setLightPreset(id: string) {
 export function setDarkPreset(id: string) {
 	localStorage.setItem(STORAGE_KEYS.darkPreset, id);
 	if (storedIsDark()) {
-		const variant = findVariant(id);
+		const variant = activeVariant(true);
 		if (variant) {
 			applyVariant(variant);
 		}
@@ -328,7 +325,12 @@ export function applyCustomTokensLive(
 	mode: "light" | "dark",
 	tokens: CustomTokens
 ) {
-	if ((mode === "dark") !== storedIsDark()) {
+	// Like a preset pick, an edit under an interface's colour theme is not
+	// painted over it; the user's theme shows once the interface is left.
+	if (
+		(mode === "dark") !== storedIsDark() ||
+		overrideCoversMode(mode === "dark")
+	) {
 		return;
 	}
 	const variant = customTokensToVariant("_preview", "_preview", mode, tokens);
@@ -379,9 +381,12 @@ export function setChatWidth(value: number) {
 }
 
 export const SIDEBAR_WIDTH_KEY = "ryu:sidebar-width";
-export const DEFAULT_SIDEBAR_WIDTH = 360;
-export const MIN_SIDEBAR_WIDTH = 180;
-export const MAX_SIDEBAR_WIDTH = 480;
+// A 260px default keeps the sidebar a quiet column beside the content. A width
+// the user stored earlier stays in storage untouched; it is only clamped to
+// this range when it is next written.
+export const DEFAULT_SIDEBAR_WIDTH = 260;
+export const MIN_SIDEBAR_WIDTH = 220;
+export const MAX_SIDEBAR_WIDTH = 400;
 
 export function setSidebarWidthSetting(value: number) {
 	const clamped = Math.max(
@@ -418,13 +423,21 @@ export const UI_FONTS = [
 	{ label: "System UI", value: "system-ui, -apple-system, sans-serif" },
 ] as const;
 
+// Chrome uses one sans: headings default to the UI font (Inter) so dialog,
+// card and sheet titles match the body. Geist stays available as a choice.
 export const HEADING_FONTS = [
-	{ label: "Geist", value: '"Geist Variable", "Geist", sans-serif' },
 	{ label: "Inter", value: '"Inter Variable", "Inter", sans-serif' },
+	{ label: "Geist", value: '"Geist Variable", "Geist", sans-serif' },
 	{ label: "System UI", value: "system-ui, -apple-system, sans-serif" },
 ] as const;
 
+// One monospace: code defaults to Geist Mono, the same face `font-mono` uses
+// for IDs and tabular numbers, so code and numbers never mix two monospaces.
 export const CODE_FONTS = [
+	{
+		label: "Geist Mono",
+		value: '"Geist Mono Variable", "Geist Mono", ui-monospace, monospace',
+	},
 	{
 		label: "System Mono",
 		value:

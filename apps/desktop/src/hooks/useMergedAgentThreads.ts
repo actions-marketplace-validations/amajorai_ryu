@@ -16,6 +16,7 @@
 // (`droppedThreads` / `truncatedThreads`) so the UI can say what it left out
 // rather than implying the scroll is complete.
 
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import { useEffect, useMemo, useState } from "react";
 import { useChatHistoryContext } from "@/src/contexts/ChatHistoryContext.tsx";
 import { conversationParticipantIds } from "@/src/lib/agent-conversation-groups.ts";
@@ -27,7 +28,7 @@ export const MERGED_THREAD_LIMIT = 5;
 export const MERGED_MESSAGES_PER_THREAD = 40;
 
 /** Prefix marking a message that came from a thread other than the live one.
- *  Every per-message action checks for it — see `isMergedHistoryId`. */
+ *  Every per-message action checks for it, see `isMergedHistoryId`. */
 const MERGED_ID_PREFIX = "merged:";
 
 /** True when this id belongs to prepended history rather than the live thread.
@@ -43,7 +44,7 @@ export function mergedHistorySource(id: string): string | null {
 	if (!isMergedHistoryId(id)) {
 		return null;
 	}
-	// `merged:<conversationId>:<messageId>` — conversation ids are uuids, so the
+	// `merged:<conversationId>:<messageId>`: conversation ids are uuids, so the
 	// second segment is unambiguous.
 	return id.slice(MERGED_ID_PREFIX.length).split(":")[0] ?? null;
 }
@@ -98,23 +99,29 @@ export function useAgentThreads(agentId: string | null): Conversation[] {
  *
  *  The caps ride along in the heading, because a stitched scroll that silently
  *  stops short reads as "this is everything" when it is not. */
-function threadHeading({
-	droppedThreads,
-	title,
-	truncated,
-}: {
-	droppedThreads: number;
-	title: string;
-	truncated: boolean;
-}): string {
+export function threadHeading(
+	{
+		droppedThreads,
+		title,
+		truncated,
+	}: {
+		droppedThreads: number;
+		title: string;
+		truncated: boolean;
+	},
+	tl: LiteralMessage
+): string {
 	const notes: string[] = [];
 	if (droppedThreads > 0) {
 		notes.push(
-			`${droppedThreads} older thread${droppedThreads === 1 ? "" : "s"} not shown`
+			tl(
+				"{count, plural, one {# older thread not shown} other {# older threads not shown}}",
+				{ count: droppedThreads }
+			)
 		);
 	}
 	if (truncated) {
-		notes.push("earlier messages in this thread not shown");
+		notes.push(tl("earlier messages in this thread not shown"));
 	}
 	return notes.length > 0
 		? `**${title}** · _${notes.join(" · ")}_`
@@ -146,7 +153,7 @@ interface LoadedThread {
 /**
  * Shared empty value so "no older threads" always has the SAME identity. A fresh
  * `[]` from the reset path below commits a state change on every run of the
- * effect (`Object.is([], [])` is false), which schedules another render — the
+ * effect (`Object.is([], [])` is false), which schedules another render, the
  * exact shape that becomes an unbounded synchronous loop ("Maximum update depth
  * exceeded") the moment one of the effect's dependencies stops being stable.
  */
@@ -155,7 +162,7 @@ const NO_THREADS: LoadedThread[] = [];
 /**
  * Load the read-only history that sits above the live thread in the merged view.
  *
- * `liveConversationId` is excluded — that thread is rendered live by `useChat`,
+ * `liveConversationId` is excluded: that thread is rendered live by `useChat`,
  * and duplicating it here would show every message twice.
  */
 export function useMergedAgentThreads({
@@ -167,6 +174,7 @@ export function useMergedAgentThreads({
 	enabled: boolean;
 	liveConversationId: string | null;
 }): MergedAgentThreads {
+	const tl = useLiteralMessages();
 	const { loadMessages } = useChatHistoryContext();
 	const threads = useAgentThreads(agentId);
 	const [loaded, setLoaded] = useState<LoadedThread[]>(NO_THREADS);
@@ -200,7 +208,7 @@ export function useMergedAgentThreads({
 				loadMessages(id)
 					.then((history) => ({ id, history }))
 					// One unreadable thread must not blank the whole scroll.
-					.catch(() => ({ id, history: [] as Message[] }))
+					.catch(() => ({ id, history: [] }))
 			)
 		)
 			.then((results) => {
@@ -232,7 +240,7 @@ export function useMergedAgentThreads({
 		}
 		// Oldest thread first, so the scroll reads forwards in time and the live
 		// thread lands at the bottom where the composer is. (Selecting an OLDER
-		// thread as live therefore puts newer ones above it — deliberate: the
+		// thread as live therefore puts newer ones above it, deliberate: the
 		// thread you are writing into belongs next to the composer.)
 		const ordered = [...loaded].reverse();
 		const out: MergedHistoryMessage[] = [];
@@ -242,20 +250,23 @@ export function useMergedAgentThreads({
 				continue;
 			}
 			const kept = history.slice(-MERGED_MESSAGES_PER_THREAD);
-			const heading = threadHeading({
-				// The "older threads not shown" count belongs on the topmost block —
-				// that is where the scroll actually ends.
-				droppedThreads: first ? droppedThreads : 0,
-				title: titleOf.get(id) ?? "Earlier",
-				truncated: history.length > kept.length,
-			});
+			const heading = threadHeading(
+				{
+					// The "older threads not shown" count belongs on the topmost block:
+					// that is where the scroll actually ends.
+					droppedThreads: first ? droppedThreads : 0,
+					title: titleOf.get(id) ?? tl("Earlier"),
+					truncated: history.length > kept.length,
+				},
+				tl
+			);
 			first = false;
 			out.push(
 				...kept.map((m, i) => toHistoryMessage(id, m, i === 0 ? heading : null))
 			);
 		}
 		return out;
-	}, [enabled, loaded, titleOf, droppedThreads]);
+	}, [enabled, loaded, titleOf, droppedThreads, tl]);
 
 	const truncatedThreads = loaded.filter(
 		(t) => t.history.length > MERGED_MESSAGES_PER_THREAD

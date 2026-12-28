@@ -1,12 +1,16 @@
+import type {
+	ImageGenerationPartData,
+	VideoGenerationPartData,
+} from "@ryu/blocks/desktop/agent-elements/message-list.tsx";
 // Standalone browser story for the INLINE MEDIA GENERATION surfaces in the real
-// transcript — `data-image-generation` and `data-video-generation` parts, drawn
+// transcript, `data-image-generation` and `data-video-generation` parts, drawn
 // by `AssistantGeneratedImage` / `AssistantGeneratedVideo` in
 // `packages/blocks/src/desktop/agent-elements/message-list.tsx` on top of
 // `@ryu/ui/components/motion/{image,video}-generation.tsx`.
 //
 // Why this exists: until now video had no generation component at all (it fell
 // through to a "Download attachment (video/mp4)" anchor), and NEITHER media type
-// had a retry — a failed generation was a dead end on screen. Both halves are
+// had a retry, a failed generation was a dead end on screen. Both halves are
 // only observable through the transcript, because the retry affordance is
 // rendered by the component but WIRED by the surface: the part carries the
 // prompt, MessageList turns it into a call, and the producer re-runs the
@@ -20,7 +24,7 @@
 //     rather than the download-link fallback.
 //
 // The story stands in for Core: `onRetryGeneration` flips the named message to
-// `generating`, then settles it `complete` a beat later — the exact shape
+// `generating`, then settles it `complete` a beat later, the exact shape
 // ChatPage's `runVideoGeneration` / `runImageGeneration` produce. The settled
 // clip URL is a stub: the harness ships no encoder, so nothing here decodes, and
 // the spec asserts the state machine and the rendered element, never playback.
@@ -52,13 +56,13 @@ const ARRIVED_VIDEO_URL = "data:video/mp4;base64,AAAAHGZ0eXBpc29t";
 function generationMessage(
 	id: string,
 	type: "data-image-generation" | "data-video-generation",
-	data: Record<string, unknown>
+	data: ImageGenerationPartData | VideoGenerationPartData
 ): UIMessage {
 	return {
 		id,
 		role: "assistant",
 		parts: [{ type, data }],
-	} as unknown as UIMessage;
+	};
 }
 
 function buildTranscript(): UIMessage[] {
@@ -67,7 +71,7 @@ function buildTranscript(): UIMessage[] {
 			id: "user-video",
 			role: "user",
 			parts: [{ type: "text", text: VIDEO_PROMPT }],
-		} as UIMessage,
+		},
 		generationMessage(VIDEO_MESSAGE_ID, "data-video-generation", {
 			status: "error",
 			prompt: VIDEO_PROMPT,
@@ -77,7 +81,7 @@ function buildTranscript(): UIMessage[] {
 			id: "user-image",
 			role: "user",
 			parts: [{ type: "text", text: IMAGE_PROMPT }],
-		} as UIMessage,
+		},
 		generationMessage(IMAGE_MESSAGE_ID, "data-image-generation", {
 			status: "error",
 			prompt: IMAGE_PROMPT,
@@ -87,7 +91,7 @@ function buildTranscript(): UIMessage[] {
 			id: "arrived-clip",
 			role: "assistant",
 			parts: [{ type: "file", mediaType: "video/mp4", url: ARRIVED_VIDEO_URL }],
-		} as unknown as UIMessage,
+		},
 	];
 }
 
@@ -96,20 +100,22 @@ function Story() {
 	const [retries, setRetries] = useState(0);
 
 	// The stand-in producer. Mirrors ChatPage: rewrite the SAME assistant message
-	// in place — back to the in-flight frame first, then settled — with no second
+	// in place (back to the in-flight frame first, then settled) with no second
 	// user echo and no new bubble.
 	const handleRetryGeneration = useCallback(
 		(messageId: string, kind: "image" | "video", prompt: string) => {
 			const type =
 				kind === "video" ? "data-video-generation" : "data-image-generation";
-			const rewrite = (data: Record<string, unknown>) => {
+			const rewrite = (
+				data: ImageGenerationPartData | VideoGenerationPartData
+			) => {
 				setMessages((prev) =>
 					prev.map((message) =>
 						message.id === messageId
-							? ({
+							? {
 									...message,
 									parts: [{ type, data }],
-								} as unknown as UIMessage)
+								}
 							: message
 					)
 				);
@@ -156,4 +162,4 @@ function Story() {
 	);
 }
 
-createRoot(document.getElementById("root") as HTMLElement).render(<Story />);
+createRoot(document.getElementById("root")!).render(<Story />);

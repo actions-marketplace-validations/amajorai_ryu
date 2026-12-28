@@ -1,12 +1,13 @@
 // Unit tests for the Dependencies tab's graph resolution. The properties that
 // matter are the ones a naive walk gets wrong and the UI would then present as
-// fact: a diamond counted twice, a cycle recursing forever, and — the honesty
-// property — a host with no node to ask never being made to claim install state.
+// fact: a diamond counted twice, a cycle recursing forever, and, the honesty
+// property, a host with no node to ask never being made to claim install state.
 
 import { describe, expect, test } from "bun:test";
 import {
 	type DependencyLookup,
 	type DependencyRecord,
+	formatMinVersion,
 	resolveDependencyTree,
 	tallyDependencies,
 } from "./dependency-graph.tsx";
@@ -117,4 +118,11 @@ describe("tallyDependencies", () => {
 			total: 3,
 		});
 	});
+});
+
+test("formatMinVersion marks only bare versions as a floor", () => {
+	expect(formatMinVersion("1.2.0")).toBe("≥ 1.2.0");
+	expect(formatMinVersion("1.2")).toBe("≥ 1.2");
+	expect(formatMinVersion("^1.2")).toBe("^1.2");
+	expect(formatMinVersion(">=1.2, <2")).toBe(">=1.2, <2");
 });

@@ -90,7 +90,7 @@ describe("selectUpsellCards — investment lever (V1)", () => {
 	});
 
 	it("never surfaces a '0 hours' agent-time card for sub-hour runtime", () => {
-		// 500s crosses two second-milestones (scores high) but rounds to 0h — it
+		// 500s crosses two second-milestones (scores high) but rounds to 0h, it
 		// must NOT emit an agent-time card that reads "0 hours".
 		const cards = selectUpsellCards(
 			{ ...EMPTY, agentSeconds: 500 },
@@ -122,6 +122,45 @@ describe("selectUpsellCards — investment lever (V1)", () => {
 });
 
 describe("selectUpsellCards — friction + desire stay silent until V2", () => {
+	it("does not upsell local features from historical locked attempts", () => {
+		const cards = selectUpsellCards(
+			{
+				...EMPTY,
+				gatedAttempts: {
+					"prompt-studio": 10,
+					evals: 10,
+					graphrag: 10,
+					"companion-overlay": 10,
+					"gateway-governance-ui": 10,
+				},
+			},
+			UPSELL_WEIGHTS,
+			NOW
+		);
+		expect(cards).toEqual([]);
+	});
+
+	it("ignores historical cap hits for unlimited agents, runs, and Spaces", () => {
+		const cards = selectUpsellCards(
+			{
+				...EMPTY,
+				capHits: { maxAgents: 10, maxConcurrentRuns: 10, maxSpaces: 10 },
+			},
+			UPSELL_WEIGHTS,
+			NOW
+		);
+		expect(cards).toEqual([]);
+	});
+
+	it("ignores historical cap hits for unlimited tabs and remote nodes", () => {
+		const cards = selectUpsellCards(
+			{ ...EMPTY, capHits: { maxOpenTabs: 10, maxRemoteNodes: 10 } },
+			UPSELL_WEIGHTS,
+			NOW
+		);
+		expect(cards).toEqual([]);
+	});
+
 	it("emits no friction/desire cards when the maps are empty", () => {
 		const cards = selectUpsellCards(
 			{ ...EMPTY, agentSeconds: 7200 },
@@ -135,8 +174,8 @@ describe("selectUpsellCards — friction + desire stay silent until V2", () => {
 		const snapshot: UsageSnapshot = {
 			...EMPTY,
 			agentSeconds: 7200, // investment: ~37.2
-			capHits: { maxConcurrentRuns: 4 }, // friction: 32
-			gatedAttempts: { "fine-tuning": 3 }, // desire: 36
+			capHits: { spaceStorageLimitGb: 4 }, // friction: 32
+			gatedAttempts: { "managed-inference": 3 }, // desire: 36
 		};
 		const cards = selectUpsellCards(snapshot, UPSELL_WEIGHTS, NOW);
 		expect(cards).toHaveLength(3);
@@ -155,7 +194,7 @@ describe("selectUpsellCards — lever diversity", () => {
 			sessionCount: 1200,
 			agentSeconds: 7200,
 			requestCount: 1100,
-			capHits: { maxAgents: 2 }, // friction: 16 (below the investment trio)
+			capHits: { spaceStorageLimitGb: 2 }, // friction: 16 (below the investment trio)
 		};
 		const cards = selectUpsellCards(snapshot, UPSELL_WEIGHTS, NOW);
 		expect(cards).toHaveLength(3);
@@ -168,5 +207,46 @@ describe("selectUpsellCards — clock guard", () => {
 		expect(() =>
 			selectUpsellCards(EMPTY, UPSELL_WEIGHTS, Number.NaN)
 		).toThrow();
+	});
+});
+
+describe("selectUpsellCards — clients localize from id, metric and value", () => {
+	it("gives every lever a stable id, a metric and the raw value", () => {
+		const snapshot: UsageSnapshot = {
+			...EMPTY,
+			sessionCount: 1200,
+			agentSeconds: 7200,
+			requestCount: 1100,
+			capHits: { spaceStorageLimitGb: 3 },
+			gatedAttempts: { "managed-inference": 4 },
+		};
+		const weights = { ...UPSELL_WEIGHTS, maxCards: 10 };
+		const cards = selectUpsellCards(snapshot, weights, NOW);
+		const byId = new Map(cards.map((c) => [c.id, c]));
+		expect(byId.get("investment-conversations")).toMatchObject({
+			metric: "conversations",
+			value: 1200,
+		});
+		expect(byId.get("investment-agent-time")).toMatchObject({
+			metric: "agent-time",
+			value: 2,
+		});
+		expect(byId.get("investment-requests")).toMatchObject({
+			metric: "requests",
+			value: 1100,
+		});
+		for (const card of cards) {
+			expect(card.id).toBe(`${card.lever}-${card.metric}`);
+			expect(Number.isFinite(card.value)).toBe(true);
+		}
+	});
+
+	it("formats the English fallback headline independently of the host locale", () => {
+		const cards = selectUpsellCards(
+			{ ...EMPTY, sessionCount: 1200 },
+			UPSELL_WEIGHTS,
+			NOW
+		);
+		expect(cards[0]?.headline).toBe("You've started 1,200 conversations");
 	});
 });

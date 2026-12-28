@@ -1,0 +1,6 @@
+[data-live-activity-tint] {
+	background-color: var(--live-activity-tint);
+}
+[data-live-activity-progress] {
+	width: var(--live-activity-progress);
+}

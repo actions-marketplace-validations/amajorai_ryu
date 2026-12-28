@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import { formatMessage } from "@ryu/i18n";
 import type { UIMessage } from "ai";
 import {
 	clearUnreadMessageState,
 	createUnreadMessageState,
 	getIncomingMessageIds,
 	getUnreadMessageLabel,
+	isAtLiveEdge,
 	reconcileUnreadMessageState,
 } from "./message-list-unread.ts";
 
@@ -13,7 +15,7 @@ function message(id: string, role: "assistant" | "user"): UIMessage {
 		id,
 		role,
 		parts: [{ type: "text", text: id }],
-	} as UIMessage;
+	};
 }
 
 describe("message-list unread state", () => {
@@ -26,7 +28,11 @@ describe("message-list unread state", () => {
 				message("user-2", "user"),
 			])
 		).toEqual(["assistant-1"]);
-		expect(getUnreadMessageLabel(3)).toBe("3 new messages");
+		expect(
+			getUnreadMessageLabel(3, (source, values) =>
+				formatMessage(source, values)
+			)
+		).toBe("3 new messages");
 	});
 
 	it("counts a streamed assistant message once, not once per text update", () => {
@@ -105,5 +111,20 @@ describe("message-list unread state", () => {
 		);
 
 		expect(trimmed.unreadIds).toEqual([]);
+	});
+});
+
+describe("isAtLiveEdge", () => {
+	it("is true only when the last pixel is already in view", () => {
+		expect(
+			isAtLiveEdge({ clientHeight: 600, scrollHeight: 2909, scrollTop: 2309 })
+		).toBe(true);
+		// Sub-pixel scroll positions still count as the end.
+		expect(
+			isAtLiveEdge({ clientHeight: 600, scrollHeight: 2909, scrollTop: 2308.5 })
+		).toBe(true);
+		expect(
+			isAtLiveEdge({ clientHeight: 600, scrollHeight: 2909, scrollTop: 2100 })
+		).toBe(false);
 	});
 });

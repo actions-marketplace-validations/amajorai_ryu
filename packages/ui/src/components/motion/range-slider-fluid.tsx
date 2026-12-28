@@ -2,10 +2,22 @@
 
 // beui.dev/components/motion/range-slider
 
+import type { MotionStyle } from "motion/react";
+import type { CSSProperties } from "react";
+import css from "./range-slider-fluid.module.css";
+
+interface Inline1Style extends MotionStyle {
+	"--range-slider-fluid-1-clip-path"?: MotionStyle["clipPath"];
+	"--range-slider-fluid-1-clip-path-rtl"?: MotionStyle["clipPath"];
+}
+interface Inline2Style extends CSSProperties {
+	"--range-slider-fluid-2-color"?: CSSProperties["color"];
+}
+
 import { useContrastInk } from "@ryu/ui/hooks/use-contrast-ink.ts";
 import { type SliderOptions, useSlider } from "@ryu/ui/hooks/use-slider.ts";
-import { SPRING_GLIDE, SPRING_PRESS } from "@ryu/ui/lib/ease";
-import { cn } from "@ryu/ui/lib/utils";
+import { SPRING_GLIDE, SPRING_PRESS } from "@ryu/ui/lib/ease.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import {
 	motion,
 	useMotionTemplate,
@@ -25,9 +37,9 @@ function decimalsForStep(step: number): number {
 
 export interface FluidSliderProps extends SliderOptions {
 	className?: string;
-	/** Formats the value shown on the right. */
+	/** Formats the value shown at the inline end. */
 	format?: (value: number) => string;
-	/** Text shown on the left of the track. */
+	/** Text shown at the inline start of the track. */
 	label?: string;
 }
 
@@ -37,7 +49,7 @@ export interface FluidSliderProps extends SliderOptions {
  * fill has covered it.
  *
  * Deviation from upstream: `format` defaults to the step's own precision rather
- * than a `%` suffix, so it is a drop-in for `ElasticSlider` — every settings
+ * than a `%` suffix, so it is a drop-in for `ElasticSlider`, every settings
  * call site that passed no formatter keeps rendering the bare number it did.
  */
 export function FluidSlider({
@@ -50,7 +62,7 @@ export function FluidSlider({
 }: FluidSliderProps) {
 	const reduce = useReducedMotion();
 	// The fill is `--primary`, which the Appearance colour picker and plugin
-	// themes can set to anything — so the label that rides on top of it resolves
+	// themes can set to anything, so the label that rides on top of it resolves
 	// its ink from the live token rather than assuming light-on-brand.
 	const fillInk = useContrastInk("--primary");
 	const step = options.step ?? 1;
@@ -73,6 +85,8 @@ export function FluidSlider({
 	// left behind, and the label inside is never scaled or re-laid out.
 	const uncovered = useTransform(pos, (v) => 100 - v);
 	const clipPath = useMotionTemplate`inset(0 ${uncovered}% 0 0 round 9999px)`;
+	// The stylesheet picks this one under RTL, where the fill grows from the right.
+	const clipPathRtl = useMotionTemplate`inset(0 0 0 ${uncovered}% round 9999px)`;
 
 	const row = (
 		<>
@@ -81,6 +95,13 @@ export function FluidSlider({
 		</>
 	);
 
+	const inline1Style: Inline1Style = {
+		"--range-slider-fluid-1-clip-path": clipPath,
+		"--range-slider-fluid-1-clip-path-rtl": clipPathRtl,
+	};
+	const inline2Style: Inline2Style = {
+		"--range-slider-fluid-2-color": fillInk,
+	};
 	return (
 		<motion.div
 			{...trackProps}
@@ -95,25 +116,31 @@ export function FluidSlider({
 			data-slot="slider"
 			transition={SPRING_PRESS}
 		>
-			{/* uncovered label — sits on the muted track */}
+			{/* uncovered label: sits on the muted track */}
 			<div className="pointer-events-none absolute inset-0 flex items-center justify-between px-5 font-medium text-foreground text-sm">
 				{row}
 			</div>
 
 			{/* fill + the same label, both clipped to the value, so the text inverts
 			    as the fill covers it and lines up glyph for glyph with the copy
-			    underneath. The clip's rounded right edge is the liquid cap. */}
-			<motion.div className="absolute inset-0" style={{ clipPath }}>
+			    underneath. The clip's rounded trailing edge is the liquid cap. */}
+			<motion.div
+				className={[css.inline1, "absolute inset-0"].join(" ")}
+				style={inline1Style}
+			>
 				<div className="absolute inset-0 bg-primary" />
 				<div
-					className="pointer-events-none absolute inset-0 flex items-center justify-between px-5 font-medium text-sm"
-					style={{ color: fillInk }}
+					className={[
+						css.inline2,
+						"pointer-events-none absolute inset-0 flex items-center justify-between px-5 font-medium text-sm",
+					].join(" ")}
+					style={inline2Style}
 				>
 					{row}
 				</div>
 			</motion.div>
 
-			{/* focusable, keyboard-controlled handle surface. The ring is inset — an
+			{/* focusable, keyboard-controlled handle surface. The ring is inset, an
 			    outset one is clipped away by the track's overflow-hidden. */}
 			<button
 				type="button"

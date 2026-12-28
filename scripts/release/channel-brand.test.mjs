@@ -7,8 +7,8 @@
 //      `channel-brand.ts` mirrors. The cases below are copied from that Rust
 //      test verbatim, so a drift in any one of the three fails here.
 //   2. LABEL COVERAGE. Every channel the release train can actually produce must
-//      have a label in `release-channels.json`. A missing one does not crash —
-//      it Title-Cases the id — but it silently ships "Ryu (Stable)" instead of
+//      have a label in `release-channels.json`. A missing one does not crash,
+//      it Title-Cases the id, but it silently ships "Ryu (Stable)" instead of
 //      the intended "Ryu (Research Preview)", which is exactly the gap this
 //      whole mechanism exists to close.
 
@@ -17,7 +17,31 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { channelOfVersion, labelFor } from "./channel-brand.mjs";
+import {
+	applyLinuxBundleTargets,
+	applyProfileIdentity,
+	channelOfVersion,
+	labelFor,
+} from "./channel-brand.mjs";
+
+test("each channel bundle owns only its profile scheme and app identity", () => {
+	for (const channel of ["stable", "dev", "beta", "nightly", "canary"]) {
+		const profile = channel === "stable" ? "release" : channel;
+		const scheme = channel === "stable" ? "ryu" : `ryu-${channel}`;
+		const config = applyProfileIdentity(
+			{ plugins: { updater: { pubkey: "keep" } } },
+			channel
+		);
+		assert.equal(
+			config.identifier,
+			profile === "release"
+				? "ai.amajor.ryu.desktop"
+				: `ai.amajor.ryu.desktop.${profile}`
+		);
+		assert.deepEqual(config.plugins["deep-link"].desktop.schemes, [scheme]);
+		assert.equal(config.plugins.updater.pubkey, "keep");
+	}
+});
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..");
@@ -53,7 +77,7 @@ test("every shipping channel has a brand label", () => {
 			`bad tile colour for "${channel}"`
 		);
 	}
-	// The current stable train ships as Research Preview — the one label that is
+	// The current stable train ships as Research Preview, the one label that is
 	// NOT just a Title-Cased channel id, and the reason `labelFor` reads a table
 	// rather than deriving the name.
 	assert.equal(labelFor("stable", TABLE), "Research Preview");
@@ -69,4 +93,25 @@ test("branding never installs a CLI from the registry", () => {
 	const source = readFileSync(join(HERE, "channel-brand.mjs"), "utf8");
 	assert.doesNotMatch(source, /\bnpx\b/);
 	assert.match(source, /--no-install/);
+});
+
+test("a Linux prerelease bundles without rpm; stable and other hosts keep every target", () => {
+	const narrowed = applyLinuxBundleTargets(
+		{ bundle: { targets: "all" } },
+		"0.5.1-canary.20261101.136",
+		"linux"
+	);
+	assert.deepEqual(narrowed.bundle.targets, ["deb", "appimage"]);
+	for (const [version, platform] of [
+		["0.5.1", "linux"],
+		["0.5.1-nightly.20261101.265", "darwin"],
+		["0.5.1-canary.20261101.136", "win32"],
+	]) {
+		const config = applyLinuxBundleTargets(
+			{ bundle: { targets: "all" } },
+			version,
+			platform
+		);
+		assert.equal(config.bundle.targets, "all");
+	}
 });

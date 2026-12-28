@@ -1,9 +1,13 @@
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button";
+import { safeMediaUrl } from "@ryu/ui/lib/safe-media-url.ts";
 import { cn } from "@ryu/ui/lib/utils";
-import { IconX as X } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { FileTypeIcon } from "../file-type-icon.tsx";
 import { ImageLightbox, type LightboxImage } from "../image-lightbox.tsx";
+import { formatByteSize } from "../locale-format.ts";
 
 export interface FileAttachmentProps {
 	className?: string;
@@ -22,14 +26,40 @@ export interface FileAttachmentProps {
 	url?: string;
 }
 
-function formatFileSize(bytes: number): string {
-	if (bytes < 1024) {
-		return `${bytes} B`;
+/**
+ * Thumbnail wrapper: a real button when the image can be previewed so the
+ * lightbox opens from the keyboard too, a plain box otherwise.
+ */
+function PreviewTrigger({
+	canPreview,
+	children,
+	className,
+	filename,
+	onOpen,
+}: {
+	canPreview: boolean;
+	children: React.ReactNode;
+	className: string;
+	filename: string;
+	onOpen: (event: React.MouseEvent<HTMLElement>) => void;
+}) {
+	const tl = useLiteralMessages();
+	if (!canPreview) {
+		return <div className={className}>{children}</div>;
 	}
-	if (bytes < 1024 * 1024) {
-		return `${(bytes / 1024).toFixed(1)} KB`;
-	}
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	return (
+		<button
+			aria-label={tl("Preview {filename}", { filename })}
+			className={cn(
+				className,
+				"cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			)}
+			onClick={onOpen}
+			type="button"
+		>
+			{children}
+		</button>
+	);
 }
 
 export function FileAttachment({
@@ -44,62 +74,62 @@ export function FileAttachment({
 	display = "chip",
 	enableImagePreview = true,
 }: FileAttachmentProps) {
+	const safeUrl = safeMediaUrl(url);
+	const tl = useLiteralMessages();
 	const [isHovered, setIsHovered] = useState(false);
 	const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 	const lightboxOriginRef = useRef<HTMLElement | null>(null);
-	const isImageOnly = display === "image-only" && isImage && !!url;
-	const canPreview = Boolean(enableImagePreview && isImage && url);
+	const isImageOnly = display === "image-only" && isImage && !!safeUrl;
+	const canPreview = Boolean(enableImagePreview && isImage && safeUrl);
 
-	const openLightbox = (event: React.MouseEvent) => {
+	const openLightbox = (event: React.MouseEvent<HTMLElement>) => {
 		event.stopPropagation();
-		lightboxOriginRef.current = event.currentTarget as HTMLElement;
+		lightboxOriginRef.current = event.currentTarget;
 		setIsLightboxOpen(true);
 	};
 
 	return (
 		<div
 			className={cn(
-				"relative rounded-md bg-muted/50",
+				"relative rounded-lg bg-muted",
 				isImageOnly
 					? "flex size-24 shrink-0 items-center justify-center rounded-xl p-1"
-					: "flex min-w-[120px] max-w-[200px] items-center gap-2 py-1 pr-2 pl-1",
+					: "flex min-w-[120px] max-w-[200px] items-center gap-2 py-1 ps-1 pe-2",
 				className
 			)}
 			onMouseEnter={() => setIsHovered(true)}
 			onMouseLeave={() => setIsHovered(false)}
 		>
 			{isImageOnly ? (
-				<div
-					className={cn(
-						"size-full shrink-0 overflow-hidden rounded-lg",
-						canPreview && "cursor-pointer"
-					)}
-					onClick={canPreview ? openLightbox : undefined}
+				<PreviewTrigger
+					canPreview={canPreview}
+					className="size-full shrink-0 overflow-hidden rounded-lg"
+					filename={filename}
+					onOpen={openLightbox}
 				>
 					<img
 						alt={filename}
 						className="h-full w-full object-cover"
-						src={url}
+						src={safeUrl ?? undefined}
 					/>
-				</div>
+				</PreviewTrigger>
 			) : (
 				<>
-					{isImage && url ? (
-						<div
-							className={cn(
-								"w-8 shrink-0 self-stretch overflow-hidden rounded-sm",
-								canPreview && "cursor-pointer"
-							)}
-							onClick={canPreview ? openLightbox : undefined}
+					{isImage && safeUrl ? (
+						<PreviewTrigger
+							canPreview={canPreview}
+							className="w-8 shrink-0 self-stretch overflow-hidden rounded-lg"
+							filename={filename}
+							onOpen={openLightbox}
 						>
 							<img
 								alt={filename}
 								className="aspect-square h-full w-full object-cover"
-								src={url}
+								src={safeUrl}
 							/>
-						</div>
+						</PreviewTrigger>
 					) : (
-						<div className="flex w-8 shrink-0 items-center justify-center self-stretch rounded-sm bg-muted">
+						<div className="flex w-8 shrink-0 items-center justify-center self-stretch rounded-lg bg-background">
 							<FileTypeIcon className="size-4" path={filename} />
 						</div>
 					)}
@@ -112,8 +142,8 @@ export function FileAttachment({
 							{filename}
 						</span>
 						{size !== undefined && (
-							<span className="text-[10px] text-muted-foreground">
-								{formatFileSize(size)}
+							<span className="text-muted-foreground text-xs">
+								{formatByteSize(size)}
 							</span>
 						)}
 					</div>
@@ -122,10 +152,11 @@ export function FileAttachment({
 
 			{onRemove && (
 				<Button
-					className={cn(
-						"absolute -top-1.5 -right-1.5 z-10 size-4 rounded-full text-muted-foreground hover:text-foreground",
-						isHovered ? "opacity-100" : "opacity-0"
-					)}
+					appearance={
+						isHovered ? "attachment-remove-visible" : "attachment-remove-hidden"
+					}
+					aria-label={tl("Remove {filename}", { filename })}
+					className="absolute -end-1.5 -top-1.5 z-10 focus-visible:opacity-100"
 					onClick={(e) => {
 						e.stopPropagation();
 						onRemove();
@@ -134,13 +165,13 @@ export function FileAttachment({
 					type="button"
 					variant="outline"
 				>
-					<X className="size-3" />
+					<HugeiconsIcon className="size-3" icon={Cancel01Icon} />
 				</Button>
 			)}
 
-			{canPreview && url && (
+			{canPreview && safeUrl && (
 				<ImageLightbox
-					images={[{ id, url, filename }]}
+					images={[{ id, url: safeUrl, filename }]}
 					onAnnotate={onAnnotate}
 					onClose={() => setIsLightboxOpen(false)}
 					open={isLightboxOpen}

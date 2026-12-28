@@ -1,6 +1,9 @@
+import { formatPercent } from "@ryu/i18n/format-percent";
+import type { CSSProperties } from "react";
+import "./LiveActivityDock.css";
 // apps/desktop/src/components/live/LiveActivityDock.tsx
 //
-// The desktop "Dynamic Island" — a compact pill dock of live activities rendered
+// The desktop "Dynamic Island", a compact pill dock of live activities rendered
 // on the EMPTY SHELL page (when no tabs are open). It mirrors the iOS/macOS Live
 // Activities mental model: each activity is a small pill (app glyph + status
 // pulse + title), and interacting with it expands it into a detail card (title,
@@ -11,21 +14,21 @@
 // live-activity store fed by the built-in + contributed adapters.
 
 import type { LiveActivity } from "@ryu/app-host/live-activity";
-import { Icon } from "@ryu/ui/components/icon";
-import { SPRING_MORPH } from "@ryu/ui/lib/ease";
-import { motion, useReducedMotion } from "framer-motion";
+import { Icon } from "@ryu/ui/components/icon.tsx";
+import { SPRING_MORPH } from "@ryu/ui/lib/ease.ts";
+import { motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
 import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
 import { useLiveActivities } from "@/src/store/useLiveActivityStore.ts";
 
 /** Status → pulse/tone colour, matching the island's status-dot language. */
-const STATUS_TONE: Record<LiveActivity["status"], string> = {
+const STATUS_TONE = {
 	running: "var(--primary)",
-	waiting: "var(--warning, #f59e0b)",
-	review: "var(--warning, #f59e0b)",
-	done: "var(--success, #22c55e)",
+	waiting: "var(--warning)",
+	review: "var(--warning)",
+	done: "var(--success)",
 	error: "var(--destructive)",
-};
+} satisfies Record<LiveActivity["status"], string>;
 
 function statusLabel(status: LiveActivity["status"]): string {
 	switch (status) {
@@ -61,32 +64,35 @@ function ActivityCard({
 	onOpen: (a: LiveActivity) => void;
 }) {
 	const tone = STATUS_TONE[activity.status] ?? "var(--primary)";
+	const activityTintVariables2: CSSProperties & {
+		"--live-activity-tint": string;
+	} = { "--live-activity-tint": tone };
 	return (
 		<motion.div
-			className="flex w-64 flex-col gap-2 rounded-2xl border border-border/70 bg-popover/95 p-3 text-left shadow-lg backdrop-blur-md"
+			className="flex w-64 flex-col gap-2 rounded-xl border border-border bg-popover p-3 text-start text-popover-foreground shadow-lg"
 			layout
 			transition={SPRING_MORPH}
 		>
-			<div className="flex items-start gap-2.5">
+			<div className="flex items-start gap-2">
 				<span
 					aria-hidden
-					className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md"
-					style={{
-						backgroundColor: `color-mix(in srgb, ${tone} 15%, transparent)`,
-					}}
+					className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-muted-foreground"
 				>
-					<Icon className="size-3.5" icon={activity.icon ?? "activity-03"} />
+					<Icon className="size-4" icon={activity.icon ?? "activity-03"} />
 				</span>
 				<div className="min-w-0 flex-1">
 					<div className="flex items-center gap-1.5">
-						<span className="truncate font-medium text-foreground text-xs">
+						<span
+							className="truncate font-medium text-foreground text-xs"
+							title={activity.title}
+						>
 							{activity.title}
 						</span>
-						<span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[9px] text-muted-foreground uppercase tracking-wide">
+						<span className="shrink-0 text-muted-foreground text-xs">
 							{statusLabel(activity.status)}
 						</span>
 					</div>
-					<p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground leading-snug">
+					<p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
 						{activity.detail}
 					</p>
 				</div>
@@ -96,14 +102,15 @@ function ActivityCard({
 					<motion.div
 						animate={{ width: `${Math.round(activity.progress * 100)}%` }}
 						className="h-full rounded-full"
-						style={{ backgroundColor: tone }}
+						data-live-activity-tint=""
+						style={activityTintVariables2}
 						transition={{ duration: 0.4, ease: "easeOut" }}
 					/>
 				</div>
 			)}
 			{activity.action && (
 				<button
-					className="mt-1 flex items-center justify-center gap-1 rounded-lg bg-muted/70 py-1.5 font-medium text-[11px] text-foreground transition-colors hover:bg-muted"
+					className="mt-1 flex h-8 items-center justify-center gap-1 rounded-lg bg-muted font-medium text-foreground text-xs transition-colors duration-150 hover:bg-accent hover:duration-0"
 					onClick={() => onOpen(activity)}
 					type="button"
 				>
@@ -114,7 +121,7 @@ function ActivityCard({
 	);
 }
 
-/** One compact pill — the collapsed "island" state. */
+/** One compact pill: the collapsed "island" state. */
 function ActivityPill({
 	activity,
 	expanded,
@@ -127,10 +134,13 @@ function ActivityPill({
 	onToggle: (a: LiveActivity) => void;
 }) {
 	const tone = STATUS_TONE[activity.status] ?? "var(--primary)";
+	const activityTintVariables3: CSSProperties & {
+		"--live-activity-tint": string;
+	} = { "--live-activity-tint": tone };
 	return (
 		<motion.button
 			aria-expanded={expanded}
-			className="group flex h-8 items-center gap-1.5 rounded-full border border-border/60 bg-popover/90 px-3 shadow-sm backdrop-blur-md transition-colors hover:bg-popover"
+			className="group flex h-8 items-center gap-1.5 rounded-full border border-border bg-popover px-3 shadow-lg transition-colors duration-150 hover:bg-accent hover:duration-0"
 			layout
 			onClick={() => onToggle(activity)}
 			type="button"
@@ -141,28 +151,25 @@ function ActivityPill({
 			>
 				<span
 					className="absolute size-1.5 rounded-full"
-					style={{ backgroundColor: tone }}
+					data-live-activity-tint=""
+					style={activityTintVariables3}
 				/>
-				{activity.status === "running" && (
-					<span
-						aria-hidden
-						className="absolute size-1.5 animate-ping rounded-full"
-						style={{ backgroundColor: tone, opacity: 0.6 }}
-					/>
-				)}
 			</span>
-			<span className="max-w-28 truncate font-medium text-foreground text-xs">
+			<span
+				className="max-w-28 truncate font-medium text-foreground text-xs"
+				title={activity.title}
+			>
 				{activity.title}
 			</span>
 			{activity.progress !== undefined && (
-				<span className="text-[10px] text-muted-foreground tabular-nums">
-					{Math.round(activity.progress * 100)}%
+				<span className="text-muted-foreground text-xs tabular-nums">
+					{formatPercent(activity.progress)}
 				</span>
 			)}
 			{expanded && (
 				<span
 					aria-hidden
-					className="ml-0.5 rounded-full bg-muted px-1.5 py-px text-[9px] text-muted-foreground"
+					className="ms-0.5 text-muted-foreground/70 text-xs tabular-nums"
 				>
 					{statusLabel(activity.status)}
 				</span>
@@ -170,13 +177,13 @@ function ActivityPill({
 			{activity.action && (
 				<span
 					aria-hidden
-					className="ml-0.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+					className="ms-0.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
 					onClick={(e) => {
 						e.stopPropagation();
 						onOpen(activity);
 					}}
 				>
-					<Icon className="size-3" icon="arrow-up-right-01" />
+					<Icon className="size-3.5" icon="arrow-up-right-01" />
 				</span>
 			)}
 		</motion.button>

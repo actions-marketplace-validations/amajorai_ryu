@@ -1,7 +1,7 @@
 // apps/desktop/src/lib/mission-control/turn-groups.ts
 //
 // Turns a conversation's message stream into the "what did this chat actually
-// DO" digest that Mission Control renders — one card per TURN (a user request
+// DO" digest that Mission Control renders, one card per TURN (a user request
 // plus every assistant/tool message that answers it), the way a stacked-PR tool
 // summarises a diff into logical changes rather than a wall of commits.
 //
@@ -18,278 +18,75 @@
 // did, and the closing prose is what it thinks happened. Summarising those with
 // a second model would launder the one honest signal in the transcript.
 
-/** A message part, typed loosely — we read the AI SDK fields we care about and
- *  ignore the rest, exactly as `CoworkContextPanel` does. */
-export interface MissionStreamPart {
-	input?: unknown;
-	output?: unknown;
-	/** Tool parts only: `input-available` until the result frame patches it. */
-	state?: string;
-	text?: unknown;
-	toolCallId?: string;
-	/** Present on `dynamic-tool` parts, where the name isn't in `type`. */
-	toolName?: string;
-	type?: string;
-}
+import { translate as tl } from "@ryu/i18n/core";
+import {
+	baseName,
+	clamp,
+	DELEGATE_TOOLS,
+	firstString,
+	isFailure,
+	isPending,
+	isToolPart,
+	MAX_HEADLINE_PATHS,
+	MAX_OUTCOME_CHARS,
+	MAX_RATIONALE_CHARS,
+	MAX_REQUEST_CHARS,
+	MAX_THINKING_CHARS,
+	PATH_KEYS,
+	PLAN_TOOL,
+	partText,
+	readString,
+	readTodos,
+	SEARCH_TOOLS,
+	SHELL_TOOLS,
+	toolNameOf,
+	touchKindFor,
+	WEB_TOOLS,
+} from "./turn-groups-parts.ts";
+import type {
+	MissionCommand,
+	MissionDigest,
+	MissionFileTouch,
+	MissionStreamMessage,
+	MissionStreamPart,
+	MissionTodo,
+	MissionToolStat,
+	MissionTotals,
+	MissionTouchKind,
+	MissionTurn,
+	MissionTurnStatus,
+} from "./turn-groups-types.ts";
 
-export interface MissionStreamMessage {
-	id?: string;
-	parts?: MissionStreamPart[];
-	role?: string;
-}
-
-/** How a turn touched one path. `create` and `edit` are writes; `read` is not. */
-export type MissionTouchKind = "create" | "edit" | "read";
-
-export interface MissionFileTouch {
-	/** Number of tool calls in scope that touched this path. */
-	count: number;
-	kind: MissionTouchKind;
-	path: string;
-}
-
-export interface MissionCommand {
-	command: string;
-	description?: string;
-	failed: boolean;
-}
-
-export interface MissionToolStat {
-	calls: number;
-	failures: number;
-	name: string;
-}
-
-export interface MissionTodo {
-	content: string;
-	status: "completed" | "in_progress" | "pending";
-}
-
-/** A turn that is still streaming has tool calls with no result frame yet. */
-export type MissionTurnStatus = "failed" | "ok" | "running";
-
-export interface MissionTurn {
-	/** Sub-agents this turn spawned, by their task description. */
-	delegates: string[];
-	files: MissionFileTouch[];
-	/** Deterministic one-liner naming the work, e.g. "Edited 3 files, ran 2 commands". */
-	headline: string;
-	/** Stable id: the first message in the turn. */
-	id: string;
-	/** 1-based position in the conversation. */
-	index: number;
-	messageIds: string[];
-	/** The assistant's closing prose — what it says it accomplished. */
-	outcome: string;
-	/** The assistant's prose before it touched anything — why it did this. */
-	rationale: string;
-	/** The user's ask, trimmed to a readable length. */
-	request: string;
-	searches: string[];
-	shellCommands: MissionCommand[];
-	status: MissionTurnStatus;
-	/** Extended-thinking text, when the agent emitted reasoning parts. */
-	thinking: string;
-	/** The plan snapshot this turn wrote, if it wrote one. */
-	todos: MissionTodo[];
-	tools: MissionToolStat[];
-	web: string[];
-}
-
-export interface MissionTotals {
-	commands: number;
-	failures: number;
-	filesTouched: number;
-	toolCalls: number;
-	turns: number;
-	writes: number;
-}
-
-export interface MissionDigest {
-	/** Latest plan snapshot, split by whether the work is still outstanding. */
-	doneTodos: MissionTodo[];
-	/** Every path the conversation wrote or read, rolled up across turns. */
-	files: MissionFileTouch[];
-	openTodos: MissionTodo[];
-	totals: MissionTotals;
-	turns: MissionTurn[];
-}
-
-// ── Text limits ───────────────────────────────────────────────────────────────
-// Card copy, not storage: the panel shows a readable excerpt and the full text
-// stays one click away in the transcript itself.
-const MAX_REQUEST_CHARS = 240;
-const MAX_RATIONALE_CHARS = 600;
-const MAX_OUTCOME_CHARS = 600;
-const MAX_THINKING_CHARS = 600;
-const MAX_HEADLINE_PATHS = 2;
-
-const TOOL_PART_PREFIX = "tool-";
-const DYNAMIC_TOOL_PART = "dynamic-tool";
-const PLAN_TOOL = "TodoWrite";
-
-/** Tools whose call means a file came into existence. */
-const CREATE_TOOLS = new Set(["Write", "create_file"]);
-/** Tools whose call means an existing file changed. */
-const EDIT_TOOLS = new Set([
-	"Edit",
-	"MultiEdit",
-	"NotebookEdit",
-	"apply_patch",
-	"str_replace_editor",
-]);
-/** Tools that only look at a file. */
-const READ_TOOLS = new Set(["Read", "NotebookRead", "view_file"]);
-const SHELL_TOOLS = new Set([
-	"Bash",
-	"BashOutput",
-	"run_terminal_cmd",
-	"shell",
-]);
-const SEARCH_TOOLS = new Set([
-	"Grep",
-	"Glob",
-	"codebase_search",
-	"file_search",
-]);
-const WEB_TOOLS = new Set(["WebFetch", "WebSearch", "web_search"]);
-const DELEGATE_TOOLS = new Set(["Task", "Agent", "Workflow"]);
-
-/** Input keys that name a file, in the order tools tend to use them. Exported
- *  so the Cowork rail's Sources list reads paths out of the same field names
- *  rather than growing a second, drifting guess at the tool schemas. */
-export const PATH_KEYS = [
-	"file_path",
-	"filePath",
-	"notebook_path",
-	"path",
-	"target",
-];
-
-// ── Small readers over untyped tool input ─────────────────────────────────────
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		return;
-	}
-	return value as Record<string, unknown>;
-}
-
-function readString(source: unknown, key: string): string | undefined {
-	const record = asRecord(source);
-	const value = record?.[key];
-	if (typeof value !== "string") {
-		return;
-	}
-	const trimmed = value.trim();
-	return trimmed.length > 0 ? trimmed : undefined;
-}
-
-export function firstString(
-	source: unknown,
-	keys: string[]
-): string | undefined {
-	for (const key of keys) {
-		const found = readString(source, key);
-		if (found !== undefined) {
-			return found;
-		}
-	}
-	return;
-}
-
-function partText(part: MissionStreamPart): string {
-	return typeof part.text === "string" ? part.text.trim() : "";
-}
-
-function clamp(text: string, max: number): string {
-	const collapsed = text.trim();
-	if (collapsed.length <= max) {
-		return collapsed;
-	}
-	return `${collapsed.slice(0, max - 1).trimEnd()}…`;
-}
-
-/** The last path segment, for headlines that shouldn't show a whole repo path. */
-function baseName(path: string): string {
-	const parts = path.split("/").filter((segment) => segment.length > 0);
-	return parts.at(-1) ?? path;
-}
-
-// ── Part classification ───────────────────────────────────────────────────────
-
-export function isToolPart(part: MissionStreamPart): boolean {
-	return (
-		part.type === DYNAMIC_TOOL_PART ||
-		(typeof part.type === "string" && part.type.startsWith(TOOL_PART_PREFIX))
-	);
-}
-
-/** The tool's name, whether it arrived as `tool-<Name>` or a dynamic part. */
-export function toolNameOf(part: MissionStreamPart): string {
-	if (part.type === DYNAMIC_TOOL_PART) {
-		return typeof part.toolName === "string" && part.toolName.length > 0
-			? part.toolName
-			: "tool";
-	}
-	if (typeof part.type === "string" && part.type.startsWith(TOOL_PART_PREFIX)) {
-		return part.type.slice(TOOL_PART_PREFIX.length) || "tool";
-	}
-	return "tool";
-}
-
-function isFailure(part: MissionStreamPart): boolean {
-	return part.state === "output-error";
-}
-
-/** A tool call with no terminal frame yet — the turn is still working. */
-function isPending(part: MissionStreamPart): boolean {
-	return part.state !== "output-error" && part.state !== "output-available";
-}
-
-function touchKindFor(tool: string): MissionTouchKind | undefined {
-	if (CREATE_TOOLS.has(tool)) {
-		return "create";
-	}
-	if (EDIT_TOOLS.has(tool)) {
-		return "edit";
-	}
-	if (READ_TOOLS.has(tool)) {
-		return "read";
-	}
-	return;
-}
-
-function readTodos(input: unknown): MissionTodo[] {
-	const raw = asRecord(input)?.todos;
-	if (!Array.isArray(raw)) {
-		return [];
-	}
-	const out: MissionTodo[] = [];
-	for (const entry of raw) {
-		const content = readString(entry, "content");
-		if (content === undefined) {
-			continue;
-		}
-		const status = readString(entry, "status");
-		out.push({
-			content,
-			status:
-				status === "completed" || status === "in_progress" ? status : "pending",
-		});
-	}
-	return out;
-}
+export {
+	firstString,
+	isToolPart,
+	type MissionRawInput,
+	PATH_KEYS,
+	toolNameOf,
+} from "./turn-groups-parts.ts";
+export type {
+	MissionCommand,
+	MissionDigest,
+	MissionFileTouch,
+	MissionStreamMessage,
+	MissionStreamPart,
+	MissionTodo,
+	MissionToolStat,
+	MissionTotals,
+	MissionTouchKind,
+	MissionTurn,
+	MissionTurnStatus,
+} from "./turn-groups-types.ts";
 
 // ── Accumulating one turn's tool activity ─────────────────────────────────────
 
 /** A write beats a read for the same path: seeing a file then editing it is an
  *  edit, and showing both rows would double-count the same work. */
-const TOUCH_RANK: Record<MissionTouchKind, number> = {
+const TOUCH_RANK = {
 	read: 0,
 	edit: 1,
 	create: 2,
-};
+} satisfies Record<MissionTouchKind, number>;
 
 class TouchLedger {
 	private readonly byPath = new Map<string, MissionFileTouch>();
@@ -321,7 +118,7 @@ class TouchLedger {
 	}
 
 	/** Writes first (that's the interesting work), then by touch count, then path
-	 *  — a total order, so the same digest always renders in the same order. */
+	 *  a total order, so the same digest always renders in the same order. */
 	list(): MissionFileTouch[] {
 		return [...this.byPath.values()].sort((a, b) => {
 			const byKind = TOUCH_RANK[b.kind] - TOUCH_RANK[a.kind];
@@ -436,17 +233,27 @@ function recordTool(activity: TurnActivity, part: MissionStreamPart) {
 function describeFiles(files: MissionFileTouch[]): string | undefined {
 	const writes = files.filter((f) => f.kind !== "read");
 	if (writes.length === 0) {
-		return files.length > 0 ? `Read ${files.length} files` : undefined;
+		return files.length > 0
+			? tl("Read {count, plural, one {# file} other {# files}}", {
+					count: files.length,
+				})
+			: undefined;
 	}
-	const verb = writes.every((f) => f.kind === "create") ? "Created" : "Changed";
+	const created = writes.every((f) => f.kind === "create");
 	if (writes.length <= MAX_HEADLINE_PATHS) {
-		return `${verb} ${writes.map((f) => baseName(f.path)).join(", ")}`;
+		const files = writes.map((f) => baseName(f.path)).join(", ");
+		return created
+			? tl("Created {files}", { files })
+			: tl("Changed {files}", { files });
 	}
 	const shown = writes
 		.slice(0, MAX_HEADLINE_PATHS)
 		.map((f) => baseName(f.path))
 		.join(", ");
-	return `${verb} ${shown} +${writes.length - MAX_HEADLINE_PATHS} more`;
+	const more = writes.length - MAX_HEADLINE_PATHS;
+	return created
+		? tl("Created {files} +{more} more", { files: shown, more })
+		: tl("Changed {files} +{more} more", { files: shown, more });
 }
 
 /** A deterministic title for the card. Prefers the concrete artefact the turn
@@ -459,20 +266,28 @@ function buildHeadline(turn: Omit<MissionTurn, "headline">): string {
 	}
 	if (turn.shellCommands.length > 0) {
 		const n = turn.shellCommands.length;
-		clauses.push(`ran ${n} command${n === 1 ? "" : "s"}`);
+		clauses.push(
+			tl("ran {count, plural, one {# command} other {# commands}}", {
+				count: n,
+			})
+		);
 	}
 	if (turn.delegates.length > 0) {
 		const n = turn.delegates.length;
-		clauses.push(`delegated ${n} task${n === 1 ? "" : "s"}`);
+		clauses.push(
+			tl("delegated {count, plural, one {# task} other {# tasks}}", {
+				count: n,
+			})
+		);
 	}
 	if (clauses.length === 0 && turn.searches.length + turn.web.length > 0) {
-		clauses.push("Investigated");
+		clauses.push(tl("Investigated"));
 	}
 	if (clauses.length === 0 && turn.todos.length > 0) {
-		clauses.push("Planned the work");
+		clauses.push(tl("Planned the work"));
 	}
 	if (clauses.length === 0) {
-		return "Answered";
+		return tl("Answered");
 	}
 	const [first, ...rest] = clauses;
 	return rest.length === 0 ? first : `${first}, ${rest.join(", ")}`;
@@ -520,12 +335,8 @@ function splitTurns(messages: MissionStreamMessage[]): TurnDraft[] {
 
 /** The assistant's prose, split at the first tool call: what it said it was
  *  about to do (the rationale) versus what it reported afterwards (the
- *  outcome). A turn with no tool calls is all outcome — it only answered. */
-function splitProse(parts: MissionStreamPart[]): {
-	outcome: string;
-	rationale: string;
-	thinking: string;
-} {
+ *  outcome). A turn with no tool calls is all outcome, it only answered. */
+function splitProse(parts: MissionStreamPart[]) {
 	const before: string[] = [];
 	const after: string[] = [];
 	const thinking: string[] = [];
@@ -555,7 +366,7 @@ function splitProse(parts: MissionStreamPart[]): {
 			before.push(text);
 		}
 	}
-	// No tool calls means nothing was "planned then done" — the prose is the answer.
+	// No tool calls means nothing was "planned then done", the prose is the answer.
 	if (!seenTool) {
 		return {
 			outcome: before.join("\n\n"),
@@ -610,7 +421,7 @@ function buildTurn(draft: TurnDraft, index: number): MissionTurn {
 	return { ...base, headline: buildHeadline(base) };
 }
 
-/** True when the turn produced nothing worth its own card — an empty assistant
+/** True when the turn produced nothing worth its own card, an empty assistant
  *  message, or a user message the agent never answered. */
 function isEmptyTurn(turn: MissionTurn): boolean {
 	return (

@@ -3,19 +3,19 @@
 // packages/blocks/src/desktop/agent-banner-dialog.tsx
 //
 // Banner customisation for the agent editor's profile header: pick a STYLE (the
-// generative dither wash, or one of the gradient presets), a COLOUR, and — for
-// the dither style only — a direction.
+// generative dither wash, or one of the gradient presets), a COLOUR, and (for
+// the dither style only) a direction.
 //
 // It used to be a strip of bare swatch dots floating on the banner itself. The
 // original comment there said they sat on the banner "so the effect is visible
-// while choosing", which is the one thing a dialog would otherwise cost — so the
+// while choosing", which is the one thing a dialog would otherwise cost, so the
 // dialog carries a live preview of the real wash at banner proportions, and the
 // controls sit under it. That buys back the visibility and drops the chrome that
 // was permanently parked over the top-left corner of every unlocked agent.
 //
 // The preset list is NOT defined here. It comes from
 // `@ryu/ui/components/banner-presets`, which is an adapter over
-// `ANIMATED_GRADIENT_PRESETS` — the same shared table the marketplace's listing
+// `ANIMATED_GRADIENT_PRESETS`, the same shared table the marketplace's listing
 // banners paint from. So a gradient added for a listing banner shows up in this
 // dialog with no edit, and `prism` means one thing across the app. Nothing in
 // this file switches on a preset id.
@@ -31,19 +31,25 @@
 
 import { PaintBoardIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Backdrop } from "@ryu/ui/components/backdrop/backdrop.tsx";
+import {
+	type RenderableBackdrop,
+	resolveMarketplaceWallpaperSelection,
+	toMarketplaceWallpaperSelection,
+} from "@ryu/ui/components/backdrop/marketplace-backdrops.ts";
 import {
 	BANNER_COLORS,
 	BANNER_DIRECTIONS,
 	BANNER_PRESETS,
-	type BannerColor,
-	type BannerPreset,
-	bannerGradientCss,
-	bannerPresetById,
-	DITHER_BANNER_PRESET_ID,
-	isBannerPresetId,
 } from "@ryu/ui/components/banner-presets";
 import { Button } from "@ryu/ui/components/button";
-import { ColorPickerPopover } from "@ryu/ui/components/color-picker";
+import {
+	ColorPicker,
+	ColorPickerContent,
+	ColorPickerPanel,
+	ColorPickerTrigger,
+} from "@ryu/ui/components/color-picker";
 import {
 	Dialog,
 	DialogClose,
@@ -54,252 +60,37 @@ import {
 	DialogTitle,
 	DialogTrigger,
 } from "@ryu/ui/components/dialog";
-import {
-	DitherGradient,
-	type GradientDirection,
-} from "@ryu/ui/components/dither-kit/gradient";
-import type { DitherColor } from "@ryu/ui/components/dither-kit/palette";
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { cn } from "@ryu/ui/lib/utils";
-import { useCallback, useEffect, useState } from "react";
+import { parseMarketplaceWallpaperSelection } from "@ryuhq/protocol/marketplace-wallpaper";
+import { useState } from "react";
+import styles from "./agent-banner-dialog.module.css";
+import {
+	AgentBannerWash,
+	BANNER_SWATCHES,
+	type BannerPaintStyle,
+	bannerSwatchHex,
+	hexToHue,
+	hueToHex,
+	resolveAgentBanner,
+} from "./agent-banner-dialog-paint.tsx";
+import type { AgentBannerPrefs } from "./agent-banner-dialog-prefs.ts";
+import { MarketplaceWallpaperPickerDialog } from "./marketplace-wallpaper-picker.tsx";
 
-/** The slab the wash is painted over — the banner's own base, so the dialog's
- *  preview is the real thing rather than an approximation of it. */
-export const AGENT_BANNER_BASE =
-	"linear-gradient(135deg, hsl(222 18% 7%), hsl(222 12% 13%) 58%, hsl(224 10% 22%))";
-
-/** Swatch fills for the colour picker — indicative only for the dither style,
- *  whose real fill is a dithered canvas that cannot be shown in a 16px dot. */
-const BANNER_SWATCHES: Record<DitherColor, string> = {
-	purple: "#b497cf",
-	blue: "#7aa2f7",
-	green: "#9ece6a",
-	pink: "#e39ac7",
-	orange: "#e0a363",
-	red: "#e06c75",
-	grey: "#9aa0a6",
-};
-
-/** Stable 32-bit hash of a string — same seed in, same banner out. */
-function bannerHash(seed: string): number {
-	let h = 2_166_136_261;
-	for (let i = 0; i < seed.length; i++) {
-		h ^= seed.charCodeAt(i);
-		h = Math.imul(h, 16_777_619);
-	}
-	return Math.abs(h);
-}
-
-/**
- * The user's banner override for one agent. Every field is optional: with none
- * of them set the deterministic per-name default applies, so every agent has a
- * sensible banner without anyone ever opening this dialog.
- */
-export interface AgentBannerPrefs {
-	/** A palette name, or a HUE (0–360) for a custom colour. `DitherGradient`'s
-	 *  `from` is `DitherColor | number`, and the gradient presets take a base hue,
-	 *  so one field drives both styles. */
-	color?: BannerColor;
-	direction?: GradientDirection;
-	/** A `BANNER_PRESETS` id. Absent = the dither default. */
-	preset?: string;
-}
-
-/** Hex (#rrggbb) → hue, so the shared color picker can drive the wash. Only the
- *  hue is kept: saturation and lightness come from the style itself, which is
- *  what keeps a custom colour looking like part of the same system. */
-function hexToHue(hex: string): number {
-	const m = /^#?([\da-f]{6})$/i.exec(hex.trim());
-	if (!m) {
-		return 0;
-	}
-	const n = Number.parseInt(m[1], 16);
-	const r = ((n >> 16) & 255) / 255;
-	const g = ((n >> 8) & 255) / 255;
-	const b = (n & 255) / 255;
-	const max = Math.max(r, g, b);
-	const min = Math.min(r, g, b);
-	const d = max - min;
-	if (d === 0) {
-		return 0;
-	}
-	let h: number;
-	if (max === r) {
-		h = ((g - b) / d) % 6;
-	} else if (max === g) {
-		h = (b - r) / d + 2;
-	} else {
-		h = (r - g) / d + 4;
-	}
-	return Math.round((((h * 60) % 360) + 360) % 360);
-}
-
-/** Hue → hex, so the colour input shows the currently-selected custom hue. */
-function hueToHex(hue: number): string {
-	const h = ((hue % 360) + 360) % 360;
-	const s = 0.85;
-	const l = 0.58;
-	const c = (1 - Math.abs(2 * l - 1)) * s;
-	const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-	const m = l - c / 2;
-	const [r, g, b] =
-		h < 60
-			? [c, x, 0]
-			: h < 120
-				? [x, c, 0]
-				: h < 180
-					? [0, c, x]
-					: h < 240
-						? [0, x, c]
-						: h < 300
-							? [x, 0, c]
-							: [c, 0, x];
-	const to = (v: number) =>
-		Math.round((v + m) * 255)
-			.toString(16)
-			.padStart(2, "0");
-	return `#${to(r)}${to(g)}${to(b)}`;
-}
-
-const bannerPrefsKey = (agent: string) => `ryu:agent-banner:${agent}`;
-
-/**
- * Read one agent's stored banner prefs, dropping any field this build cannot
- * paint.
- *
- * The dropping is load-bearing, not defensive dressing: a stale `color` string
- * that isn't a palette swatch reaches `fillOf` → `PALETTE[color].fill`, which
- * THROWS during canvas paint and takes the whole editor down on open. An unknown
- * `preset` id is the same bug class one layer up. Both fall back to the derived
- * default instead.
- */
-export function loadAgentBannerPrefs(agent: string): AgentBannerPrefs {
-	try {
-		const raw = localStorage.getItem(bannerPrefsKey(agent));
-		const prefs = raw ? (JSON.parse(raw) as AgentBannerPrefs) : {};
-		if (
-			typeof prefs.color === "string" &&
-			!BANNER_COLORS.includes(prefs.color as DitherColor)
-		) {
-			prefs.color = undefined;
-		}
-		if (prefs.preset !== undefined && !isBannerPresetId(prefs.preset)) {
-			prefs.preset = undefined;
-		}
-		return prefs;
-	} catch {
-		// Corrupt or unavailable storage must never break the editor.
-		return {};
-	}
-}
-
-export function saveAgentBannerPrefs(
-	agent: string,
-	prefs: AgentBannerPrefs
-): void {
-	try {
-		localStorage.setItem(bannerPrefsKey(agent), JSON.stringify(prefs));
-	} catch {
-		// Non-fatal: the banner falls back to the derived default next load.
-	}
-}
-
-/** The prefs for one agent, loaded once per name and written through on change.
- *  Instant-apply — there is no Save button, so the preview and the banner behind
- *  the dialog move together. */
-export function useAgentBannerPrefs(agent: string) {
-	const [prefs, setPrefs] = useState<AgentBannerPrefs>(() =>
-		loadAgentBannerPrefs(agent)
-	);
-	useEffect(() => {
-		setPrefs(loadAgentBannerPrefs(agent));
-	}, [agent]);
-
-	const update = useCallback(
-		(next: AgentBannerPrefs) => {
-			setPrefs((prev) => {
-				const merged = { ...prev, ...next };
-				saveAgentBannerPrefs(agent, merged);
-				return merged;
-			});
-		},
-		[agent]
-	);
-
-	const reset = useCallback(() => {
-		saveAgentBannerPrefs(agent, {});
-		setPrefs({});
-	}, [agent]);
-
-	return { prefs, reset, update };
-}
-
-/** Everything needed to paint one banner, with every default already resolved. */
-export interface ResolvedAgentBanner {
-	color: BannerColor;
-	direction: GradientDirection;
-	preset: BannerPreset;
-}
-
-/**
- * Fold the stored prefs (and any explicit prop override) onto the per-agent
- * deterministic default. "Random" here means DETERMINISTICALLY random: colour
- * and direction are derived from the agent name, so every agent gets a different
- * wash but the same agent looks the same on every render and every machine.
- */
-export function resolveAgentBanner(
-	agent: string,
-	prefs: AgentBannerPrefs,
-	overrides?: { color?: BannerColor; direction?: GradientDirection }
-): ResolvedAgentBanner {
-	const color =
-		overrides?.color ??
-		prefs.color ??
-		BANNER_COLORS[bannerHash(agent) % BANNER_COLORS.length];
-	const direction =
-		overrides?.direction ??
-		prefs.direction ??
-		BANNER_DIRECTIONS[bannerHash(`${agent}:dir`) % BANNER_DIRECTIONS.length];
-	const preset =
-		bannerPresetById(prefs.preset) ??
-		bannerPresetById(DITHER_BANNER_PRESET_ID) ??
-		BANNER_PRESETS[0];
-	return { color, direction, preset };
-}
-
-/**
- * The wash itself — the single painter for every banner surface, so the header,
- * the dialog preview, and the style tiles cannot disagree about what a preset
- * looks like. A gradient preset paints as CSS; the dither preset paints on
- * dither-kit's canvas.
- */
-export function AgentBannerWash({
-	banner,
-	className,
-	opacity = 0.55,
-}: {
-	banner: ResolvedAgentBanner;
-	className?: string;
-	opacity?: number;
-}) {
-	const gradient = bannerGradientCss(banner.preset, banner.color);
-	if (gradient) {
-		return (
-			<div
-				aria-hidden
-				className={cn("absolute inset-0", className)}
-				style={{ background: gradient, opacity }}
-			/>
-		);
-	}
-	return (
-		<DitherGradient
-			className={cn("absolute inset-0", className)}
-			direction={banner.direction}
-			from={banner.color}
-			opacity={opacity}
-		/>
-	);
-}
+export {
+	AGENT_BANNER_BASE,
+	AgentBannerWash,
+	AgentProfileBannerFade,
+	type ResolvedAgentBanner,
+	resolveAgentBanner,
+} from "./agent-banner-dialog-paint.tsx";
+export {
+	type AgentBannerPreferenceStore,
+	type AgentBannerPrefs,
+	loadAgentBannerPrefs,
+	saveAgentBannerPrefs,
+	useAgentBannerPrefs,
+} from "./agent-banner-dialog-prefs.ts";
 
 function FieldLabel({ children }: { children: string }) {
 	return <h4 className="font-medium text-foreground/70 text-xs">{children}</h4>;
@@ -311,167 +102,268 @@ function FieldLabel({ children }: { children: string }) {
  */
 export function AgentBannerDialog({
 	agent,
+	marketplaceWallpapers,
 	prefs,
+	onInstallWallpaper,
 	onReset,
 	onUpdate,
+	storageError,
+	loading,
 }: {
-	/** The agent's name — the seed for its default banner and its prefs key. */
+	/** Stable agent id, or the name in a storyboard without persisted ids. */
 	agent: string;
-	onReset: () => void;
-	onUpdate: (next: AgentBannerPrefs) => void;
+	marketplaceWallpapers: readonly RenderableBackdrop[];
+	onInstallWallpaper?: (
+		wallpaper: RenderableBackdrop
+	) => boolean | Promise<boolean>;
+	onReset: () => Promise<boolean>;
+	onUpdate: (next: AgentBannerPrefs) => Promise<boolean>;
 	prefs: AgentBannerPrefs;
+	storageError?: string | null;
+	loading?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const banner = resolveAgentBanner(agent, prefs);
 	const isDither = banner.preset.kind === "dither";
-	const customHue = typeof banner.color === "number" ? banner.color : null;
+	const customHue = isNativeNumber(banner.color) ? banner.color : null;
+	const [wallpaperPickerOpen, setWallpaperPickerOpen] = useState(false);
+	const selectedWallpaper = parseMarketplaceWallpaperSelection(prefs.wallpaper);
+	const renderedWallpaper = resolveMarketplaceWallpaperSelection(
+		prefs.wallpaper
+	);
+	const updateStyle = (next: AgentBannerPrefs) =>
+		onUpdate({ ...next, wallpaper: undefined });
 
 	return (
-		<Dialog>
-			<DialogTrigger
-				render={
-					<Button
-						className="border border-white/25 bg-black/35 text-white backdrop-blur hover:bg-black/55 hover:text-white"
-						size="sm"
-						variant="ghost"
-					/>
-				}
-			>
-				<HugeiconsIcon className="size-3.5" icon={PaintBoardIcon} />
-				Customize
-			</DialogTrigger>
-			<DialogContent className="sm:max-w-lg">
-				<DialogHeader>
-					<DialogTitle>Banner</DialogTitle>
-					<DialogDescription>
-						Pick a style and colour for this agent's banner. Saved on this
-						device.
-					</DialogDescription>
-				</DialogHeader>
+		<>
+			<Dialog>
+				<DialogTrigger
+					render={
+						<Button
+							appearance="banner-customize"
+							disabled={loading}
+							size="sm"
+							variant="ghost"
+						/>
+					}
+				>
+					<HugeiconsIcon className="size-3.5" icon={PaintBoardIcon} />
+					Customize
+				</DialogTrigger>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<DialogTitle>Banner</DialogTitle>
+						<DialogDescription>
+							Choose a style or Marketplace wallpaper. Once the agent is saved,
+							its banner is shared across devices connected to this node.
+						</DialogDescription>
+					</DialogHeader>
 
-				<div className="flex flex-col gap-4">
-					{/* The real wash at banner proportions — the whole reason the swatch
+					<div className="flex flex-col gap-4">
+						{/* The real wash at banner proportions, the whole reason the swatch
 					    strip used to live on the banner. */}
-					<div
-						className="relative h-24 overflow-hidden rounded-lg"
-						data-testid="banner-preview"
-						style={{ background: AGENT_BANNER_BASE }}
-					>
-						<AgentBannerWash banner={banner} />
-					</div>
+						<div
+							className={cn(
+								"relative h-24 overflow-hidden rounded-lg",
+								styles.base
+							)}
+							data-testid="banner-preview"
+						>
+							{renderedWallpaper ? (
+								<Backdrop
+									className="absolute inset-0"
+									definition={renderedWallpaper}
+									live={false}
+									params={renderedWallpaper.initialParams}
+								/>
+							) : (
+								<AgentBannerWash banner={banner} />
+							)}
+						</div>
+						<div className="flex flex-wrap items-center gap-2">
+							<Button
+								onClick={() => setWallpaperPickerOpen(true)}
+								size="sm"
+								variant="outline"
+							>
+								Browse Marketplace wallpapers
+							</Button>
+							{selectedWallpaper ? (
+								<Button
+									onClick={() => updateStyle({ wallpaper: undefined })}
+									size="sm"
+									variant="ghost"
+								>
+									Use banner style
+								</Button>
+							) : null}
+						</div>
+						{storageError ? (
+							<p className="text-sm text-status-destructive" role="alert">
+								{storageError}
+							</p>
+						) : null}
 
-					<div className="flex flex-col gap-2">
-						<FieldLabel>Style</FieldLabel>
-						{/* Fixed column count, not `auto-fill`: the tiles are previews and
+						<div className="flex flex-col gap-2">
+							<FieldLabel>Style</FieldLabel>
+							{/* Fixed column count, not `auto-fill`: the tiles are previews and
 						    have to stay wide enough to read as one, so a longer preset
 						    table wraps to another row rather than shrinking every tile. */}
-						<div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-							{BANNER_PRESETS.map((preset) => {
-								const active = preset.id === banner.preset.id;
-								return (
-									<button
-										aria-pressed={active}
-										className={cn(
-											"flex flex-col gap-1 rounded-lg p-1 text-left transition-colors",
-											active ? "bg-accent" : "hover:bg-accent/50"
-										)}
-										data-testid="banner-style-tile"
-										key={preset.id}
-										onClick={() => onUpdate({ preset: preset.id })}
-										type="button"
-									>
-										<span
+							<div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+								{BANNER_PRESETS.map((preset) => {
+									const active = preset.id === banner.preset.id;
+									return (
+										<button
+											aria-pressed={active}
 											className={cn(
-												"relative block h-10 overflow-hidden rounded-md ring-1 ring-inset",
-												active ? "ring-primary" : "ring-border"
+												"flex flex-col gap-1 rounded-lg p-1 text-start transition-colors",
+												active ? "bg-accent" : "hover:bg-accent/50"
 											)}
-											style={{ background: AGENT_BANNER_BASE }}
+											data-testid="banner-style-tile"
+											key={preset.id}
+											onClick={() => updateStyle({ preset: preset.id })}
+											type="button"
 										>
-											<AgentBannerWash
-												banner={{ ...banner, preset }}
-												opacity={0.8}
-											/>
-										</span>
-										<span className="truncate px-0.5 text-[11px] text-muted-foreground">
-											{preset.label}
-										</span>
-									</button>
-								);
-							})}
-						</div>
-					</div>
-
-					<div className="flex flex-col gap-2">
-						<FieldLabel>Colour</FieldLabel>
-						<div className="flex items-center gap-2">
-							{BANNER_COLORS.map((c) => (
-								<button
-									aria-label={`Banner colour ${c}`}
-									aria-pressed={banner.color === c}
-									className={cn(
-										"size-6 rounded-full border transition-transform hover:scale-110",
-										banner.color === c
-											? "border-foreground ring-2 ring-primary"
-											: "border-border"
-									)}
-									key={c}
-									onClick={() => onUpdate({ color: c })}
-									style={{ backgroundColor: BANNER_SWATCHES[c] }}
-									type="button"
-								/>
-							))}
-							{/* Custom colour: any hue, not just the six presets. Stored as a
-							    number, which both styles accept directly. */}
-							<ColorPickerPopover
-								onValueChange={(value) => onUpdate({ color: hexToHue(value) })}
-								swatches={Object.values(BANNER_SWATCHES)}
-								triggerAriaLabel="Custom banner colour"
-								triggerClassName={cn(
-									"size-6 rounded-full p-0",
-									customHue === null
-										? "border-border"
-										: "border-foreground ring-2 ring-primary"
-								)}
-								triggerShowValue={false}
-								value={customHue === null ? "#b497cf" : hueToHex(customHue)}
-							/>
-						</div>
-					</div>
-
-					{/* Direction is a dither-only control: a gradient preset carries its
-					    own angle, and offering a direction that does nothing would read
-					    as a broken control. */}
-					{isDither ? (
-						<div className="flex flex-col gap-2">
-							<FieldLabel>Direction</FieldLabel>
-							<div className="flex items-center gap-1.5">
-								{BANNER_DIRECTIONS.map((d) => (
-									<button
-										aria-pressed={banner.direction === d}
-										className={cn(
-											"rounded-md px-2.5 py-1 text-xs capitalize transition-colors",
-											banner.direction === d
-												? "bg-primary text-primary-foreground"
-												: "bg-muted text-muted-foreground hover:bg-accent"
-										)}
-										key={d}
-										onClick={() => onUpdate({ direction: d })}
-										type="button"
-									>
-										{d}
-									</button>
-								))}
+											<span
+												className={cn(
+													"relative block h-10 overflow-hidden rounded-md",
+													styles.base
+												)}
+											>
+												<AgentBannerWash
+													banner={{ ...banner, preset }}
+													opacity={0.8}
+												/>
+											</span>
+											<span className="type-caption truncate px-0.5 text-muted-foreground">
+												{preset.label}
+											</span>
+										</button>
+									);
+								})}
 							</div>
 						</div>
-					) : null}
-				</div>
 
-				<DialogFooter>
-					<Button onClick={onReset} size="sm" variant="ghost">
-						Reset to default
-					</Button>
-					<DialogClose render={<Button size="sm" />}>Done</DialogClose>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
+						<div className="flex flex-col gap-2">
+							<FieldLabel>Colour</FieldLabel>
+							<div className="flex items-center gap-2">
+								{BANNER_COLORS.map((c) => (
+									<button
+										aria-label={tl("Banner colour {c}", { c })}
+										aria-pressed={banner.color === c}
+										className={cn(
+											"size-6 rounded-full transition-transform hover:scale-110",
+											styles.swatch,
+											banner.color === c &&
+												"ring-2 ring-primary ring-offset-2 ring-offset-background"
+										)}
+										key={c}
+										onClick={() => updateStyle({ color: c })}
+										style={
+											{
+												"--agent-banner-swatch": BANNER_SWATCHES[c],
+											} satisfies BannerPaintStyle as BannerPaintStyle
+										}
+										type="button"
+									/>
+								))}
+								{/* Custom colour: any hue, not just the six presets. Stored as a
+							    number, which both styles accept directly. */}
+								<ColorPicker
+									onValueChange={(value) =>
+										updateStyle({ color: hexToHue(value) })
+									}
+									swatches={Object.values(BANNER_SWATCHES)}
+									value={customHue === null ? "#b497cf" : hueToHex(customHue)}
+								>
+									<ColorPickerTrigger
+										aria-label="Custom banner colour"
+										render={
+											<button
+												className={cn(
+													"corner-squircle inline-flex size-6 min-w-12 items-center justify-center gap-2 bg-muted text-foreground hover:bg-accent",
+													styles.customHue,
+													customHue !== null && styles.customHueSelected
+												)}
+												type="button"
+											/>
+										}
+									>
+										<span
+											aria-hidden="true"
+											className={cn(
+												"corner-squircle size-5 shrink-0 rounded-sm",
+												styles.customHuePaint
+											)}
+											style={
+												{
+													"--agent-banner-swatch": bannerSwatchHex(
+														customHue ?? "purple"
+													),
+												} satisfies BannerPaintStyle as BannerPaintStyle
+											}
+										/>
+									</ColorPickerTrigger>
+									<ColorPickerContent>
+										<ColorPickerPanel />
+									</ColorPickerContent>
+								</ColorPicker>
+							</div>
+						</div>
+
+						{/* Direction is a dither-only control: a gradient preset carries its
+					    own angle, and offering a direction that does nothing would read
+					    as a broken control. */}
+						{isDither ? (
+							<div className="flex flex-col gap-2">
+								<FieldLabel>Direction</FieldLabel>
+								<div className="flex items-center gap-1.5">
+									{BANNER_DIRECTIONS.map((d) => (
+										<button
+											aria-pressed={banner.direction === d}
+											className={cn(
+												"rounded-md px-2.5 py-1 text-xs capitalize transition-colors",
+												banner.direction === d
+													? "bg-primary text-primary-foreground"
+													: "bg-muted text-muted-foreground hover:bg-accent"
+											)}
+											key={d}
+											onClick={() => updateStyle({ direction: d })}
+											type="button"
+										>
+											{d}
+										</button>
+									))}
+								</div>
+							</div>
+						) : null}
+					</div>
+
+					<DialogFooter>
+						<Button onClick={onReset} size="sm" variant="ghost">
+							Reset to default
+						</Button>
+						<DialogClose render={<Button size="sm" />}>Done</DialogClose>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+			<MarketplaceWallpaperPickerDialog
+				onOpenChange={setWallpaperPickerOpen}
+				onSelect={async (wallpaper) => {
+					if (onInstallWallpaper && !(await onInstallWallpaper(wallpaper))) {
+						return false;
+					}
+					return (
+						(await onUpdate({
+							wallpaper: toMarketplaceWallpaperSelection(wallpaper),
+						})) !== false
+					);
+				}}
+				open={wallpaperPickerOpen}
+				selectedId={selectedWallpaper?.id}
+				title="Choose an agent banner wallpaper"
+				wallpapers={marketplaceWallpapers}
+			/>
+		</>
 	);
 }

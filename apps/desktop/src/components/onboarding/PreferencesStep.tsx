@@ -1,24 +1,23 @@
 // The onboarding general-settings step. It is deliberately the same knobs the
 // Settings → General / Appearance panels lead with (inset sidebar, pointer
 // cursor, start-at-login) driven through the *same* setters, so whatever the
-// user picks here is already persisted by the time onboarding finishes — there
+// user picks here is already persisted by the time onboarding finishes, there
 // is no separate onboarding preference state to reconcile later.
 //
 // "Start Ryu on startup" is an OS registration (macOS LaunchAgent, Windows Run
-// key, Linux ~/.config/autostart), so the OS — not a local mirror — is the
+// key, Linux ~/.config/autostart), so the OS (not a local mirror) is the
 // source of truth: seed the toggle from the plugin and revert on write failure,
 // exactly as the General tab does. It is the one knob here that is ON by
 // default, and because there is no stored default to flip, this step performs
-// the registration once on a fresh machine — see the effect below for why
+// the registration once on a fresh machine, see the effect below for why
 // onboarding is the right (and only) place for that.
 
-import { ONBOARDING_CONTENT_DELAY_MS } from "@ryu/blocks/desktop/onboarding";
-import { Button } from "@ryu/ui/components/button";
-import { Logo as GhostOrb } from "@ryu/ui/components/logo";
-import { PageHeader } from "@ryu/ui/components/page-header";
-import { toast } from "@ryu/ui/components/sileo";
-import { StaggerReveal } from "@ryu/ui/components/stagger-reveal";
-import { Switch } from "@ryu/ui/components/switch";
+import {
+	OnboardingActions,
+	OnboardingCta,
+} from "@ryu/blocks/desktop/onboarding-shell.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import {
 	disable as disableAutostart,
@@ -36,6 +35,7 @@ import {
 	usePointerCursor,
 } from "@/src/hooks/usePointerCursor.ts";
 import { useSidebarVariant } from "@/src/hooks/useSidebarVariant.ts";
+import { ActivationStepShell } from "./ActivationStepShell.tsx";
 
 /**
  * One-shot marker for the launch-at-login opt-in below. Deliberately its own key
@@ -91,14 +91,14 @@ export function PreferencesStep({
 		}
 	};
 
-	// "Start Ryu on startup" lives in the OS, not in a local mirror — there is no
+	// "Start Ryu on startup" lives in the OS, not in a local mirror, there is no
 	// stored default to flip, so defaulting it ON means actually registering with
 	// the OS. Onboarding is where that is legitimate: the switch and its
 	// description are on screen while it happens and it is reversible in the same
 	// view, so the step itself is the consent.
 	//
 	// Strictly one-shot per machine, via its own `ryu_autostart_seeded` marker
-	// rather than `ryu_onboarding_complete` — the latter is only written when
+	// rather than `ryu_onboarding_complete`, the latter is only written when
 	// onboarding FINISHES (OnboardingPage), so it is always absent right here and
 	// would gate nothing. The marker is written before the call, so a re-run of
 	// onboarding never silently re-enables autostart for someone who turned it off.
@@ -135,7 +135,7 @@ export function PreferencesStep({
 			} catch {
 				// Unsupported platform or a refused registration: leave the switch
 				// reading its real (off) value rather than lying about the OS. No
-				// toast — the user did not ask for this, so it must not report at them.
+				// toast, the user did not ask for this, so it must not report at them.
 				return;
 			}
 			if (!(cancelled || userTouchedLaunchAtLogin.current)) {
@@ -166,98 +166,67 @@ export function PreferencesStep({
 	};
 
 	return (
-		// Mirrors the shared OnboardingShell: the outer box owns the scroll and the
-		// inner column uses `min-h-full` so it centres when it fits and grows when it
-		// doesn't (the page wrapper is `h-screen overflow-hidden`).
-		<div className="scroll-fade h-full w-full overflow-y-auto">
-			<div
-				className="flex min-h-full w-full flex-col items-center justify-center gap-8 p-8"
-				data-tauri-drag-region="true"
-			>
-				<StaggerReveal>
-					<div className="shrink-0">
-						<GhostOrb size="50px" variant="outline" />
-					</div>
-					<PageHeader
-						stagger={false}
-						subtitle="A few general settings to start with. You can change any of them later in Settings."
-						title="Set your preferences"
-					/>
-				</StaggerReveal>
-
-				{/* The content picks the cascade back up where the header left it, so
-				    the settings card and the Continue row arrive one after another
-				    instead of as one block. Outside the reveal above on purpose:
-				    revealing this column there AND its rows here would apply the
-				    travel and the blur twice to the same rows. */}
-				<div className="flex w-full max-w-md flex-col gap-6">
-					<StaggerReveal startDelay={ONBOARDING_CONTENT_DELAY_MS} wrap>
-						<SettingsGroup>
-							<SettingsItem
-								actions={
-									<Switch
-										checked={sidebarVariant === "inset"}
-										id="onboarding-inset-sidebar"
-										onCheckedChange={(checked) =>
-											setSidebarVariant(checked ? "inset" : "floating")
-										}
-									/>
-								}
-								description="Sit the sidebar flush against the window edge and pull the main content in as its own rounded card. Turn off to float the sidebar as a rounded card over a flush canvas."
-								title="Inset sidebar"
-							/>
-							<SettingsItem
-								actions={
-									<Switch
-										checked={pointerCursorEnabled}
-										id="onboarding-pointer-cursor"
-										onCheckedChange={setPointerCursor}
-									/>
-								}
-								description="Show a pointer cursor when hovering over interactive elements."
-								title="Pointer cursor"
-							/>
-							{canManageDesktopLifecycle ? (
-								<>
-									<SettingsItem
-										actions={
-											<Switch
-												checked={launchAtLogin}
-												id="onboarding-launch-at-login"
-												onCheckedChange={handleLaunchAtLogin}
-											/>
-										}
-										description="Start Ryu automatically when you sign in to your device, so your agents and background work are ready without opening it yourself."
-										title="Start Ryu on startup"
-									/>
-									<SettingsItem
-										actions={
-											<Switch
-												checked={closeToTray}
-												id="onboarding-close-to-tray"
-												onCheckedChange={handleCloseToTray}
-											/>
-										}
-										description="Closing the window leaves Ryu running in the tray so background agents keep going. Quit from the tray menu to stop it completely."
-										title="Stay in tray on close"
-									/>
-								</>
-							) : null}
-						</SettingsGroup>
-
-						<div className="flex items-center justify-end">
-							<Button
-								disabled={busy}
-								onClick={onContinue}
-								size="lg"
-								variant="mono"
-							>
-								{busy ? "Finishing…" : "Continue"}
-							</Button>
-						</div>
-					</StaggerReveal>
-				</div>
-			</div>
-		</div>
+		<ActivationStepShell
+			subtitle="You can change any of these later in Settings."
+			title="Set your preferences"
+		>
+			<SettingsGroup>
+				<SettingsItem
+					actions={
+						<Switch
+							checked={sidebarVariant === "inset"}
+							id="onboarding-inset-sidebar"
+							onCheckedChange={(checked) =>
+								setSidebarVariant(checked ? "inset" : "floating")
+							}
+						/>
+					}
+					description="Sit the sidebar flush against the window, with the content as its own card."
+					title="Inset sidebar"
+				/>
+				<SettingsItem
+					actions={
+						<Switch
+							checked={pointerCursorEnabled}
+							id="onboarding-pointer-cursor"
+							onCheckedChange={setPointerCursor}
+						/>
+					}
+					description="Show a pointer cursor when hovering over interactive elements."
+					title="Pointer cursor"
+				/>
+				{canManageDesktopLifecycle ? (
+					<>
+						<SettingsItem
+							actions={
+								<Switch
+									checked={launchAtLogin}
+									id="onboarding-launch-at-login"
+									onCheckedChange={handleLaunchAtLogin}
+								/>
+							}
+							description="Start Ryu when you sign in, so your agents are ready."
+							title="Start Ryu on startup"
+						/>
+						<SettingsItem
+							actions={
+								<Switch
+									checked={closeToTray}
+									id="onboarding-close-to-tray"
+									onCheckedChange={handleCloseToTray}
+								/>
+							}
+							description="Closing the window keeps Ryu and its background agents running."
+							title="Stay in tray on close"
+						/>
+					</>
+				) : null}
+			</SettingsGroup>
+			<OnboardingActions>
+				<OnboardingCta disabled={busy} onClick={onContinue}>
+					{busy ? "Finishing…" : "Continue"}
+				</OnboardingCta>
+			</OnboardingActions>
+		</ActivationStepShell>
 	);
 }

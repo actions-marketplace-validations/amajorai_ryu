@@ -1,25 +1,17 @@
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Card, CardContent, CardHeader } from "@ryu/ui/components/card";
+import { Refresh01Icon, SparklesIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages, useRichLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { Label } from "@ryu/ui/components/label";
-import { toast } from "@ryu/ui/components/sileo";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
-import {
-	ArrowRight,
-	Check,
-	Clock3,
-	RefreshCw,
-	Sparkles,
-	X,
-} from "lucide-react";
+} from "@ryu/ui/components/empty.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useCallback, useEffect, useState } from "react";
+import { useRememberChats } from "@/src/hooks/useRememberChats.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import { ApiError } from "@/src/lib/api/client.ts";
 import {
@@ -30,126 +22,46 @@ import {
 	getDreamSettings,
 	type MemoryProposal,
 	rejectMemoryProposal,
+	rollbackMemoryProposal,
 	runDreamReview,
 	updateDreamSettings,
-} from "@/src/lib/api/memory.ts";
+} from "@/src/lib/api/memory-dream.ts";
+import { fetchOrgFeatures } from "@/src/lib/api/org-features.ts";
+import { formatLocalDateTime } from "@/src/lib/locale-format.ts";
+import { ProposalCard } from "./MemoryDreamProposalCard.tsx";
+import { MemoryDreamRecent } from "./MemoryDreamRecent.tsx";
+import { MemoryDreamSchedule } from "./MemoryDreamSchedule.tsx";
+import {
+	MemoryRememberChatsCard,
+	MemoryRememberChatsPrompt,
+} from "./MemoryRememberChats.tsx";
+import {
+	dreamSummary,
+	type ReviewConflictKind,
+	reviewConflictKind,
+	undoConflictKind,
+} from "./memory-dream-copy.ts";
 
-function isUnsupported(error: unknown): boolean {
-	return error instanceof ApiError && [404, 405, 501].includes(error.status);
-}
-
-function formatReviewDate(timestamp: number): string {
-	if (!timestamp) {
-		return "Not run yet";
+function reviewConflictDescription(kind: ReviewConflictKind): string {
+	switch (kind) {
+		case "already_accepted":
+			return "It was already accepted elsewhere.";
+		case "already_rejected":
+			return "It was already rejected elsewhere.";
+		case "already_undone":
+			return "It was accepted and then undone elsewhere.";
+		case "target_deleted":
+			return "The memory it changes was deleted, so it was closed automatically.";
+		case "target_changed":
+			return "The memory it changes was edited or archived since. Reject it, or run Dream again.";
+		default:
+			return "It was already handled elsewhere.";
 	}
-	return new Intl.DateTimeFormat(undefined, {
-		dateStyle: "medium",
-		timeStyle: "short",
-	}).format(timestamp);
-}
-
-function ProposalDiff({ proposal }: { proposal: MemoryProposal }) {
-	const previous = proposal.current?.content ?? null;
-	const next = proposal.proposed.content;
-	return (
-		<div className="flex flex-col gap-2">
-			<div className="flex items-center gap-2 text-muted-foreground text-xs">
-				<span>{previous ? "Update" : "New memory"}</span>
-				<ArrowRight className="size-3.5" />
-				<span>{proposal.proposed.category.replaceAll("_", " ")}</span>
-			</div>
-			{previous ? (
-				<div className="grid gap-2 md:grid-cols-2">
-					<div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3">
-						<div className="mb-1 font-medium text-status-destructive text-xs">
-							Before
-						</div>
-						<p className="whitespace-pre-wrap text-sm leading-relaxed">
-							{previous}
-						</p>
-					</div>
-					<div className="rounded-lg border border-success/25 bg-success/5 p-3">
-						<div className="mb-1 font-medium text-status-success text-xs">
-							Proposed
-						</div>
-						<p className="whitespace-pre-wrap text-sm leading-relaxed">
-							{next}
-						</p>
-					</div>
-				</div>
-			) : (
-				<div className="rounded-lg border border-success/25 bg-success/5 p-3">
-					<p className="whitespace-pre-wrap text-sm leading-relaxed">{next}</p>
-				</div>
-			)}
-			<div className="flex flex-wrap gap-1.5">
-				<Badge variant="secondary">{proposal.proposed.scope}</Badge>
-				<Badge variant="outline">
-					Importance {proposal.proposed.importance}
-				</Badge>
-				{proposal.proposed.tags.map((tag) => (
-					<Badge key={tag} variant="outline">
-						#{tag}
-					</Badge>
-				))}
-			</div>
-		</div>
-	);
-}
-
-function ProposalCard({
-	busy,
-	onAccept,
-	onReject,
-	proposal,
-}: {
-	busy: boolean;
-	onAccept: (proposal: MemoryProposal) => void;
-	onReject: (proposal: MemoryProposal) => void;
-	proposal: MemoryProposal;
-}) {
-	return (
-		<Card className="border-border/70 shadow-none" data-testid="dream-proposal">
-			<CardHeader className="gap-3 border-border/60 border-b pb-4">
-				<div className="flex items-start justify-between gap-4">
-					<div className="min-w-0">
-						<div className="flex flex-wrap items-center gap-2">
-							<h2 className="font-medium text-sm">Proposed memory</h2>
-							{proposal.source ? (
-								<Badge variant="secondary">{proposal.source}</Badge>
-							) : null}
-						</div>
-						{proposal.reason ? (
-							<p className="mt-1 text-muted-foreground text-xs">
-								{proposal.reason}
-							</p>
-						) : null}
-					</div>
-					<Badge variant="outline">Needs review</Badge>
-				</div>
-			</CardHeader>
-			<CardContent className="flex flex-col gap-4 pt-4">
-				<ProposalDiff proposal={proposal} />
-				<div className="flex flex-wrap justify-end gap-2 border-border/60 border-t pt-3">
-					<Button
-						disabled={busy}
-						onClick={() => onReject(proposal)}
-						variant="ghost"
-					>
-						<X className="size-4" />
-						Reject
-					</Button>
-					<Button disabled={busy} onClick={() => onAccept(proposal)}>
-						<Check className="size-4" />
-						Accept memory
-					</Button>
-				</div>
-			</CardContent>
-		</Card>
-	);
 }
 
 export function MemoryDreamReview({ target }: { target: ApiTarget }) {
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	const [review, setReview] = useState<DreamReview | null>(null);
 	const [settings, setSettings] = useState<DreamSettings>({
 		automatic: false,
@@ -161,14 +73,23 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 	const [busyProposal, setBusyProposal] = useState<string | null>(null);
 	const [error, setError] = useState<unknown>(null);
 	const [settingsError, setSettingsError] = useState(false);
+	// Core never runs automatic review on an organization-bound node.
+	const [managed, setManaged] = useState(false);
+	const chats = useRememberChats(target);
+	// Core refused the last run (409) because Remember chats is off.
+	const [chatsRequired, setChatsRequired] = useState(false);
+	const showChatsPrompt = chatsRequired && chats.enabled !== true;
 
 	const load = useCallback(async () => {
 		setLoading(true);
 		setError(null);
-		const [reviewResult, settingsResult] = await Promise.allSettled([
+		const [reviewResult, settingsResult, orgResult] = await Promise.allSettled([
 			getDreamReview(target),
 			getDreamSettings(target),
+			fetchOrgFeatures(target),
 		]);
+		// An older Core without the route is an unbound node.
+		setManaged(orgResult.status === "fulfilled" && orgResult.value.managed);
 		if (reviewResult.status === "fulfilled") {
 			setReview(reviewResult.value);
 		} else {
@@ -190,16 +111,26 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 	const run = async () => {
 		setRunning(true);
 		try {
-			setReview(
-				await runDreamReview(
-					target,
-					settings.automatic ? "automatic" : "manual"
-				)
+			const next = await runDreamReview(
+				target,
+				settings.automatic ? "automatic" : "manual"
 			);
+			setChatsRequired(false);
+			// A run lists new proposals only; keep the undoable ones.
+			setReview((current) => ({ ...next, recent: current?.recent ?? [] }));
 			toast.success("Dream review ready", {
 				description: "Review the proposed memories below before saving them.",
 			});
 		} catch (nextError) {
+			if (nextError instanceof ApiError && nextError.status === 409) {
+				// Core's gate is the truth: re-read the opt-in, which may have
+				// been turned off from another window, so the prompt can show.
+				setChatsRequired(true);
+				if ((await chats.reload()) !== false) {
+					toast.error("Dream needs Remember chats");
+				}
+				return;
+			}
 			setError(nextError);
 			toast.error("Dream review couldn't run", {
 				description: "Check that this node supports Dream and try again.",
@@ -209,16 +140,68 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 		}
 	};
 
-	const toggleAutomatic = async (automatic: boolean) => {
+	const enableChats = async () => {
+		if (await chats.setEnabled(true)) {
+			setChatsRequired(false);
+			toast.success("Remember chats is on", {
+				description: "Run Dream now to review your recent conversations.",
+			});
+		} else {
+			toast.error("Couldn't turn on Remember chats");
+		}
+	};
+
+	const saveSettings = async (patch: Partial<DreamSettings>) => {
 		const previous = settings;
-		setSettings((current) => ({ ...current, automatic }));
+		setSettings((current) => ({ ...current, ...patch }));
 		try {
-			setSettings(await updateDreamSettings(target, { automatic }));
+			setSettings(await updateDreamSettings(target, patch));
 		} catch {
 			setSettings(previous);
 			setSettingsError(true);
-			toast.error("Automatic Dream review couldn't be saved");
+			toast.error(
+				patch.automatic === undefined
+					? "Dream quiet hours couldn't be saved"
+					: "Automatic Dream review couldn't be saved"
+			);
 		}
+	};
+
+	// Core refused an Accept or Reject (409): the proposal was handled
+	// elsewhere, or the memory it changes was deleted or edited since. Take
+	// Core's current queue so the list matches it, and say which.
+	const explainReviewConflict = async (
+		proposal: MemoryProposal,
+		conflict: ApiError,
+		action: "accept" | "reject"
+	) => {
+		const kind = reviewConflictKind(conflict.code);
+		let fresh: DreamReview | null = null;
+		try {
+			fresh = await getDreamReview(target);
+		} catch {
+			fresh = null;
+		}
+		setReview((current) => {
+			if (fresh) {
+				return fresh;
+			}
+			// Only an edited target leaves the proposal pending.
+			return current && kind !== "target_changed"
+				? {
+						...current,
+						proposals: current.proposals.filter(
+							(item) => item.id !== proposal.id
+						),
+					}
+				: current;
+		});
+		toast.error(
+			action === "accept"
+				? "Couldn't accept this memory"
+				: "Couldn't reject this proposal",
+			{ description: reviewConflictDescription(kind) }
+		);
 	};
 
 	const accept = async (proposal: MemoryProposal) => {
@@ -232,14 +215,24 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 							proposals: current.proposals.filter(
 								(item) => item.id !== proposal.id
 							),
+							recent: [
+								{ ...proposal, status: "applied" },
+								...current.recent.filter((item) => item.id !== proposal.id),
+							],
 						}
 					: current
 			);
-			toast.success("Memory accepted");
-		} catch {
-			toast.error("Couldn't accept this memory", {
-				description: "The proposal is still waiting for review.",
-			});
+			toast.success(
+				proposal.operation === "archive" ? "Memory archived" : "Memory accepted"
+			);
+		} catch (acceptError) {
+			if (acceptError instanceof ApiError && acceptError.status === 409) {
+				await explainReviewConflict(proposal, acceptError, "accept");
+			} else {
+				toast.error("Couldn't accept this memory", {
+					description: "The proposal is still waiting for review.",
+				});
+			}
 		} finally {
 			setBusyProposal(null);
 		}
@@ -260,62 +253,136 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 					: current
 			);
 			toast.success("Proposal rejected");
+		} catch (rejectError) {
+			if (rejectError instanceof ApiError && rejectError.status === 409) {
+				await explainReviewConflict(proposal, rejectError, "reject");
+			} else {
+				toast.error("Couldn't reject this proposal");
+			}
+		} finally {
+			setBusyProposal(null);
+		}
+	};
+
+	// Core refused an Undo (409). Take its current list of undoable changes,
+	// so one already undone elsewhere disappears, and say why it failed.
+	const explainUndoConflict = async (
+		proposal: MemoryProposal,
+		conflict: ApiError
+	) => {
+		let recent: MemoryProposal[] | null = null;
+		try {
+			recent = (await getDreamReview(target)).recent;
 		} catch {
-			toast.error("Couldn't reject this proposal");
+			recent = null;
+		}
+		const kind = undoConflictKind(
+			conflict.serverMessage,
+			recent ? recent.some((item) => item.id === proposal.id) : null
+		);
+		setReview((current) => {
+			if (!current) {
+				return current;
+			}
+			const listed = recent ?? current.recent;
+			return {
+				...current,
+				recent:
+					kind === "gone"
+						? listed.filter((item) => item.id !== proposal.id)
+						: listed,
+			};
+		});
+		if (kind === "gone") {
+			toast.error("This change can't be undone", {
+				description: "It was already undone or changed elsewhere.",
+			});
+		} else if (kind === "deleted") {
+			toast.error("Couldn't undo this change", {
+				description: "A memory this change touched was deleted since.",
+			});
+		} else {
+			toast.error("Couldn't undo this change", {
+				description:
+					"A later change builds on this memory. Undo that one first.",
+			});
+		}
+	};
+
+	const undo = async (proposal: MemoryProposal) => {
+		setBusyProposal(proposal.id);
+		try {
+			await rollbackMemoryProposal(target, proposal.id);
+			setReview((current) =>
+				current
+					? {
+							...current,
+							recent: current.recent.filter((item) => item.id !== proposal.id),
+						}
+					: current
+			);
+			toast.success("Change undone", {
+				description: "Memory is back to how it was before you accepted it.",
+			});
+		} catch (undoError) {
+			if (undoError instanceof ApiError && undoError.status === 409) {
+				await explainUndoConflict(proposal, undoError);
+			} else {
+				toast.error("Couldn't undo this change", {
+					description: "Check the active node connection and try again.",
+				});
+			}
 		} finally {
 			setBusyProposal(null);
 		}
 	};
 
 	return (
-		<div className="mx-auto flex max-w-3xl flex-col gap-4">
+		<div className="flex w-full flex-col gap-4">
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div>
-					<div className="flex items-center gap-2">
-						<Sparkles className="size-5 text-primary" />
-						<h1 className="font-medium text-lg">Dream review</h1>
-					</div>
+					<h1 className="font-medium text-lg">Dream review</h1>
 					<p className="mt-1 max-w-xl text-muted-foreground text-sm">
 						Dream looks back at recent conversations and suggests durable
 						memories. Nothing is saved until you accept it.
 					</p>
 				</div>
 				<Button disabled={loading} loading={running} onClick={run}>
-					{!running && <RefreshCw className="size-4" />}
+					{!running && (
+						<HugeiconsIcon className="size-4" icon={Refresh01Icon} />
+					)}
 					{running ? "Reviewing…" : "Run Dream now"}
 				</Button>
 			</div>
 
-			<Card className="border-primary/20 bg-primary/5 shadow-none">
-				<CardContent className="flex flex-wrap items-center justify-between gap-4 pt-5">
-					<div className="flex items-start gap-3">
-						<div className="rounded-full bg-primary/10 p-2 text-primary">
-							<Clock3 className="size-4" />
-						</div>
-						<div>
-							<Label htmlFor="dream-automatic">Automatic review</Label>
-							<p className="mt-1 text-muted-foreground text-xs">
-								Let Dream prepare proposals on its own. You still decide what
-								enters Memory.
-							</p>
-						</div>
-					</div>
-					<Switch
-						checked={settings.automatic}
-						disabled={settingsError}
-						id="dream-automatic"
-						onCheckedChange={toggleAutomatic}
-					/>
-				</CardContent>
-			</Card>
+			<MemoryDreamSchedule
+				disabled={settingsError}
+				managed={managed}
+				onChange={(patch) => void saveSettings(patch)}
+				settings={settings}
+			/>
 
-			{error && isUnsupported(error) ? (
-				<Empty className="border border-dashed py-12">
+			<MemoryRememberChatsCard chats={chats} />
+
+			{showChatsPrompt ? (
+				<MemoryRememberChatsPrompt
+					onEnable={() => void enableChats()}
+					saving={chats.saving}
+				/>
+			) : null}
+
+			{error &&
+			error instanceof ApiError &&
+			[404, 405, 501].includes(error.status) ? (
+				<Empty appearance="bordered">
 					<EmptyHeader>
 						<EmptyTitle>Dream is not available on this node yet</EmptyTitle>
 						<EmptyDescription>
-							Update Core to enable review proposals. The desktop is ready for
-							the Dream API at <code>/api/memory/dream/review</code>.
+							{tlRich(
+								"Update Core to enable review proposals. The desktop is ready for the Dream API at <code>{endpoint}</code>.",
+								{ endpoint: "/api/memory/dream/review" },
+								{ code: (children) => <code>{children}</code> }
+							)}
 						</EmptyDescription>
 					</EmptyHeader>
 					<Button onClick={() => void load()} variant="ghost">
@@ -323,11 +390,9 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 					</Button>
 				</Empty>
 			) : loading ? (
-				<div className="flex justify-center py-16">
-					<Spinner />
-				</div>
+				<SkeletonRows spacing="review" />
 			) : error ? (
-				<Empty className="border border-dashed py-12">
+				<Empty appearance="bordered">
 					<EmptyHeader>
 						<EmptyTitle>Dream couldn't load</EmptyTitle>
 						<EmptyDescription>
@@ -341,11 +406,14 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 			) : review?.proposals.length ? (
 				<>
 					<div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground text-xs">
+						<span>{dreamSummary(review, tl)}</span>
 						<span>
-							{review.summary ??
-								`${review.proposals.length} proposal${review.proposals.length === 1 ? "" : "s"} waiting for your review.`}
+							{review.generatedAt
+								? tl("Last run {date}", {
+										date: formatLocalDateTime(review.generatedAt),
+									})
+								: tl("Not run yet")}
 						</span>
-						<span>Last run {formatReviewDate(review.generatedAt)}</span>
 					</div>
 					<div className="flex flex-col gap-3">
 						{review.proposals.map((proposal) => (
@@ -360,7 +428,7 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 					</div>
 				</>
 			) : (
-				<Empty className="border border-dashed py-12">
+				<Empty appearance="bordered">
 					<EmptyHeader>
 						<EmptyTitle>No new memories to review</EmptyTitle>
 						<EmptyDescription>
@@ -369,11 +437,18 @@ export function MemoryDreamReview({ target }: { target: ApiTarget }) {
 						</EmptyDescription>
 					</EmptyHeader>
 					<Button disabled={running} onClick={run}>
-						<Sparkles className="size-4" />
+						<HugeiconsIcon className="size-4" icon={SparklesIcon} />
 						Run Dream now
 					</Button>
 				</Empty>
 			)}
+			{review && !loading && !error ? (
+				<MemoryDreamRecent
+					busyProposal={busyProposal}
+					onUndo={undo}
+					recent={review.recent}
+				/>
+			) : null}
 		</div>
 	);
 }

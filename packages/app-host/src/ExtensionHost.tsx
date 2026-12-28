@@ -1,3 +1,4 @@
+import { resolveRpcStream } from "./streaming-rpc.ts";
 // The desktop extension host (#446): renders a plugin's UI in a SANDBOXED,
 // null-origin <iframe> and establishes a capability-gated postMessage RPC bridge
 // between the host (this trusted webview) and the plugin (the frame).
@@ -18,162 +19,108 @@
 //     `port2` into the frame, and runs all RPC over `port1`. Point-to-point ports
 //     sidestep the `targetOrigin: "*"` ambiguity a null-origin frame would force.
 //
-// ⚠️ THE FRAME'S CSP IS NOT THE ONLY CSP IT OBEYS. A document loaded from
-// `about:srcdoc` gets NO fresh policy container — it INHERITS the embedder's CSP,
+// ! THE FRAME'S CSP IS NOT THE ONLY CSP IT OBEYS. A document loaded from
+// `about:srcdoc` gets NO fresh policy container, it INHERITS the embedder's CSP,
 // and the inherited policy and the frame's own `<meta>` policy then apply as a
 // conjunction. So the bootstrap that posts `ryu-plugin-ready` runs only if the
 // EMBEDDING SHELL's `script-src` also permits inline script. It does not degrade:
 // the frame goes silent, no handshake ever lands, and every app sits on
 // "the sandboxed interface hasn't connected yet" forever.
 //
-// That is not hypothetical — setting `app.security.csp` to `script-src 'self'` in
+// That is not hypothetical, setting `app.security.csp` to `script-src 'self'` in
 // `apps/desktop/src-tauri/tauri.conf.json` killed every companion, widget and
 // artifact frame in packaged builds (dev builds load from the vite devUrl, which
 // serves no CSP, so it looked fine right up to the installer). `apps/extension`
 // hit the same wall under MV3, where the page CSP cannot be loosened at all, and
-// had to move to a real sandbox page with `iframe src` — see
-// `apps/extension/entrypoints/sandbox/main.ts`.
+// had to move to a real sandbox page with `iframe src`, see
+// `apps/extension/entrypoints/sandbox/main.ts`. Such a host passes `sandboxPage`:
+// the frame loads that page, which receives this same document once and writes
+// it over itself, so everything below (nonce, source identity, grant gate) holds.
 //
 // Before tightening a host surface's CSP, run `apps/desktop/e2e/companion-host.spec.ts`
-// — it mounts real app bundles under the shell policy read out of the Tauri config.
+// it mounts real app bundles under the shell policy read out of the Tauri config.
 // The full rationale for the shipped `script-src` / `script-src-elem` /
 // `script-src-attr` split lives in `docs/desktop-extension-host-spec.md` §3.1.
 
-import type { MutableRefObject } from "react";
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { z } from "zod";
 import {
-	asAgentRunArg,
-	asFinetuneIdArg,
-	asRealtimeConnectionArg,
 	asRpcRequest,
 	assertGranted,
-	type Capability,
 	CodedRpcError,
-	dispatchRpc,
-	type HostPush,
-	type HostServices,
 	type RpcChunk,
 	type RpcResponse,
 	STREAMING_METHODS,
 	toRpcError,
 } from "./rpc.ts";
 
-/** The iframe `sandbox` token list — the whole isolation boundary in one
- *  constant. `allow-scripts` ONLY: NO `allow-same-origin` (which would grant the
- *  frame the app's origin → parent DOM, cookies, storage, and Tauri IPC), and NO
- *  `allow-popups` / `allow-top-navigation` / `allow-forms`. Exported so the
- *  DOM-free `sandbox_never_same_origin` test can assert it without rendering the
- *  component. Do NOT add `allow-same-origin`; it converts the sandbox into full
- *  parent access (invariant #2). */
-export const IFRAME_SANDBOX = "allow-scripts";
+export {
+	APP_DOWNLOAD_GRANT,
+	type ExtensionFrameMessage,
+	frameMessageSchema,
+	type HandshakeInputs,
+	handshakeHostApiVersion,
+	IFRAME_SANDBOX,
+	SANDBOX_DOCUMENT_KIND,
+	SANDBOX_READY_KIND,
+	type SandboxDocumentMessage,
+	sandboxDocumentMessageSchema,
+	sandboxForCompanion,
+	sandboxForDownloads,
+	shouldEnableCompanionFormEvents,
+	shouldSendSandboxDocument,
+	shouldTransferPort,
+} from "./extension-host-handshake.ts";
+
+import {
+	frameMessageSchema,
+	handshakeHostApiVersion,
+	sandboxForCompanion,
+	shouldTransferPort,
+} from "./extension-host-handshake.ts";
 
 /**
  * Attach the handshake listener during the COMMIT, not from a passive effect.
  *
  * React flushes `useEffect` in a scheduler task, which the iframe's own load task
- * can beat — and a `ryu-plugin-ready` posted before the listener exists is dropped
+ * can beat, and a `ryu-plugin-ready` posted before the listener exists is dropped
  * with nothing to re-deliver it. The frame now re-announces until the port lands
  * (`handshakeAnnounceScript`), so this is no longer load-bearing; it just closes
  * the window instead of paying a retry tick for it. `useLayoutEffect` warns under
  * SSR, so fall back to `useEffect` where there is no DOM.
  */
 const useHandshakeEffect =
-	typeof document === "undefined" ? useEffect : useLayoutEffect;
+	globalThis.document === undefined ? useEffect : useLayoutEffect;
 
-/** Inputs to the handshake decision, pulled out of the DOM event so the decision
- *  is a pure function. */
-export interface HandshakeInputs {
-	/** Whether a port has already been transferred (a channel already exists). A
-	 *  second "ready" after connect must NEVER mint a second channel. */
-	alreadyConnected: boolean;
-	/** The nonce the host baked into `srcdoc` and expects echoed back. */
-	expectedNonce: string;
-	/** Whether `event.source === iframe.contentWindow` (the frame we created).
-	 *  `event.origin` is the literal "null" for a null-origin frame and is NOT a
-	 *  usable auth boundary, so source-identity + nonce carry the check. */
-	fromThisFrame: boolean;
-}
+export type { ExtensionHostProps } from "./extension-host-props.ts";
 
-/**
- * Decide whether to transfer a fresh RPC port in response to a window message.
- *
- * Returns `true` ONLY when the message is a `ryu-plugin-ready` echoing the
- * expected nonce, from the frame we created, and no channel exists yet. Pure so
- * the adversarial tests (`forged_nonce_rejected`, `wrong_source_rejected`,
- * `stolen_port_second_handshake_rejected`) can assert every rejection path
- * without a DOM.
- */
-export function shouldTransferPort(
-	data: unknown,
-	{ expectedNonce, fromThisFrame, alreadyConnected }: HandshakeInputs
-): boolean {
-	if (alreadyConnected) {
-		return false;
-	}
-	const msg = data as { kind?: string; nonce?: string } | null;
-	const isReady =
-		msg?.kind === "ryu-plugin-ready" && msg.nonce === expectedNonce;
-	return Boolean(isReady && fromThisFrame);
-}
-
-/**
- * Extract the `hostApiVersion` a frame announces in its `ryu-plugin-ready`
- * handshake, or `null` when absent (a LEGACY frame built before the envelope was
- * versioned). Pure so it is unit-testable without a DOM.
- *
- * The host TOLERATES a missing version this major — the contract is additive
- * within a major, so a `1.x` frame loads on a `1.y` (y ≥ x) host unchanged.
- * Absence is annotated (the caller stamps it on the iframe), never
- * rejected: {@link shouldTransferPort} — the accept/reject gate — deliberately
- * does NOT read this field.
- */
-export function handshakeHostApiVersion(data: unknown): string | null {
-	const msg = data as { hostApiVersion?: unknown } | null;
-	const v = msg?.hostApiVersion;
-	return typeof v === "string" && v.length > 0 ? v : null;
-}
-
-export interface ExtensionHostProps {
-	/** Capabilities the host grants this plugin instance. For the MVP this is
-	 *  host-provided config; reading it from `manifest.json` grants is #443. */
-	granted: ReadonlySet<Capability>;
-	/** The host-generated nonce baked into `srcdoc`. The frame echoes it in its
-	 *  "ready" handshake; the host verifies it before transferring the RPC port. */
-	nonce: string;
-	/** Optional: notified when the bridge connects, for UI affordances. */
-	onConnected?: () => void;
-	/**
-	 * Optional host-owned messages emitted by the mounted frame. The callback is
-	 * invoked only for messages whose source is this iframe; RPC handshakes still
-	 * remain handled by the host below.
-	 */
-	onMessage?: (data: unknown) => void;
-	/** Optional (widget host, ADDITIVE): a ref the host fills with a push function
-	 *  once the port is live, so the caller can send `ryu-widget-set-globals` to the
-	 *  frame (spec §1.2 `HostPush`). Cleared to `null` on unmount. The plugin caller
-	 *  (`PluginHostPanel`) omits it and is unaffected. */
-	pushRef?: MutableRefObject<((msg: HostPush) => void) | null>;
-	/** The privileged services the host runs on the plugin's behalf (the plugin
-	 *  never holds the Core token). */
-	services: HostServices;
-	/** The plugin's sandboxed document. Must already have `nonce` interpolated by
-	 *  its builder (see `example-plugin.ts`). */
-	srcdoc: string;
-	/** Resolved host theme tokens to push into a mounted companion without
-	 *  requiring the app to request the shell-integration capability. */
-	themeTokens?: Readonly<Record<string, string>>;
-	title: string;
-}
+import { wrapAppFrameDocument } from "./app-frame-wrapper.ts";
+import { createCallBudget } from "./call-budget.ts";
+import type { ExtensionHostProps } from "./extension-host-props.ts";
+import { dispatchFrameRpc } from "./frame-rpc.ts";
+import { createMcpAppBridge } from "./mcp-app-bridge.ts";
+import {
+	armNavigationTeardown,
+	SANDBOX_PAGE_EXPECTED_LOADS,
+	SRCDOC_EXPECTED_LOADS,
+	sandboxFrameState,
+	sendSandboxDocument,
+} from "./sandbox-frame-guard.ts";
+import { createLivenessGate } from "./sandbox-liveness-gate.ts";
 
 export function ExtensionHost({
 	srcdoc,
 	nonce,
 	granted,
+	allowDownloads = false,
+	allowForms = false,
 	services,
 	onConnected,
 	onMessage,
 	pushRef,
+	sandboxPage,
 	themeTokens,
+	streamingPrivacyActive = true,
 	title,
 }: ExtensionHostProps) {
 	const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -195,11 +142,51 @@ export function ExtensionHost({
 	// so the bridge effect stays keyed on [granted, nonce] only, like the others).
 	const pushRefRef = useRef(pushRef);
 	pushRefRef.current = pushRef;
+	const privacyRef = useRef(streamingPrivacyActive);
+	privacyRef.current = streamingPrivacyActive;
+	// Counts document changes for the iframe key (both transports).
+	const documentGeneration = useRef({ generation: 0, srcdoc });
+	if (documentGeneration.current.srcdoc !== srcdoc) {
+		documentGeneration.current = {
+			generation: documentGeneration.current.generation + 1,
+			srcdoc,
+		};
+	}
+	// RB-2: the srcdoc transport mounts the app document inside a host-written
+	// wrapper whose policy refuses navigating the app frame off `about:`.
+	const frameDocument = wrapAppFrameDocument(
+		srcdoc,
+		sandboxForCompanion({ allowDownloads, allowForms, srcdoc })
+	);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new srcdoc owns a new bridge even when a caller retains its nonce.
 	useHandshakeEffect(() => {
 		const iframe = iframeRef.current;
-		if (!iframe) {
+		const expectedSandbox = sandboxForCompanion({
+			allowDownloads,
+			allowForms,
+			srcdoc,
+		});
+		const documentLoaded =
+			sandboxPage === undefined
+				? iframe?.srcdoc === frameDocument
+				: iframe?.getAttribute("src") === sandboxPage;
+		if (
+			!(iframe && documentLoaded) ||
+			iframe.getAttribute("sandbox") !== expectedSandbox
+		) {
+			return;
+		}
+		// Per-ELEMENT state for every transport, so the document (sandbox page)
+		// and the port go over once per iframe (not once per effect run) and a
+		// self-navigated frame, whose new document escapes `connect-src 'none'`,
+		// is never bridged again.
+		const frameState = sandboxFrameState(
+			iframe,
+			sandboxPage === undefined
+				? SRCDOC_EXPECTED_LOADS
+				: SANDBOX_PAGE_EXPECTED_LOADS
+		);
+		if (frameState.navigated) {
 			return;
 		}
 		let port: MessagePort | null = null;
@@ -208,40 +195,50 @@ export function ExtensionHost({
 		// `agent.cancel` can abort the matching in-flight stream and unmount can abort
 		// all of them.
 		const activeStreams = new Map<number, AbortController>();
-		// Every valid unary and streaming request consumes the same per-frame
-		// in-flight budget. This is intentionally owned by the host instance, so
-		// one app cannot turn a valid grant into unbounded promise/service work.
-		const MAX_IN_FLIGHT_CALLS = 32;
-		let inFlightCalls = 0;
-		const tryAcquireCall = (): boolean => {
-			if (inFlightCalls >= MAX_IN_FLIGHT_CALLS) {
-				return false;
-			}
-			inFlightCalls += 1;
-			return true;
-		};
-		const releaseCall = (): void => {
-			inFlightCalls = Math.max(0, inFlightCalls - 1);
-		};
+		// One per-frame in-flight budget for unary and streaming calls, so one app
+		// cannot turn a valid grant into unbounded promise/service work.
+		const { tryAcquireCall, releaseCall } = createCallBudget();
+		// Window traffic is delivered only once the realm holding the port
+		// acknowledges a probe (a self-navigated document cannot).
+		const liveness = createLivenessGate();
 		const readLifetime = new AbortController();
+		const mcpApp = createMcpAppBridge({
+			granted,
+			services: () => servicesRef.current,
+			send: (message) => iframe.contentWindow?.postMessage(message, "*"),
+		});
+		const pushTarget = pushRefRef.current;
+		if (pushTarget) {
+			pushTarget.current = (message) => {
+				port?.postMessage(message);
+				mcpApp.push(message.globals);
+			};
+		}
 
 		// Post the terminal reply that ends a request (unary or streaming).
-		const postResult = (id: number, result?: unknown, error?: unknown) => {
-			const reply: RpcResponse = error
-				? { kind: "ryu-plugin-rpc-result", id, error: toRpcError(error) }
+		const postResult = (
+			id: number,
+			result?: RpcResponse["result"],
+			cause?: unknown
+		) => {
+			const reply: RpcResponse = cause
+				? { kind: "ryu-plugin-rpc-result", id, error: toRpcError(cause) }
 				: { kind: "ryu-plugin-rpc-result", id, result };
 			port?.postMessage(reply);
 		};
 
 		// RPC handler over the channel port: validate envelope, gate-dispatch, reply.
 		const onPortMessage = (event: MessageEvent) => {
+			if (liveness.handlePortMessage(event.data)) {
+				return;
+			}
 			const req = asRpcRequest(event.data);
 			if (!(req && port)) {
 				return;
 			}
 
 			// Cancel an in-flight stream. Aborting a stream the frame ITSELF started
-			// (present in `activeStreams`) needs no extra grant — the grant was already
+			// (present in `activeStreams`) needs no extra grant, the grant was already
 			// enforced when the stream was created, and the frame can only reach its own
 			// AbortControllers here. This lets any streaming family (agent.run.stream OR
 			// finetune.stream) be cancelled by the app that owns it, without forcing the
@@ -249,8 +246,9 @@ export function ExtensionHost({
 			// stream is a harmless no-op.
 			if (req.method === "agent.cancel") {
 				const targetId = req.args[0];
-				if (typeof targetId === "number") {
-					activeStreams.get(targetId)?.abort();
+				const parsed = z.number().safeParse(targetId);
+				if (parsed.success) {
+					activeStreams.get(parsed.data)?.abort();
 				}
 				postResult(req.id, null);
 				return;
@@ -265,112 +263,14 @@ export function ExtensionHost({
 					postResult(req.id, undefined, err);
 					return;
 				}
-				// Resolve the streaming service + validated input per method. Every
-				// streaming service shares the (input, emit, signal) shape; we bind the
-				// validated input into a uniform `start(emit, signal)` closure so the
-				// machinery below (duplicate-id guard, AbortController, teardown) is
-				// method-agnostic. The shell subscribe/register verbs (grant
-				// `shell:integrate`) take a LOOSE object arg (the service validates its own
-				// shape) and, like every stream, are cancel-on-unmount via `activeStreams`.
-				let start:
-					| ((
-							emit: (delta: string) => void,
-							signal: AbortSignal
-					  ) => Promise<void>)
-					| undefined;
-				let streamError: CodedRpcError | undefined;
-				const shellArg: Record<string, unknown> =
-					req.args[0] && typeof req.args[0] === "object"
-						? (req.args[0] as Record<string, unknown>)
-						: {};
-				const bindShellStream = (
-					svc:
-						| ((
-								input: Record<string, unknown>,
-								emit: (delta: string) => void,
-								signal: AbortSignal
-						  ) => Promise<void>)
-						| undefined
-				) => {
-					if (svc) {
-						start = (emit, signal) => svc(shellArg, emit, signal);
-					} else {
-						streamError = new CodedRpcError(
-							"server_error",
-							`${req.method} is not available`
-						);
-					}
-				};
-				if (req.method === "shell.themeSubscribe") {
-					bindShellStream(servicesRef.current.shellThemeSubscribe);
-				} else if (req.method === "shell.prefsSubscribe") {
-					bindShellStream(servicesRef.current.shellPrefsSubscribe);
-				} else if (req.method === "shell.registerCommand") {
-					bindShellStream(servicesRef.current.shellRegisterCommand);
-				} else if (req.method === "shell.registerTabIcon") {
-					bindShellStream(servicesRef.current.shellRegisterTabIcon);
-				} else if (req.method === "shell.eventsSubscribe") {
-					bindShellStream(servicesRef.current.shellEventsSubscribe);
-				} else if (req.method === "i18n.subscribe") {
-					bindShellStream(servicesRef.current.i18nSubscribe);
-				} else if (req.method === "finetune.stream") {
-					const arg = asFinetuneIdArg(req.args[0]);
-					const svc = servicesRef.current.finetuneStream;
-					if (!arg) {
-						streamError = new CodedRpcError(
-							"invalid_args",
-							"finetune.stream requires a { id: string }"
-						);
-					} else if (svc) {
-						start = (emit, signal) => svc(arg, emit, signal);
-					} else {
-						streamError = new CodedRpcError(
-							"server_error",
-							"finetune.stream is not available"
-						);
-					}
-				} else if (req.method === "realtime.subscribe") {
-					const arg = asRealtimeConnectionArg(req.args[0]);
-					const svc = servicesRef.current.realtimeSubscribe;
-					if (!arg) {
-						streamError = new CodedRpcError(
-							"invalid_args",
-							"realtime.subscribe requires a { connection_id: string }"
-						);
-					} else if (svc) {
-						start = (emit, signal) => svc(arg, emit, signal);
-					} else {
-						streamError = new CodedRpcError(
-							"server_error",
-							"realtime.subscribe is not available"
-						);
-					}
-				} else {
-					const arg = asAgentRunArg(req.args[0]);
-					const svc = servicesRef.current.runAgentStream;
-					if (!arg) {
-						streamError = new CodedRpcError(
-							"invalid_args",
-							"agent.run.stream requires a { task: string }"
-						);
-					} else if (svc) {
-						start = (emit, signal) => svc(arg, emit, signal);
-					} else {
-						streamError = new CodedRpcError(
-							"server_error",
-							"agent.run.stream is not available"
-						);
-					}
-				}
-				if (!start) {
-					postResult(
-						req.id,
-						undefined,
-						streamError ??
-							new CodedRpcError("server_error", "stream is not available")
-					);
+				let start;
+				try {
+					start = resolveRpcStream(req.method, req.args, servicesRef.current);
+				} catch (err) {
+					postResult(req.id, undefined, err);
 					return;
 				}
+
 				// `req.id` is chosen by the (untrusted) frame. Refuse a duplicate of an
 				// already-active stream so a colliding id cannot orphan the first
 				// stream's AbortController from the cancel map (nor have one stream's
@@ -404,7 +304,7 @@ export function ExtensionHost({
 				void Promise.resolve()
 					.then(() => start?.(emit, controller.signal))
 					.then(() => postResult(req.id, null))
-					.catch((err: unknown) => postResult(req.id, undefined, err))
+					.catch((cause: unknown) => postResult(req.id, undefined, cause))
 					.finally(() => {
 						activeStreams.delete(req.id);
 						releaseCall();
@@ -420,7 +320,7 @@ export function ExtensionHost({
 				);
 				return;
 			}
-			dispatchRpc(
+			dispatchFrameRpc(
 				req.method,
 				req.args,
 				granted,
@@ -435,13 +335,13 @@ export function ExtensionHost({
 					};
 					port?.postMessage(reply);
 				})
-				.catch((err: unknown) => {
+				.catch((cause: unknown) => {
 					const reply: RpcResponse = {
 						kind: "ryu-plugin-rpc-result",
 						id: req.id,
 						// A widget CodedRpcError serializes to `{ code, message }`; a legacy
 						// CapabilityError stays a plain string (D6, backward-compatible).
-						error: toRpcError(err),
+						error: toRpcError(cause),
 					};
 					port?.postMessage(reply);
 				})
@@ -454,8 +354,27 @@ export function ExtensionHost({
 			if (disposed) {
 				return;
 			}
+			// At most once per sandbox-page element, never on a handshake re-run;
+			// the srcdoc transport never sends one.
+			const documentState = sandboxPage === undefined ? null : frameState;
+			if (
+				sendSandboxDocument(documentState, event, iframe, { srcdoc, nonce })
+			) {
+				return;
+			}
 			if (event.source === iframe.contentWindow) {
-				onMessageRef.current?.(event.data);
+				const data: unknown = event.data;
+				const deliver = () => {
+					if (disposed) {
+						return;
+					}
+					const message = frameMessageSchema.safeParse(data);
+					if (message.success) {
+						onMessageRef.current?.(message.data);
+					}
+					void mcpApp.receive(data);
+				};
+				liveness.admit(deliver);
 			}
 			// The load-bearing decision, delegated to the pure predicate: correct
 			// nonce, from the window we created (`event.origin` is "null" here and
@@ -464,19 +383,29 @@ export function ExtensionHost({
 				!shouldTransferPort(event.data, {
 					expectedNonce: nonce,
 					fromThisFrame: event.source === iframe.contentWindow,
-					alreadyConnected: port !== null,
+					alreadyConnected: port !== null || frameState.portTransferred,
 				})
 			) {
 				return;
 			}
 			// Annotate the host-API version the frame was built against (or "legacy"
-			// when the envelope carries none). Inspectable in devtools; NOT a gate —
+			// when the envelope carries none). Inspectable in devtools; NOT a gate,
 			// the handshake is already accepted (no rejection this major).
 			iframe.dataset.pluginHostApiVersion =
 				handshakeHostApiVersion(event.data) ?? "legacy";
 			const channel = new MessageChannel();
 			port = channel.port1;
 			port.onmessage = onPortMessage;
+			frameState.portTransferred = true;
+			liveness.attach(port);
+			iframe.contentWindow?.postMessage(
+				{
+					kind: "ryu-plugin-privacy",
+					nonce,
+					streamingActive: privacyRef.current,
+				},
+				"*"
+			);
 			// Hand port2 to the frame, tagged with the nonce so the frame accepts
 			// only the port meant for it. targetOrigin "*" is unavoidable for a
 			// null-origin frame; the nonce + the just-verified source carry the auth.
@@ -488,15 +417,11 @@ export function ExtensionHost({
 			onConnectedRef.current?.();
 			// ADDITIVE (widget host): expose a push channel so the caller can send
 			// `ryu-widget-set-globals` to the frame over the same live port.
-			const pushTarget = pushRefRef.current;
-			if (pushTarget) {
-				pushTarget.current = (msg: HostPush) => port?.postMessage(msg);
-			}
 		};
 
-		window.addEventListener("message", onWindowMessage);
-		return () => {
+		const teardown = () => {
 			disposed = true;
+			liveness.dispose();
 			readLifetime.abort();
 			window.removeEventListener("message", onWindowMessage);
 			const pushTarget = pushRefRef.current;
@@ -514,7 +439,24 @@ export function ExtensionHost({
 				port = null;
 			}
 		};
-	}, [granted, nonce, srcdoc]);
+		window.addEventListener("message", onWindowMessage);
+		const disarm = armNavigationTeardown(frameState, iframe, teardown);
+		return () => {
+			disarm();
+			teardown();
+		};
+	}, [allowDownloads, allowForms, granted, nonce, sandboxPage, srcdoc]);
+
+	useHandshakeEffect(() => {
+		iframeRef.current?.contentWindow?.postMessage(
+			{
+				kind: "ryu-plugin-privacy",
+				nonce,
+				streamingActive: streamingPrivacyActive,
+			},
+			"*"
+		);
+	}, [nonce, streamingPrivacyActive]);
 
 	useEffect(() => {
 		const iframe = iframeRef.current;
@@ -529,18 +471,29 @@ export function ExtensionHost({
 
 	return (
 		<iframe
-			className="h-full w-full border-0 bg-background"
+			className="block h-full w-full border-0 bg-background"
+			// Dimension attributes keep the frame filling its container in hosts
+			// whose stylesheet does not generate the utility classes above.
+			height="100%"
+			// The key carries the document generation: a new document (a retry's
+			// fresh nonce included) mounts a fresh element, so a second `load` on one
+			// element always means the companion navigated itself.
+			key={`${sandboxForCompanion({
+				allowDownloads,
+				allowForms,
+				srcdoc,
+			})} ${documentGeneration.current.generation}`}
 			ref={iframeRef}
-			// allow-scripts WITHOUT allow-same-origin → null origin, no Tauri IPC.
-			sandbox={IFRAME_SANDBOX}
-			srcDoc={srcdoc}
-			style={{
-				border: 0,
-				display: "block",
-				height: "100%",
-				width: "100%",
-			}}
+			// The approved export grant adds downloads without changing the null origin.
+			sandbox={sandboxForCompanion({
+				allowDownloads,
+				allowForms,
+				srcdoc,
+			})}
+			src={sandboxPage}
+			srcDoc={sandboxPage === undefined ? frameDocument : undefined}
 			title={title}
+			width="100%"
 		/>
 	);
 }

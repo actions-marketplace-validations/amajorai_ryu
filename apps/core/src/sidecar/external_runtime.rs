@@ -1,14 +1,14 @@
 //! Declarative **external-runtime** provisioning (M3 / #449).
 //!
 //! A plugin can declare that one of its runnables needs an external language
-//! runtime — today a **Python venv** with pip dependencies and fetched assets —
+//! runtime, today a **Python venv** with pip dependencies and fetched assets,
 //! exactly like the `apps-store/voice/sidecar` (`RyuTtsManager`) precedent, but as a
 //! reusable, *declarative* spec instead of bespoke per-engine code.
 //!
 //! ## What exists today vs. this scaffold
 //!
 //! The TTS sidecar's `python_program()` only *uses* a `.venv` if one already
-//! exists and otherwise falls back to a bare `python3` — nothing creates the
+//! exists and otherwise falls back to a bare `python3`, nothing creates the
 //! venv or runs pip; the doc tells the user to `python -m venv` + `pip install`
 //! by hand. The four engine installers (`mlx`/`mlx_vlm`/`vllm`/`sglang`) each
 //! shell `python -m pip install <pkg>` in their own `installer.rs`. This module
@@ -19,7 +19,7 @@
 //! The config type, OS-correct path derivation, and a best-effort [`provision`]
 //! that fetches declared assets, creates the venv, and pip-installs are all real.
 //! Assets are fetched through the shared [`crate::downloads::DownloadCenter`]
-//! (streaming `.part` + resume + checksum) — never a hand-rolled fetcher — with
+//! (streaming `.part` + resume + checksum) (never a hand-rolled fetcher) with
 //! the source resolved by [`resolve_asset_url`] and the destination made
 //! traversal-safe by [`asset_dest`]. The pure parts (URL/dest resolution, the
 //! provisioning gate) are unit-tested. The working `RyuTtsManager` venv path is
@@ -31,29 +31,61 @@
 //! arbitrary-code surface. Provisioning is gated by [`may_provision`]: a
 //! **Core-tier** (first-party) plugin is auto-allowed; a **Community-tier**
 //! plugin may provision IFF the Gateway approved the [`GRANT_EXTERNAL_RUNTIME`]
-//! (`runtime:external`) grant — read from the plugin's *approved* grants
+//! (`runtime:external`) grant, read from the plugin's *approved* grants
 //! (`PluginRecord.approved_grants`, post-Gateway-validation), never the manifest's
 //! declared, unvalidated `permission_grants`. Deciding *what is allowed* is the
 //! Gateway's call; this module only describes the gate + performs the install
 //! once permitted. The gate is applied by the caller (see the enable path in
 //! `server::provision_external_runtime`).
 
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
 
 use crate::win_process::NoWindow;
 
 // The declaration types live in `plugin_manifest::schema` (so the manifest can
 // carry them without depending on `sidecar`); re-exported here so callers of the
 // provisioner have one import.
-pub use crate::plugin_manifest::schema::{AssetSpec, ExternalRuntimeConfig, SourceArchiveSpec};
+pub use crate::plugin_manifest::schema::{
+    AssetSpec, ExternalRuntimeConfig, ModelSnapshotSpec, SourceArchiveSpec,
+};
+
+// The pip constraints, the path and name checks, the model snapshot fetch and the
+// provision entry points live in `external_runtime/`. Each file there starts with
+// `use super::*;`, so the imports above and the items of this file reach them exactly
+// as they did in the single file.
+mod model_snapshots;
+mod paths;
+mod pip;
+mod provision;
+#[cfg(test)]
+mod tests;
+
+use model_snapshots::*;
+use paths::*;
+pub use pip::*;
+pub use provision::*;
 
 /// The kind of external runtime a plugin declares. Open-ended (a `String`) so a
-/// future `"node"`/`"deno"` runtime is a data change, not a code change —
+/// future `"node"`/`"deno"` runtime is a data change, not a code change,
 /// "nothing hardcoded". Only `"python"` is provisionable today.
 pub const RUNTIME_PYTHON: &str = "python";
 
+/// Pip constraints for CVE-2026-111497 (Brotli / brotlicffi minimum versions).
+const PIP_SECURITY_CONSTRAINTS: &str =
+    include_str!("../../resources/python/pip-security-constraints.txt");
+
 /// The Hugging Face Hub host `hf:` asset refs resolve against.
 const HF_RESOLVE_HOST: &str = "https://huggingface.co";
+/// The Hub tree API defaults to 50 entries, which omits allowlisted files in
+/// larger repositories. Keep each metadata page and the total scan bounded.
+const HF_TREE_PAGE_SIZE: usize = 100;
+const MAX_HF_TREE_PAGES: usize = 10;
+const MAX_HF_TREE_PAGE_BYTES: usize = 1024 * 1024;
 
 /// The Gateway grant a Community-tier plugin must hold (approved) before it may
 /// provision an external runtime. Follows the existing `category:name` grant
@@ -67,7 +99,7 @@ pub const GRANT_EXTERNAL_RUNTIME: &str = "runtime:external";
 ///
 /// `approved_grants` MUST be the Gateway-approved set
 /// (`crate::plugins::PluginRecord::approved_grants`), never the manifest's
-/// declared, unvalidated `permission_grants` — the latter would bypass the
+/// declared, unvalidated `permission_grants`, the latter would bypass the
 /// Gateway. Fail-closed: an unknown/Community plugin without the approved grant
 /// does not provision. Pure so the gate is unit-tested without a live enable.
 pub fn may_provision(tier: crate::plugin_manifest::PluginTier, approved_grants: &[String]) -> bool {
@@ -115,6 +147,9 @@ pub enum ProvisionError {
     UnsupportedKind(String),
     /// Creating the runtime directory failed.
     Mkdir(std::io::Error),
+    /// The pip security constraints file could not be written, so `pip install -c`
+    /// has nothing to read. Provisioning stops rather than installing unconstrained.
+    Constraints(std::io::Error),
     /// Spawning the provisioning command failed (interpreter not found, etc.).
     Spawn { cmd: String, source: std::io::Error },
     /// The provisioning command ran but exited non-zero.
@@ -129,6 +164,12 @@ pub enum ProvisionError {
     /// An asset's resolved destination would escape the runtime's dedicated
     /// `assets/` directory (traversal / absolute path or unsafe filename).
     UnsafeAssetPath(String),
+    /// A package-owned source directory or model snapshot path is unsafe or
+    /// unavailable.
+    UnsafePackagePath(String),
+    /// A model snapshot declaration is malformed or does not contain one of its
+    /// requested files in the Hub tree.
+    InvalidModelSnapshot(String),
     /// Fetching a declared asset failed (SSRF screen rejected it, or the download
     /// errored / mismatched its checksum).
     AssetFetch { source: String, reason: String },
@@ -142,6 +183,9 @@ impl std::fmt::Display for ProvisionError {
                 "unsupported runtime kind '{k}' (only 'python' is provisionable today)"
             ),
             ProvisionError::Mkdir(e) => write!(f, "creating the runtime directory failed: {e}"),
+            ProvisionError::Constraints(e) => {
+                write!(f, "writing the pip security constraints file failed: {e}")
+            }
             ProvisionError::Spawn { cmd, source } => {
                 write!(f, "running '{cmd}' failed: {source}")
             }
@@ -157,6 +201,12 @@ impl std::fmt::Display for ProvisionError {
             ProvisionError::UnsafeAssetPath(s) => {
                 write!(f, "unsafe asset destination: {s}")
             }
+            ProvisionError::UnsafePackagePath(s) => {
+                write!(f, "unsafe package path: {s}")
+            }
+            ProvisionError::InvalidModelSnapshot(s) => {
+                write!(f, "invalid model snapshot: {s}")
+            }
             ProvisionError::AssetFetch { source, reason } => {
                 write!(f, "fetching asset '{source}' failed: {reason}")
             }
@@ -165,106 +215,6 @@ impl std::fmt::Display for ProvisionError {
 }
 
 impl std::error::Error for ProvisionError {}
-
-/// The pip-install argument vector for a config (after the venv interpreter):
-/// `["-m", "pip", "install", <requirements…> | "-e", ".[extra]"]`. Returned as a
-/// plan so it is unit-testable without spawning a process.
-pub fn pip_install_args(cfg: &ExternalRuntimeConfig) -> Vec<String> {
-    let mut args = vec!["-m".to_owned(), "pip".to_owned(), "install".to_owned()];
-    if let Some(extra) = &cfg.pyproject_extra {
-        args.push("-e".to_owned());
-        args.push(format!(".[{extra}]"));
-    }
-    args.extend(cfg.requirements.iter().cloned());
-    args
-}
-
-/// Resolve an [`AssetSpec::source`] to a concrete https download URL.
-///
-/// - `https://…` passes through unchanged (http and other schemes are rejected,
-///   matching the AssetSpec contract).
-/// - `hf:<owner>/<repo>/<path…>` maps to the Hub resolve URL
-///   `https://huggingface.co/<owner>/<repo>/resolve/main/<path…>`. A **file path**
-///   is required; a repo-only ref (`hf:<owner>/<repo>`) is rejected — full-repo
-///   snapshot needs Hub tree-listing that is not wired here.
-///
-/// Pure (no I/O), so it is unit-testable without a network.
-fn resolve_asset_url(source: &str) -> Result<String, ProvisionError> {
-    let s = source.trim();
-    if let Some(rest) = s.strip_prefix("hf:") {
-        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
-        if parts.len() < 3 {
-            return Err(ProvisionError::UnsupportedAssetSource(format!(
-                "{source} (hf refs need a file path: hf:<owner>/<repo>/<path>; \
-                 repo-only snapshot is not supported)"
-            )));
-        }
-        let owner = parts[0];
-        let repo = parts[1];
-        let file_path = parts[2..].join("/");
-        return Ok(format!(
-            "{HF_RESOLVE_HOST}/{owner}/{repo}/resolve/main/{file_path}"
-        ));
-    }
-    if s.starts_with("https://") {
-        return Ok(s.to_owned());
-    }
-    Err(ProvisionError::UnsupportedAssetSource(source.to_owned()))
-}
-
-/// A path component is a plain filename: non-empty, not `.`/`..`, and free of any
-/// path separators or NUL.
-fn is_safe_filename(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-}
-
-/// A relative dir is traversal-safe: not absolute, no drive/UNC prefix, and every
-/// component is a normal name (no `..`). `.` segments are tolerated.
-fn is_safe_rel_dir(rel: &Path) -> bool {
-    if rel.is_absolute() {
-        return false;
-    }
-    rel.components().all(|c| {
-        matches!(
-            c,
-            std::path::Component::Normal(_) | std::path::Component::CurDir
-        )
-    })
-}
-
-/// Derive the destination path for an asset: `<runtime_dir>/assets/<dest>/<file>`,
-/// where `<file>` is the last path segment of `url`. Rejects a traversing
-/// destination or an unsafe derived filename (fail-closed). Pure.
-fn asset_dest(
-    runtime_dir: &Path,
-    dest_under_runtime: &str,
-    url: &str,
-) -> Result<PathBuf, ProvisionError> {
-    let rel = Path::new(dest_under_runtime.trim());
-    if !is_safe_rel_dir(rel) {
-        return Err(ProvisionError::UnsafeAssetPath(format!(
-            "asset destination '{dest_under_runtime}' must be a traversal-safe relative path"
-        )));
-    }
-    let parsed = url::Url::parse(url)
-        .map_err(|e| ProvisionError::UnsupportedAssetSource(format!("{url} ({e})")))?;
-    let filename = parsed
-        .path_segments()
-        .and_then(|segs| segs.last())
-        .map(str::to_owned)
-        .unwrap_or_default();
-    if !is_safe_filename(&filename) {
-        return Err(ProvisionError::UnsafeAssetPath(format!(
-            "cannot derive a safe filename from '{url}'"
-        )));
-    }
-    Ok(runtime_dir.join("assets").join(rel).join(filename))
-}
 
 /// Marker file whose presence means the source tree is already extracted into the
 /// runtime dir (idempotency: a re-provision skips the download + extract).
@@ -282,6 +232,7 @@ async fn fetch_and_extract_source(
     cfg: &ExternalRuntimeConfig,
     dir: &Path,
     downloads: &crate::downloads::DownloadCenter,
+    package_root: &Path,
 ) -> Result<(), ProvisionError> {
     let Some(source) = &cfg.source else {
         return Ok(());
@@ -292,6 +243,44 @@ async fn fetch_and_extract_source(
             dir.display()
         );
         return Ok(());
+    }
+
+    if let Some(relative) = source
+        .path
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+    {
+        crate::plugin_manifest::PluginManifestLoader::materialize_builtin_plugin_source(
+            package_root,
+            relative,
+        )
+        .map_err(|error| {
+            ProvisionError::UnsafePackagePath(format!(
+                "embedded plugin source could not be materialized: {error}"
+            ))
+        })?;
+        let source_dir = safe_package_path(package_root, relative)?;
+        fs::create_dir_all(dir).map_err(ProvisionError::Mkdir)?;
+        copy_package_tree(&source_dir, dir)?;
+        if !dir.join(SOURCE_MARKER).exists() {
+            return Err(ProvisionError::UnsafePackagePath(format!(
+                "source directory '{}' does not contain a '{SOURCE_MARKER}' at its root",
+                source_dir.display()
+            )));
+        }
+        tracing::info!(
+            "external-runtime package source copied from {} into {}",
+            source_dir.display(),
+            dir.display()
+        );
+        return Ok(());
+    }
+
+    if source.url.trim().is_empty() {
+        return Err(ProvisionError::AssetFetch {
+            source: "<empty source url>".to_owned(),
+            reason: "source must declare either 'url' or package-relative 'path'".to_owned(),
+        });
     }
 
     // SSRF-screen the (plugin-controlled) URL, then require https.
@@ -371,7 +360,7 @@ async fn fetch_and_extract_source(
 ///
 /// Idempotent: a checksum-less asset already on disk is skipped (DownloadCenter's
 /// fast-path cannot skip without a checksum); a checksummed asset relies on that
-/// fast-path — it skips on a matching hash and re-downloads on a mismatch, so a
+/// fast-path, it skips on a matching hash and re-downloads on a mismatch, so a
 /// tampered file is fail-closed rather than trusted.
 ///
 /// Residual: the SSRF screen resolves the host but DownloadCenter re-resolves when
@@ -390,7 +379,7 @@ async fn fetch_assets(
 
         // Idempotency: without a checksum, an already-present file is left as-is
         // (DownloadCenter's fast-path can only skip when it has a checksum to
-        // compare). With a checksum, hand to DownloadCenter — it verifies the
+        // compare). With a checksum, hand to DownloadCenter, it verifies the
         // on-disk file and skips or re-downloads.
         if sha.is_none() && dest.exists() {
             tracing::info!(
@@ -438,336 +427,4 @@ async fn fetch_assets(
         );
     }
     Ok(())
-}
-
-/// Provision a Python runtime for `cfg` under `dir`: fetch declared assets (into
-/// `~/.ryu`), create the venv (if absent), then pip-install the declared
-/// requirements/extra.
-///
-/// Best-effort and idempotent: an existing venv is reused and an already-present
-/// asset is not re-fetched. The caller is responsible for the tier + grant gate
-/// ([`may_provision`], see the module security note) BEFORE calling this — by the
-/// time we are here, provisioning is permitted.
-pub async fn provision(
-    cfg: &ExternalRuntimeConfig,
-    dir: &Path,
-    downloads: &crate::downloads::DownloadCenter,
-) -> Result<PathBuf, ProvisionError> {
-    if cfg.kind != RUNTIME_PYTHON {
-        return Err(ProvisionError::UnsupportedKind(cfg.kind.clone()));
-    }
-
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(ProvisionError::Mkdir)?;
-
-    // Extract the plugin's source tree into `dir` first (before venv/pip), so a
-    // `pip install -e ".[extra]"` finds the package's `pyproject.toml` at the root.
-    fetch_and_extract_source(cfg, dir, downloads).await?;
-
-    // Fetch declared single-file assets into this plugin/sidecar's dedicated
-    // runtime directory. A manifest can never overwrite shared Core data.
-    fetch_assets(cfg, dir, downloads).await?;
-
-    let python = venv_python(dir);
-    if !python.exists() {
-        // python -m venv .venv
-        run(
-            bootstrap_python(),
-            &[
-                "-m".to_owned(),
-                "venv".to_owned(),
-                dir.join(".venv").to_string_lossy().to_string(),
-            ],
-            dir,
-        )
-        .await?;
-    }
-
-    // <venv python> -m pip install …
-    let args = pip_install_args(cfg);
-    if args.len() > 3 {
-        // there is at least one requirement / extra to install
-        run(&python.to_string_lossy(), &args, dir).await?;
-    }
-
-    Ok(python)
-}
-
-/// Run a command to completion, mapping failures into [`ProvisionError`].
-async fn run(program: &str, args: &[String], cwd: &Path) -> Result<(), ProvisionError> {
-    let display = format!("{program} {}", args.join(" "));
-    let output = tokio::process::Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .no_window()
-        .output()
-        .await
-        .map_err(|e| ProvisionError::Spawn {
-            cmd: display.clone(),
-            source: e,
-        })?;
-    if !output.status.success() {
-        return Err(ProvisionError::NonZeroExit {
-            cmd: display,
-            status: output.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn config_roundtrips_through_json() {
-        let cfg = ExternalRuntimeConfig {
-            kind: "python".to_owned(),
-            entry: "ryu_tts".to_owned(),
-            port_env: None,
-            python_version: Some("3.11".to_owned()),
-            requirements: vec!["fastapi".to_owned()],
-            pyproject_extra: Some("kitten".to_owned()),
-            assets: vec![AssetSpec {
-                source: "hf:KittenML/kitten-tts".to_owned(),
-                dest_under_runtime: "models/hf".to_owned(),
-                sha256: None,
-            }],
-            port: Some(8085),
-            health_path: Some("/health".to_owned()),
-            source: Some(SourceArchiveSpec {
-                url: "https://example.com/pkg.tar.gz".to_owned(),
-                sha256: None,
-                format: "tar.gz".to_owned(),
-            }),
-            env: std::collections::BTreeMap::from([(
-                "HF_HOME".to_owned(),
-                "${RYU_DIR}/models/hf".to_owned(),
-            )]),
-        };
-        let json = serde_json::to_string(&cfg).expect("serialise");
-        let back: ExternalRuntimeConfig = serde_json::from_str(&json).expect("deserialise");
-        assert_eq!(cfg, back);
-    }
-
-    #[test]
-    fn config_defaults_minimal() {
-        let json = r#"{ "kind": "python", "entry": "ryu_tts" }"#;
-        let cfg: ExternalRuntimeConfig = serde_json::from_str(json).expect("deserialise minimal");
-        assert_eq!(cfg.kind, "python");
-        assert_eq!(cfg.entry, "ryu_tts");
-        assert!(cfg.requirements.is_empty());
-        assert!(cfg.pyproject_extra.is_none());
-        assert!(cfg.assets.is_empty());
-    }
-
-    #[test]
-    fn venv_python_is_os_correct() {
-        let dir = Path::new("/tmp/plugin");
-        let p = venv_python(dir);
-        let s = p.to_string_lossy();
-        if cfg!(target_os = "windows") {
-            assert!(s.contains(".venv"));
-            assert!(s.ends_with("python.exe"));
-            assert!(s.contains("Scripts"));
-        } else {
-            assert!(s.contains(".venv"));
-            assert!(s.ends_with("python"));
-            assert!(s.contains("bin"));
-        }
-    }
-
-    #[test]
-    fn bootstrap_python_matches_platform() {
-        let p = bootstrap_python();
-        if cfg!(target_os = "windows") {
-            assert_eq!(p, "python");
-        } else {
-            assert_eq!(p, "python3");
-        }
-    }
-
-    #[test]
-    fn pip_args_with_extra() {
-        let cfg = ExternalRuntimeConfig {
-            kind: "python".to_owned(),
-            entry: "x".to_owned(),
-            pyproject_extra: Some("kitten".to_owned()),
-            ..Default::default()
-        };
-        let args = pip_install_args(&cfg);
-        assert_eq!(args, vec!["-m", "pip", "install", "-e", ".[kitten]"]);
-    }
-
-    #[test]
-    fn pip_args_with_requirements() {
-        let cfg = ExternalRuntimeConfig {
-            kind: "python".to_owned(),
-            entry: "x".to_owned(),
-            requirements: vec!["fastapi".to_owned(), "uvicorn".to_owned()],
-            ..Default::default()
-        };
-        let args = pip_install_args(&cfg);
-        assert_eq!(args, vec!["-m", "pip", "install", "fastapi", "uvicorn"]);
-    }
-
-    #[tokio::test]
-    async fn source_extraction_is_noop_without_source() {
-        // No `source` declared → returns Ok and touches nothing (no network).
-        let cfg = ExternalRuntimeConfig {
-            kind: "python".to_owned(),
-            entry: "x".to_owned(),
-            ..Default::default()
-        };
-        let downloads = crate::downloads::DownloadCenter::with_default_client();
-        let tmp = std::env::temp_dir().join(format!("ryu-src-noop-{}", std::process::id()));
-        fetch_and_extract_source(&cfg, &tmp, &downloads)
-            .await
-            .expect("no-op with no source");
-    }
-
-    #[tokio::test]
-    async fn source_extraction_skips_when_marker_present() {
-        // An already-extracted source (marker present) short-circuits BEFORE any
-        // download/SSRF work, so a bogus URL is never touched.
-        let dir = std::env::temp_dir().join(format!("ryu-src-skip-{}", std::process::id()));
-        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
-        tokio::fs::write(dir.join(SOURCE_MARKER), b"[project]\n")
-            .await
-            .expect("write marker");
-        let cfg = ExternalRuntimeConfig {
-            kind: "python".to_owned(),
-            entry: "x".to_owned(),
-            source: Some(SourceArchiveSpec {
-                url: "https://never.invalid/should-not-fetch.tar.gz".to_owned(),
-                sha256: None,
-                format: "tar.gz".to_owned(),
-            }),
-            ..Default::default()
-        };
-        let downloads = crate::downloads::DownloadCenter::with_default_client();
-        fetch_and_extract_source(&cfg, &dir, &downloads)
-            .await
-            .expect("skips when marker present");
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-
-    #[tokio::test]
-    async fn provision_rejects_unsupported_kind() {
-        let cfg = ExternalRuntimeConfig {
-            kind: "node".to_owned(),
-            entry: "x".to_owned(),
-            ..Default::default()
-        };
-        // The kind check returns before any download work, so a default
-        // DownloadCenter is never touched here.
-        let downloads = crate::downloads::DownloadCenter::with_default_client();
-        let err = provision(&cfg, Path::new("/tmp/does-not-matter"), &downloads)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsupportedKind(_)));
-    }
-
-    // ── provisioning gate (may_provision) ─────────────────────────────────────
-
-    #[test]
-    fn core_tier_always_provisions() {
-        use crate::plugin_manifest::PluginTier;
-        assert!(may_provision(PluginTier::Core, &[]));
-        assert!(may_provision(
-            PluginTier::Core,
-            &["something:else".to_owned()]
-        ));
-    }
-
-    #[test]
-    fn community_tier_needs_approved_grant() {
-        use crate::plugin_manifest::PluginTier;
-        // No grant → denied (fail-closed).
-        assert!(!may_provision(PluginTier::Community, &[]));
-        // Unrelated grant → still denied.
-        assert!(!may_provision(
-            PluginTier::Community,
-            &["mcp:web_search".to_owned()]
-        ));
-        // The external-runtime grant (Gateway-approved) → allowed.
-        assert!(may_provision(
-            PluginTier::Community,
-            &[GRANT_EXTERNAL_RUNTIME.to_owned()]
-        ));
-    }
-
-    // ── asset source resolution ───────────────────────────────────────────────
-
-    #[test]
-    fn resolve_hf_ref_with_file_path() {
-        let url = resolve_asset_url("hf:KittenML/kitten-tts/model.onnx").unwrap();
-        assert_eq!(
-            url,
-            "https://huggingface.co/KittenML/kitten-tts/resolve/main/model.onnx"
-        );
-    }
-
-    #[test]
-    fn resolve_hf_ref_with_nested_file_path() {
-        let url = resolve_asset_url("hf:owner/repo/sub/dir/weights.bin").unwrap();
-        assert_eq!(
-            url,
-            "https://huggingface.co/owner/repo/resolve/main/sub/dir/weights.bin"
-        );
-    }
-
-    #[test]
-    fn resolve_hf_repo_only_ref_is_rejected() {
-        let err = resolve_asset_url("hf:KittenML/kitten-tts").unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsupportedAssetSource(_)));
-    }
-
-    #[test]
-    fn resolve_https_url_passes_through() {
-        let url = resolve_asset_url("https://example.com/a/model.gguf").unwrap();
-        assert_eq!(url, "https://example.com/a/model.gguf");
-    }
-
-    #[test]
-    fn resolve_http_url_is_rejected() {
-        let err = resolve_asset_url("http://example.com/x.bin").unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsupportedAssetSource(_)));
-    }
-
-    // ── asset destination (traversal safety) ──────────────────────────────────
-
-    #[test]
-    fn asset_dest_joins_dir_and_filename() {
-        let base = Path::new("/ryu/plugins/example/runtime");
-        let dest = asset_dest(base, "models/hf", "https://example.com/a/model.gguf").unwrap();
-        assert_eq!(
-            dest,
-            Path::new("/ryu/plugins/example/runtime").join("assets/models/hf/model.gguf")
-        );
-        assert!(dest.starts_with(base.join("assets")));
-    }
-
-    #[test]
-    fn asset_dest_rejects_parent_traversal() {
-        let base = Path::new("/ryu");
-        let err = asset_dest(base, "../../etc", "https://example.com/x.bin").unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsafeAssetPath(_)));
-    }
-
-    #[test]
-    fn asset_dest_rejects_absolute_dest() {
-        let base = Path::new("/ryu");
-        let err = asset_dest(base, "/etc", "https://example.com/x.bin").unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsafeAssetPath(_)));
-    }
-
-    #[test]
-    fn asset_dest_rejects_directory_url_with_no_filename() {
-        let base = Path::new("/ryu");
-        let err = asset_dest(base, "models", "https://example.com/dir/").unwrap_err();
-        assert!(matches!(err, ProvisionError::UnsafeAssetPath(_)));
-    }
 }

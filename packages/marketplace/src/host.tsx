@@ -1,8 +1,8 @@
 // packages/marketplace/src/host.tsx
 //
 // The host-services seam for the shared store/marketplace UI. Every surface-specific
-// dependency the money-layer components need — the license/seller data hooks, the
-// purchase action, and how to open an external Stripe URL — is injected here, so the
+// dependency the money-layer components need, the license/seller data hooks, the
+// purchase action, and how to open an external Stripe URL, is injected here, so the
 // components themselves are surface-agnostic and identical on desktop and web.
 //
 // Desktop provides hooks backed by its Better-Auth bearer + Tauri `openExternal`
@@ -12,6 +12,7 @@
 // carries keep a consistent identity across renders (rules of hooks).
 
 import { createContext, type ReactNode, useContext } from "react";
+import type { MarketplaceCreatorsService } from "./creators/creator-types.ts";
 import { LikesProvider } from "./likes/likes-provider.tsx";
 import type { MarketplaceLikesService } from "./likes/likes-store.ts";
 import type {
@@ -96,12 +97,12 @@ export interface MarketplaceReview {
 	body: string | null;
 	createdAt: string;
 	id: string;
-	/** True when the caller wrote this review — gates the edit/delete affordances. */
+	/** True when the caller wrote this review, gates the edit/delete affordances. */
 	mine?: boolean;
 	rating: number;
 	title: string | null;
 	userName: string | null;
-	/** The control plane confirmed an active license — the "Verified purchase" badge. */
+	/** The control plane confirmed an active license, the "Verified purchase" badge. */
 	verifiedPurchase: boolean;
 }
 
@@ -114,7 +115,7 @@ export interface MarketplaceReviewsPage {
 }
 
 /** The review read/write calls, injected because they live on the CONTROL PLANE
- *  (api.ryuhq.com), not on the Core node the catalog itself is browsed from — the
+ *  (api.ryuhq.com), not on the Core node the catalog itself is browsed from, the
  *  shared components must not know either address. Omitted by a surface that has no
  *  session at all, which collapses the Reviews tab to its read-only state. */
 export interface MarketplaceReviewsService {
@@ -129,7 +130,7 @@ export interface MarketplaceReviewsService {
 	}) => Promise<MarketplaceReviewsPage>;
 	/** Optional surface-owned sign-in action for the empty review state. */
 	onSignIn?: () => Promise<void> | void;
-	/** Create or update the caller's review (upsert — one per user per item). */
+	/** Create or update the caller's review (upsert, one per user per item). */
 	post: (input: {
 		body?: string;
 		id: string;
@@ -143,18 +144,31 @@ export interface MarketplaceReviewsService {
 
 /** The full set of services the shared store UI needs from its host surface. */
 export interface MarketplaceHost {
+	/** The Creators directory and profiles. Optional: a surface without a
+	 *  control-plane binding renders the tab's unavailable state. */
+	creators?: MarketplaceCreatorsService;
+	/** Optional surface-owned step-up (`billing.payout`) around minting a hosted
+	 *  seller onboarding link. Resolves `null` when the prompt is dismissed. */
+	guardPayout?: <T>(action: () => Promise<T>) => Promise<T | null>;
 	/** Optional surface-owned confirmation around card-funded purchases. */
 	guardPurchase?: <T>(action: () => Promise<T>) => Promise<T | null>;
 	/** The heart on a store card: bulk count reads plus like/unlike, keyed by the
-	 *  listing NAMESPACE. Optional for the same reason `reviews` is — a surface
+	 *  listing NAMESPACE. Optional for the same reason `reviews` is, a surface
 	 *  with no control-plane binding renders no heart rather than a dead one. */
 	likes?: MarketplaceLikesService;
 	/** Open an external URL (Tauri shell on desktop, navigation on web). */
 	openExternal: (url: string) => Promise<void> | void;
+	/** Open one owned license's manage view (renewal, period end). Optional: a
+	 *  surface without one renders no "Manage" action on subscription rows. */
+	openLicense?: (licenseId: string) => Promise<void> | void;
 	/** Return to the marketplace catalog from an account empty state. */
 	openMarketplace?: () => Promise<void> | void;
 	/** Open organization selection from an org-gated empty state. */
 	openOrganization?: () => Promise<void> | void;
+	/** Open the surface's own seller payouts view (Stripe Connect embedded
+	 *  onboarding and payouts). Optional: when absent, the Sell tab mints a
+	 *  Stripe-hosted onboarding link through `onboard()` and `openExternal`. */
+	openSellerPayouts?: () => Promise<void> | void;
 	/** Open the surface's sign-in flow from an auth-gated empty state. */
 	openSignIn?: () => Promise<void> | void;
 	/** Optional surface-owned confirmation dialog rendered beside the marketplace. */

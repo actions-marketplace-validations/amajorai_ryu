@@ -1,15 +1,16 @@
-import AppIcon from "@ryu/marketplace/catalog/chrome/app-icon";
-import { iconCacheKey } from "@ryu/marketplace/catalog/icon-cache";
-import type { CardDither } from "@ryu/marketplace/catalog/types";
 import {
-	Command,
-	CommandDialog,
-	CommandEmpty,
-	CommandGroup,
-	CommandInput,
-	CommandItem,
-	CommandList,
-} from "@ryu/ui/components/command.tsx";
+	GridViewIcon,
+	ShuffleIcon,
+	SlidersHorizontalIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { isMac } from "@ryu/hotkeys/chord";
+import {
+	useOptionalHotkey,
+	useOptionalHotkeyBinding,
+} from "@ryu/hotkeys/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+
 import {
 	Dock,
 	DockIcon,
@@ -29,506 +30,52 @@ import {
 	MenubarShortcut,
 	MenubarTrigger,
 } from "@ryu/ui/components/menubar.tsx";
+import { ProgressiveBlur } from "@ryu/ui/components/progressive-blur.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import {
-	Bot,
-	LayoutGrid,
-	Maximize2,
-	Minimize2,
-	Minus,
-	Shuffle,
-	SlidersHorizontal,
-	X,
-} from "lucide-react";
-import {
-	Fragment,
-	type MouseEvent as ReactMouseEvent,
-	type ReactNode,
-	useEffect,
-	useMemo,
-	useState,
-} from "react";
+import { Fragment, useMemo, useState } from "react";
+import { NavUser } from "@/src/components/layout/NavUser.tsx";
 import { SidebarBrandBadge } from "@/src/components/layout/SidebarBrandBadge.tsx";
+import { useAppSurface } from "@/src/contexts/app-surface-context.tsx";
 import { useApps } from "@/src/hooks/useApps.ts";
 import {
 	pluginCompanionPath,
 	usePluginContributions,
 } from "@/src/hooks/usePluginContributions.ts";
-
+import { isNavigablePluginCompanion } from "@/src/lib/plugin-companion-navigation.ts";
+import {
+	ALL_WALLPAPER_SETS,
+	useWallpaper,
+	WALLPAPER_SETS,
+} from "@/src/lib/wallpaper.ts";
+import { topBarInsets } from "@/src/lib/window-chrome-layout.ts";
+import { WallpaperBackdrop } from "../wallpaper/WallpaperBackdrop.tsx";
+import {
+	APP_LAUNCHER_HOTKEY_ID,
+	APP_LAUNCHER_LABEL,
+	launcherAriaKeyShortcuts,
+	launcherShortcutLabel,
+	OS_APPS,
+	type OsApp,
+	OsAppIcon,
+	type OsDesktopSurfaceProps,
+	resolveOsApp,
+} from "./OsDesktopSurface.apps.tsx";
+import { AppLauncherDialog } from "./OsDesktopSurface.launcher.tsx";
+import { OsWindowCard } from "./OsDesktopSurface.window-card.tsx";
 import { OsHome, OsHomeSettings } from "./OsHome.tsx";
 
-type OsAppAction = "app-launcher" | "open-window";
-
-const APP_LAUNCHER_ID = "app-launcher";
-const APP_LAUNCHER_LABEL = "App Launcher";
-
-export interface OsApp {
-	action?: OsAppAction;
-	cacheKey?: string | null;
-	description: string;
-	iconBackground?: string | null;
-	iconDither?: CardDither | null;
-	iconId?: string | null;
-	iconPadding?: string | null;
-	iconUrl?: string | null;
-	id: string;
-	label: string;
-	manifestId?: string;
-	path: string;
-}
-
-export interface OsAppRecord {
-	companion?: { icon: string | null } | null;
-	icon: string | null;
-	iconBackground: string | null;
-	iconDither: CardDither | null;
-	iconPadding: string | null;
-	iconUrl: string | null;
-	id: string;
-	installed: boolean;
-	installedVersion: string | null;
-	version: string;
-}
-
-export interface OsWindow {
-	content: ReactNode;
-	id: string;
-	path: string;
-	title: string;
-}
-
-export interface OsWallpaper {
-	id: string;
-	label: string;
-	set: string;
-	url: string;
-}
-
-/** Curated Unsplash image sets for the OS backdrop. URLs are remote by design;
- * the solid color and gradient underneath remain the offline fallback. */
-export const OS_WALLPAPERS: readonly OsWallpaper[] = [
-	{
-		id: "alpine-blue",
-		label: "Alpine blue",
-		set: "Open air",
-		url: "https://images.unsplash.com/photo-1519608487953-e999c86e7455?auto=format&fit=crop&w=2400&q=85",
-	},
-	{
-		id: "misty-valley",
-		label: "Misty valley",
-		set: "Open air",
-		url: "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=2400&q=85",
-	},
-	{
-		id: "deep-forest",
-		label: "Deep forest",
-		set: "Quiet places",
-		url: "https://images.unsplash.com/photo-1511497584788-876760111969?auto=format&fit=crop&w=2400&q=85",
-	},
-	{
-		id: "golden-trees",
-		label: "Golden trees",
-		set: "Quiet places",
-		url: "https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?auto=format&fit=crop&w=2400&q=85",
-	},
-	{
-		id: "night-ridge",
-		label: "Night ridge",
-		set: "After hours",
-		url: "https://images.unsplash.com/photo-1500534623283-312aade485b7?auto=format&fit=crop&w=2400&q=85",
-	},
-	{
-		id: "still-water",
-		label: "Still water",
-		set: "After hours",
-		url: "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=2400&q=85",
-	},
-];
-
-function randomWallpaper(
-	wallpapers: readonly OsWallpaper[],
-	currentId?: string
-): OsWallpaper {
-	const choices = wallpapers.filter((wallpaper) => wallpaper.id !== currentId);
-	const pool = choices.length > 0 ? choices : wallpapers;
-	return pool[Math.floor(Math.random() * pool.length)] ?? OS_WALLPAPERS[0];
-}
-
-/** The first-party surfaces that make the Ryu OS dock useful on first launch. */
-export const OS_APPS: readonly OsApp[] = [
-	{
-		action: "app-launcher",
-		description: "Browse current Apps or jump between live workspace windows.",
-		iconId: "dashboard-square-01",
-		id: APP_LAUNCHER_ID,
-		label: APP_LAUNCHER_LABEL,
-		path: "/app-launcher",
-	},
-	{
-		description: "Review what every chat did, and what is still open.",
-		iconId: "radar-01",
-		id: "mission-control",
-		label: "Mission Control",
-		manifestId: "@ryu/mission-control",
-		path: "/mission-control",
-	},
-	{
-		description: "Ask an agent and keep the conversation live.",
-		iconId: "chat-01",
-		id: "chat",
-		label: "Chat",
-		path: "/chat",
-	},
-	{
-		description: "Organize knowledge, files, and working context.",
-		iconId: "delivery-secure-01",
-		id: "spaces",
-		label: "Spaces",
-		manifestId: "@ryu/spaces",
-		path: "/library/space",
-	},
-	{
-		description: "Browse and test the tools Ryu can call.",
-		iconId: "wrench-01",
-		id: "tools",
-		label: "Tools",
-		path: "/tools",
-	},
-	{
-		description: "Keep reusable agent instructions close at hand.",
-		iconId: "potion",
-		id: "skills",
-		label: "Skills",
-		manifestId: "@ryu/skills",
-		path: "/skills",
-	},
-	{
-		description: "Install and manage Ryu Apps and capabilities.",
-		iconId: "package-01",
-		id: "apps",
-		label: "Apps",
-		path: "/store/apps",
-	},
-	{
-		description: "Review outcomes and decide what happens next.",
-		iconId: "pie-chart",
-		id: "review",
-		label: "Review",
-		path: "/review",
-	},
-];
-
-export function resolveOsApp(
-	app: OsApp,
-	appRecords: readonly OsAppRecord[]
-): OsApp {
-	if (!app.manifestId) {
-		return app;
-	}
-	const record = appRecords.find(
-		(candidate) => candidate.id === app.manifestId
-	);
-	if (!record) {
-		return app;
-	}
-	return {
-		...app,
-		cacheKey: record.installed
-			? iconCacheKey(record.id, record.installedVersion ?? record.version)
-			: null,
-		iconBackground: record.iconBackground,
-		iconDither: record.iconDither,
-		iconId: record.icon ?? record.companion?.icon ?? app.iconId,
-		iconPadding: record.iconPadding,
-		iconUrl: record.iconUrl,
-	};
-}
-
-function appForWindow(path: string, apps: readonly OsApp[]): OsApp | undefined {
-	return apps.find((app) => path === app.path);
-}
-
-function OsAppIcon({
-	app,
-	className,
-	size = 18,
-}: {
-	app: OsApp;
-	className?: string;
-	size?: number;
-}) {
-	return (
-		<AppIcon
-			cacheKey={app.cacheKey}
-			className={cn("overflow-hidden text-white", className)}
-			dither={app.iconDither}
-			iconBackground={app.iconBackground}
-			iconId={app.iconId}
-			iconPadding={app.iconPadding}
-			iconUrl={app.iconUrl}
-			name={app.label}
-			seedId={app.manifestId ?? app.id}
-			seedPlate
-			size={size}
-		/>
-	);
-}
-
-function AppLauncherDialog({
-	onActivateWindow,
-	onOpenApp,
-	onOpenChange,
-	open,
-	apps,
-	windows,
-}: {
-	apps: readonly OsApp[];
-	onActivateWindow: (id: string) => void;
-	onOpenApp: (app: OsApp) => void;
-	onOpenChange: (open: boolean) => void;
-	open: boolean;
-	windows: OsWindow[];
-}) {
-	const appItems = apps.filter((app) => app.action !== "app-launcher");
-	const appPathSet = new Set(
-		apps.filter((app) => app.path).map((app) => app.path)
-	);
-
-	return (
-		<CommandDialog
-			className="top-[8%]! max-w-3xl! p-0 sm:top-[8%]!"
-			description="Open a current Ryu App or return to a live workspace window."
-			onOpenChange={onOpenChange}
-			open={open}
-			title={APP_LAUNCHER_LABEL}
-		>
-			<Command
-				className="rounded-4xl! bg-transparent p-0"
-				data-testid="app-launcher-dialog"
-			>
-				<header className="border-border border-b px-5 pt-5 pb-4">
-					<div className="flex items-center gap-3">
-						<span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-muted/70 text-primary">
-							<LayoutGrid aria-hidden="true" className="size-5" />
-						</span>
-						<span className="min-w-0 flex-1">
-							<span className="block font-medium text-sm">
-								{APP_LAUNCHER_LABEL}
-							</span>
-							<span className="mt-0.5 block truncate text-muted-foreground text-xs">
-								Current Apps and live workspace windows
-							</span>
-						</span>
-						<kbd className="hidden rounded-lg border border-border bg-muted px-2 py-1 font-medium text-[10px] text-muted-foreground sm:inline-flex">
-							⌘K
-						</kbd>
-					</div>
-					<div className="mt-4 rounded-2xl bg-muted/50 px-2">
-						<CommandInput
-							autoFocus
-							className="text-foreground placeholder:text-muted-foreground"
-							placeholder="Search current Apps and windows…"
-						/>
-					</div>
-				</header>
-				<CommandList className="max-h-[min(70vh,40rem)] p-3 sm:p-4">
-					<CommandEmpty className="py-12 text-muted-foreground">
-						No Apps or windows match that search.
-					</CommandEmpty>
-					<CommandGroup
-						className="p-0 **:[[cmdk-group-heading]]:px-1 **:[[cmdk-group-heading]]:py-2 **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground"
-						heading="Current Apps"
-					>
-						<div
-							className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6"
-							data-testid="app-launcher-app-grid"
-						>
-							{appItems.map((app) => {
-								const open = app.path ? appPathSet.has(app.path) : false;
-								return (
-									<CommandItem
-										className="group/app-launcher min-h-28 flex-col justify-center gap-2 rounded-2xl bg-muted/30 px-2 py-3 text-center text-foreground/80 transition-colors hover:bg-muted/70 data-selected:bg-accent data-selected:text-foreground [&>svg:last-child]:hidden"
-										data-open={open ? "true" : "false"}
-										data-testid={`app-launcher-app-${app.id}`}
-										key={app.id}
-										onSelect={() => onOpenApp(app)}
-										title={app.description}
-										value={`${app.label} ${app.description}`}
-									>
-										<span className="relative">
-											<OsAppIcon
-												app={app}
-												className="size-16 rounded-[1.15rem] shadow-xl transition-transform group-active/app-launcher:scale-95"
-												size={28}
-											/>
-											<span
-												aria-hidden="true"
-												className={cn(
-													"absolute -bottom-1 left-1/2 size-1.5 -translate-x-1/2 rounded-full",
-													open ? "bg-success" : "bg-transparent"
-												)}
-											/>
-										</span>
-										<span className="w-full truncate font-medium text-xs">
-											{app.label}
-										</span>
-									</CommandItem>
-								);
-							})}
-						</div>
-					</CommandGroup>
-					{windows.length > 0 ? (
-						<CommandGroup
-							className="mt-3 p-0 **:[[cmdk-group-heading]]:px-1 **:[[cmdk-group-heading]]:py-2 **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-muted-foreground"
-							heading="Open windows"
-						>
-							<div
-								className="grid gap-2 sm:grid-cols-2"
-								data-testid="app-launcher-window-grid"
-							>
-								{windows.map((item) => {
-									const app = appForWindow(item.path, apps);
-									return (
-										<CommandItem
-											className="min-h-16 justify-start rounded-2xl bg-muted/30 px-3 py-3 text-left text-foreground/80 transition-colors hover:bg-muted/70 data-selected:bg-accent data-selected:text-foreground [&>svg:last-child]:hidden"
-											data-testid={`app-launcher-window-${item.id}`}
-											key={item.id}
-											onSelect={() => {
-												onActivateWindow(item.id);
-												onOpenChange(false);
-											}}
-											value={`${item.title} ${item.path}`}
-										>
-											{app ? (
-												<OsAppIcon
-													app={app}
-													className="size-10 shrink-0 rounded-xl"
-													size={20}
-												/>
-											) : (
-												<span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/70 text-muted-foreground">
-													<Bot aria-hidden="true" className="size-4" />
-												</span>
-											)}
-											<span className="min-w-0 flex-1">
-												<span className="block truncate font-medium text-sm">
-													{item.title}
-												</span>
-												<span className="mt-0.5 block truncate text-muted-foreground text-xs">
-													{app?.label ?? item.path}
-												</span>
-											</span>
-											<span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] text-muted-foreground">
-												Open
-											</span>
-										</CommandItem>
-									);
-								})}
-							</div>
-						</CommandGroup>
-					) : null}
-				</CommandList>
-			</Command>
-		</CommandDialog>
-	);
-}
-
-function OsWindowCard({
-	active,
-	minimized,
-	onActivate,
-	onClose,
-	onMinimize,
-	window,
-}: {
-	active: boolean;
-	minimized: boolean;
-	onActivate: () => void;
-	onClose: () => void;
-	onMinimize: () => void;
-	window: OsWindow;
-}) {
-	const [maximized, setMaximized] = useState(false);
-	const isVisible = active && !minimized;
-	const frameClassName = maximized
-		? "inset-3 bottom-5"
-		: "inset-3 bottom-5 sm:top-8 sm:right-[14%] sm:bottom-24 sm:left-[14%]";
-	const controlClassName =
-		"flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-	const stopAnd = (action: () => void) => (event: ReactMouseEvent) => {
-		event.stopPropagation();
-		action();
-	};
-
-	return (
-		<article
-			className={cn(
-				"absolute flex min-h-0 flex-col overflow-hidden rounded-[1.4rem] border border-white/15 bg-background/90 text-foreground shadow-[0_24px_80px_-28px_rgba(0,0,0,0.85)] backdrop-blur-xl",
-				frameClassName,
-				isVisible ? "z-20 flex" : "z-10 hidden"
-			)}
-			data-active={active ? "true" : "false"}
-			data-maximized={maximized ? "true" : "false"}
-			data-minimized={minimized ? "true" : "false"}
-			data-testid={`os-window-${window.id}`}
-			onMouseDown={onActivate}
-		>
-			<header className="relative flex h-11 shrink-0 items-center border-border/70 border-b bg-muted/45 px-2">
-				<span className="pointer-events-none absolute inset-x-20 truncate text-center font-medium text-muted-foreground text-xs">
-					{window.title}
-				</span>
-				<div className="ml-auto flex items-center gap-0.5">
-					<button
-						aria-label={`Minimize ${window.title}`}
-						className={controlClassName}
-						data-testid={`os-window-${window.id}-minimize`}
-						onClick={stopAnd(onMinimize)}
-						type="button"
-					>
-						<Minus aria-hidden="true" className="size-3.5" />
-					</button>
-					<button
-						aria-label={`${maximized ? "Restore" : "Maximize"} ${window.title}`}
-						className={controlClassName}
-						data-testid={`os-window-${window.id}-maximize`}
-						onClick={stopAnd(() => setMaximized((value) => !value))}
-						type="button"
-					>
-						{maximized ? (
-							<Minimize2 aria-hidden="true" className="size-3.5" />
-						) : (
-							<Maximize2 aria-hidden="true" className="size-3.5" />
-						)}
-					</button>
-					<button
-						aria-label={`Close ${window.title}`}
-						className={controlClassName}
-						data-testid={`os-window-${window.id}-close`}
-						onClick={stopAnd(onClose)}
-						type="button"
-					>
-						<X aria-hidden="true" className="size-3.5" />
-					</button>
-				</div>
-			</header>
-			<div className="min-h-0 flex-1 overflow-hidden">{window.content}</div>
-		</article>
-	);
-}
-
-export interface OsDesktopSurfaceProps {
-	activeWindowId: string;
-	appRecords?: readonly OsAppRecord[];
-	canSwitchToConsole?: boolean;
-	/** Enabled app companions from the live contributions feed. Shell-owned pages
-	 * remain in {@link OS_APPS}; these entries keep the launcher current as apps add
-	 * their own full-page surfaces. */
-	contributedApps?: readonly OsApp[];
-	onActivateWindow: (id: string) => void;
-	onCloseWindow: (id: string) => void;
-	onOpenApp: (app: OsApp) => void;
-	windows: OsWindow[];
-}
+export type {
+	OsApp,
+	OsAppRecord,
+	OsDesktopSurfaceProps,
+	OsWindow,
+} from "./OsDesktopSurface.apps.tsx";
+export {
+	OS_APPS,
+	osAppCategories,
+	osAppCategory,
+	resolveOsApp,
+} from "./OsDesktopSurface.apps.tsx";
 
 export function OsDesktopSurface({
 	activeWindowId,
@@ -538,17 +85,25 @@ export function OsDesktopSurface({
 	onActivateWindow,
 	onCloseWindow,
 	onOpenApp,
+	menubarActions,
 	windows,
 }: OsDesktopSurfaceProps) {
+	const tl = useLiteralMessages();
+	// The menu bar replaces the titlebar, so it clears the native window
+	// controls itself (traffic lights left, caption buttons right).
+	const { nativeWindowChrome } = useAppSurface();
+	const barInsets = topBarInsets({ isMac: isMac(), nativeWindowChrome });
 	const [appLauncherOpen, setAppLauncherOpen] = useState(false);
 	const [customizationOpen, setCustomizationOpen] = useState(false);
 	const [minimizedWindowIds, setMinimizedWindowIds] = useState<Set<string>>(
 		() => new Set()
 	);
-	const [wallpaper, setWallpaper] = useState(() =>
-		randomWallpaper(OS_WALLPAPERS)
-	);
-	const [wallpaperSet, setWallpaperSet] = useState("all");
+	const {
+		preference: wallpaperPreference,
+		shuffle: shuffleWallpaper,
+		update: updateWallpaper,
+		wallpaper,
+	} = useWallpaper();
 	const osApps = useMemo(
 		() =>
 			[...OS_APPS, ...contributedApps].map((app) =>
@@ -571,24 +126,12 @@ export function OsDesktopSurface({
 		() => new Set(windows.map((item) => item.path)),
 		[windows]
 	);
-	const wallpaperSets = useMemo(
-		() => ["all", ...new Set(OS_WALLPAPERS.map((item) => item.set))],
-		[]
-	);
-	const shuffleWallpaper = () => {
-		const pool =
-			wallpaperSet === "all"
-				? OS_WALLPAPERS
-				: OS_WALLPAPERS.filter((item) => item.set === wallpaperSet);
-		setWallpaper((current) => randomWallpaper(pool, current.id));
-	};
+	const wallpaperSets = [ALL_WALLPAPER_SETS, ...WALLPAPER_SETS];
+	const shuffleLabel = tl("Shuffle wallpaper · {label}", {
+		label: wallpaper.label,
+	});
 	const selectWallpaperSet = (nextSet: string) => {
-		setWallpaperSet(nextSet);
-		const pool =
-			nextSet === "all"
-				? OS_WALLPAPERS
-				: OS_WALLPAPERS.filter((item) => item.set === nextSet);
-		setWallpaper(randomWallpaper(pool));
+		updateWallpaper({ mode: "random", set: nextSet });
 	};
 	const activateWindow = (id: string) => {
 		setMinimizedWindowIds((current) => {
@@ -614,42 +157,45 @@ export function OsDesktopSurface({
 		onOpenApp(app);
 	};
 
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
-			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-				event.preventDefault();
-				setAppLauncherOpen((open) => !open);
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, []);
+	// The launcher answers the palette action through the app's one hotkey
+	// dispatcher rather than its own window listener: a second listener on the
+	// same window cannot be stopped by the dispatcher's stopPropagation, so one
+	// chord would toggle two surfaces.
+	useOptionalHotkey(APP_LAUNCHER_HOTKEY_ID, () =>
+		setAppLauncherOpen((open) => !open)
+	);
+	const launcherChord = useOptionalHotkeyBinding(APP_LAUNCHER_HOTKEY_ID);
+	const launcherShortcut = launcherChord
+		? launcherShortcutLabel(launcherChord)
+		: null;
+	const launcherKeyShortcuts = launcherChord
+		? launcherAriaKeyShortcuts(launcherChord)
+		: undefined;
 
 	return (
 		<div
-			className="relative flex size-full min-h-0 flex-col overflow-hidden bg-[#121126] text-white"
+			className="relative flex size-full min-h-0 flex-col overflow-hidden bg-os-desktop text-white"
 			data-testid="ryu-os-desktop"
 		>
+			<WallpaperBackdrop wallpaper={wallpaper} />
 			<div
-				className="pointer-events-none absolute inset-0 overflow-hidden bg-[#121126]"
-				data-wallpaper-id={wallpaper.id}
-			>
-				<img
-					alt=""
-					aria-hidden="true"
-					className="size-full object-cover"
-					decoding="async"
-					loading="eager"
-					src={wallpaper.url}
-				/>
-				<div
-					aria-hidden="true"
-					className="absolute inset-0 bg-gradient-to-br from-[#121126]/35 via-transparent to-[#121126]/5"
-				/>
-			</div>
+				aria-hidden="true"
+				className="pointer-events-none absolute inset-0 bg-gradient-to-br from-os-desktop/35 via-transparent to-os-desktop/5"
+			/>
+			<ProgressiveBlur
+				backgroundColor="rgb(18 17 38 / 0.32)"
+				blurAmount="12px"
+				height="128px"
+				position="top"
+			/>
 			<div
-				className="relative z-30 flex h-14 shrink-0 items-center gap-3 bg-transparent px-3 sm:px-5"
+				className={cn(
+					"relative z-30 flex h-12 shrink-0 items-center gap-3 bg-transparent px-3 max-[360px]:gap-2 max-[360px]:px-2 sm:px-5",
+					barInsets
+				)}
 				data-tauri-drag-region
+				data-testid="ryu-os-topbar"
+				data-tray-anchor="menubar"
 			>
 				<div data-tauri-drag-region={false}>
 					<SidebarBrandBadge
@@ -661,41 +207,44 @@ export function OsDesktopSurface({
 				</div>
 				<div className="hidden h-5 w-px bg-white/15 sm:block" />
 				<Menubar
-					className="hidden rounded-none bg-transparent p-0 text-white/75 sm:flex"
+					appearance="os-desktop"
+					className="hidden sm:flex"
 					data-tauri-drag-region={false}
 					data-testid="ryu-os-menubar"
 				>
 					<MenubarMenu>
-						<MenubarTrigger className="bg-transparent text-white/70 hover:bg-transparent hover:text-white aria-expanded:bg-transparent aria-expanded:text-white">
-							Ryu OS
-						</MenubarTrigger>
+						<MenubarTrigger appearance="os-desktop">OS</MenubarTrigger>
 						<MenubarContent className="min-w-56" withBackdrop={false}>
 							<MenubarGroup>
-								<MenubarLabel>Ryu OS</MenubarLabel>
+								<MenubarLabel>OS</MenubarLabel>
 								<MenubarItem
+									aria-keyshortcuts={launcherKeyShortcuts}
 									data-testid="app-launcher-menu-item"
 									onClick={() => setAppLauncherOpen(true)}
 								>
-									<LayoutGrid aria-hidden="true" />
+									<HugeiconsIcon aria-hidden="true" icon={GridViewIcon} />
 									{APP_LAUNCHER_LABEL}
-									<MenubarShortcut>⌘K</MenubarShortcut>
+									{launcherShortcut ? (
+										<MenubarShortcut>{launcherShortcut}</MenubarShortcut>
+									) : null}
 								</MenubarItem>
 							</MenubarGroup>
 						</MenubarContent>
 					</MenubarMenu>
 					<MenubarMenu>
-						<MenubarTrigger className="bg-transparent text-white/70 hover:bg-transparent hover:text-white aria-expanded:bg-transparent aria-expanded:text-white">
-							Window
-						</MenubarTrigger>
+						<MenubarTrigger appearance="os-desktop">Window</MenubarTrigger>
 						<MenubarContent className="min-w-64" withBackdrop={false}>
 							<MenubarGroup>
 								<MenubarItem
+									aria-keyshortcuts={launcherKeyShortcuts}
 									data-testid="app-launcher-trigger"
 									onClick={() => setAppLauncherOpen(true)}
 								>
-									<LayoutGrid aria-hidden="true" />
+									<HugeiconsIcon aria-hidden="true" icon={GridViewIcon} />
 									{APP_LAUNCHER_LABEL}
-									<MenubarShortcut>⌘K</MenubarShortcut>
+									{launcherShortcut ? (
+										<MenubarShortcut>{launcherShortcut}</MenubarShortcut>
+									) : null}
 								</MenubarItem>
 							</MenubarGroup>
 							{windows.length > 0 ? (
@@ -717,13 +266,14 @@ export function OsDesktopSurface({
 						</MenubarContent>
 					</MenubarMenu>
 					<MenubarMenu>
-						<MenubarTrigger className="bg-transparent text-white/70 hover:bg-transparent hover:text-white aria-expanded:bg-transparent aria-expanded:text-white">
-							View
-						</MenubarTrigger>
+						<MenubarTrigger appearance="os-desktop">View</MenubarTrigger>
 						<MenubarContent className="min-w-52" withBackdrop={false}>
 							<MenubarGroup>
 								<MenubarItem onClick={() => setCustomizationOpen(true)}>
-									<SlidersHorizontal aria-hidden="true" />
+									<HugeiconsIcon
+										aria-hidden="true"
+										icon={SlidersHorizontalIcon}
+									/>
 									Customize desktop…
 								</MenubarItem>
 								<MenubarSeparator />
@@ -736,7 +286,11 @@ export function OsDesktopSurface({
 										selectWallpaperSet(value);
 									}
 								}}
-								value={wallpaperSet}
+								value={
+									wallpaperPreference.mode === "random"
+										? wallpaperPreference.set
+										: ""
+								}
 							>
 								{wallpaperSets.map((set) => (
 									<MenubarRadioItem key={set} value={set}>
@@ -747,7 +301,7 @@ export function OsDesktopSurface({
 							<MenubarSeparator />
 							<MenubarGroup>
 								<MenubarItem onClick={shuffleWallpaper}>
-									<Shuffle aria-hidden="true" />
+									<HugeiconsIcon aria-hidden="true" icon={ShuffleIcon} />
 									Shuffle wallpaper
 									<MenubarShortcut>⇧⌘R</MenubarShortcut>
 								</MenubarItem>
@@ -757,15 +311,18 @@ export function OsDesktopSurface({
 				</Menubar>
 				<span className="hidden text-white/45 text-xs sm:block">Workspace</span>
 				<button
-					aria-label={`Shuffle wallpaper · ${wallpaper.label}`}
-					className="ml-auto inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-2.5 py-1.5 text-white/55 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 sm:ml-0"
+					aria-label={shuffleLabel}
+					className="ms-auto inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-2.5 py-1.5 text-white/55 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 max-[360px]:px-1.5 sm:ms-0"
 					data-testid="os-wallpaper-shuffle"
 					onClick={shuffleWallpaper}
-					title={`Shuffle wallpaper · ${wallpaper.label}`}
+					title={shuffleLabel}
 					type="button"
 				>
-					<Shuffle aria-hidden="true" className="size-3.5" />
-					<span className="hidden max-w-28 truncate text-[10px] sm:inline">
+					<HugeiconsIcon aria-hidden="true" icon={ShuffleIcon} size={14} />
+					<span
+						className="hidden max-w-28 truncate text-xs sm:inline"
+						title={wallpaper.label}
+					>
 						{wallpaper.label}
 					</span>
 				</button>
@@ -775,11 +332,18 @@ export function OsDesktopSurface({
 					onClick={() => setCustomizationOpen(true)}
 					type="button"
 				>
-					<SlidersHorizontal aria-hidden="true" className="size-4" />
+					<HugeiconsIcon
+						aria-hidden="true"
+						icon={SlidersHorizontalIcon}
+						size={16}
+					/>
 				</button>
-				<div className="hidden items-center gap-2 text-white/45 text-xs md:flex">
-					<span className="size-1.5 rounded-full bg-success" />
-					Ready
+				<div
+					className="ms-auto flex shrink-0 items-center"
+					data-tauri-drag-region={false}
+					data-testid="ryu-os-menubar-actions"
+				>
+					{menubarActions}
 				</div>
 			</div>
 
@@ -807,7 +371,8 @@ export function OsDesktopSurface({
 				data-testid="ryu-os-dock"
 			>
 				<Dock
-					className="items-end py-1.5"
+					appearance="os-desktop"
+					className="items-end"
 					distance={140}
 					magnification={72}
 					panelHeight={58}
@@ -826,10 +391,9 @@ export function OsDesktopSurface({
 								<DockItem
 									aria-label={
 										app.action === "app-launcher"
-											? `Open ${APP_LAUNCHER_LABEL}`
-											: `Open ${app.label}`
+											? tl("Open {label}", { label: APP_LAUNCHER_LABEL })
+											: tl("Open {label}", { label: app.label })
 									}
-									className="text-white/65 hover:text-white"
 									data-open={open ? "true" : "false"}
 									data-testid={`os-dock-${app.id}`}
 									onClick={() => {
@@ -840,13 +404,15 @@ export function OsDesktopSurface({
 										openOsApp(app);
 									}}
 									title={app.description}
+									tone="inverse"
 								>
 									<DockLabel>{app.label}</DockLabel>
 									<DockIcon scale={0.9}>
 										<OsAppIcon
 											app={app}
-											className="size-full rounded-[0.7rem] shadow-lg"
-											size={24}
+											className="size-full"
+											presentation="os-dock"
+											size={20}
 										/>
 									</DockIcon>
 									<span
@@ -873,6 +439,7 @@ export function OsDesktopSurface({
 				}}
 				onOpenChange={setAppLauncherOpen}
 				open={appLauncherOpen}
+				shortcut={launcherShortcut}
 				windows={windows}
 			/>
 		</div>
@@ -892,12 +459,13 @@ export function OsDesktopSurfaceWithApps(props: OsDesktopSurfaceProps) {
 			companions
 				.filter(
 					(companion) =>
-						companion.hasUi !== false &&
+						isNavigablePluginCompanion(companion) &&
 						!OS_APPS.some((app) => app.id === companion.id)
 				)
 				.map((companion) => {
 					const owner = appsById.get(companion.pluginId);
 					return {
+						category: owner?.category,
 						description:
 							owner?.tagline ??
 							owner?.description ??
@@ -917,6 +485,7 @@ export function OsDesktopSurfaceWithApps(props: OsDesktopSurfaceProps) {
 			{...props}
 			appRecords={apps}
 			contributedApps={contributedApps}
+			menubarActions={<NavUser presentation="menubar" />}
 		/>
 	);
 }

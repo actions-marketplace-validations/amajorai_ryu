@@ -1,5 +1,8 @@
+declare const window: Window;
+
 import { AgentMessageTool } from "@ryu/blocks/desktop/agent-elements/tools/agent-message-tool.tsx";
 import type { AgentMessageContext } from "@ryu/blocks/desktop/agent-elements/types.ts";
+import { SidebarProvider } from "@ryu/ui/components/sidebar.tsx";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { useState } from "react";
@@ -10,10 +13,12 @@ import {
 	MessagingAgentRowBody,
 	SidebarConversationList,
 } from "../../src/components/layout/AppSidebar.tsx";
+import type { ChatRowHandlers } from "../../src/components/layout/sidebar-conversation-rows.tsx";
 import { TabsContext } from "../../src/contexts/TabsContext.tsx";
 import { groupDirectAgentThreads } from "../../src/lib/agent-conversation-groups.ts";
 import type { AgentSummary } from "../../src/lib/api/agents.ts";
-import type { Conversation } from "../../src/types/chat.ts";
+import type { Conversation } from "../../types/chat.ts";
+import { createTabsProofContext } from "./tabs-proof-context.ts";
 import "../../src/index.css";
 
 const PROOF_TARGET = { token: null, url: "http://proof.local" };
@@ -123,9 +128,9 @@ const CONTRIBUTIONS = {
 	context_menu_items: [],
 };
 
-const realFetch = globalThis.fetch.bind(globalThis);
-globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-	const url = typeof input === "string" ? input : input.toString();
+const realFetch = window.fetch.bind(globalThis);
+window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+	const url = input instanceof Request ? input.url : String(input);
 	if (url.includes("/api/plugins/contributions")) {
 		return Promise.resolve(
 			new Response(JSON.stringify(CONTRIBUTIONS), {
@@ -151,7 +156,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 		);
 	}
 	return realFetch(input, init);
-}) as typeof fetch;
+};
 
 const queryClient = new QueryClient({
 	defaultOptions: { queries: { retry: false } },
@@ -166,27 +171,39 @@ const opened = (label: string) => {
 	}
 };
 
+const noOp = () => undefined;
+
 const handlers = {
 	activeConversationId: null,
 	agents: AGENTS,
 	archivedIds: new Set<string>(),
+	canMakePrivate: false,
 	loadMessages: () => Promise.resolve([]),
-	onDeleteConversation: () => undefined,
-	onJumpToMessage: () => undefined,
-	onMarkRead: () => undefined,
-	onMarkUnread: () => undefined,
+	onAddScheduledTask: noOp,
+	onDeleteConversation: noOp,
+	onForkConversation: noOp,
+	onJumpToMessage: noOp,
+	onMarkRead: noOp,
+	onMarkUnread: noOp,
+	onMoveToProject: noOp,
 	onOpenQuickReply: (id: string) => opened(`Quick reply ${id}`),
-	onOpenInNewTab: () => undefined,
-	onOpenSideChat: () => undefined,
-	onRenameConversation: () => undefined,
+	onOpenInNewTab: noOp,
+	onOpenInNewWindow: noOp,
+	onOpenNewSideChat: noOp,
+	onOpenSideChat: noOp,
+	onRemoveFromProject: noOp,
+	onRenameConversation: noOp,
+	onRequestConversationVisibility: noOp,
 	onSelectConversation: (id: string) => opened(`Selected ${id}`),
-	onSetConversationIcon: () => undefined,
-	onToggleArchive: () => undefined,
-	onTogglePin: () => undefined,
+	onSetConversationIcon: noOp,
+	onToggleArchive: noOp,
+	onTogglePin: noOp,
 	pinnedIds: new Set<string>(),
+	projectNameForFolder: () => "proof",
+	projectTargets: [],
 	target: PROOF_TARGET,
 	unreadIds: new Set<string>(),
-};
+} satisfies ChatRowHandlers;
 
 const messageContext: AgentMessageContext = {
 	current: { id: "builder", name: "Builder" },
@@ -207,7 +224,9 @@ function Story() {
 			forcedTheme="dark"
 		>
 			<QueryClientProvider client={queryClient}>
-				<TabsContext.Provider value={{ openTab: () => "proof-chat" } as never}>
+				<TabsContext.Provider
+					value={createTabsProofContext({ openTab: () => "proof-chat" })}
+				>
 					<main className="min-h-screen bg-background p-8 text-foreground">
 						<div className="mx-auto grid max-w-[1180px] gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
 							<section
@@ -220,59 +239,64 @@ function Story() {
 										Direct agent threads inline · fallback group chats
 									</p>
 								</header>
-								<div className="space-y-4 p-3">
-									<div>
-										<div className="mb-1 px-2 font-medium text-[11px] text-muted-foreground uppercase tracking-wide">
-											Agents
+								{/* The rows render inside the sidebar, whose menu buttons read its context. */}
+								<SidebarProvider className="min-h-0 flex-col">
+									<div className="space-y-4 p-3">
+										<div>
+											<div className="type-caption mb-1 px-2 font-medium text-muted-foreground uppercase tracking-wide">
+												Agents
+											</div>
+											{/* The row container the Agents section wraps every row body
+										    in (sidebar-agents-section.tsx): its `group/row` hover is
+										    what reveals the thread and edit actions. */}
+											<div className="group/row relative flex h-8 cursor-pointer items-center gap-2 overflow-hidden rounded-lg bg-background/30 px-2 text-sm hover:bg-sidebar-accent/60">
+												<MessagingAgentRowBody
+													agent={AGENTS[0]}
+													conversation={GROUPED_DIRECT_THREADS[0]}
+													onEdit={() => undefined}
+													onToggleThreads={() =>
+														setThreadsExpanded((value) => !value)
+													}
+													threadCount={GROUPED_DIRECT_THREADS.length}
+													threadsExpanded={threadsExpanded}
+												/>
+											</div>
+											{threadsExpanded ? (
+												<AgentThreadList
+													loadMessages={() => Promise.resolve(PREVIEW_MESSAGES)}
+													onMarkRead={(id) =>
+														setUnreadThreadIds((current) => {
+															const next = new Set(current);
+															next.delete(id);
+															return next;
+														})
+													}
+													onMarkUnread={(id) =>
+														setUnreadThreadIds((current) =>
+															new Set(current).add(id)
+														)
+													}
+													onOpen={(id) => opened(`Opened ${id}`)}
+													onOpenQuickPreview={setPreviewId}
+													onOpenQuickReply={(id) => opened(`Quick reply ${id}`)}
+													pageSize={1}
+													threads={GROUPED_DIRECT_THREADS}
+													unreadIds={unreadThreadIds}
+												/>
+											) : null}
 										</div>
-										<div className="rounded-md bg-background/30">
-											<MessagingAgentRowBody
-												agent={AGENTS[0]}
-												conversation={GROUPED_DIRECT_THREADS[0]}
-												onEdit={() => undefined}
-												onToggleThreads={() =>
-													setThreadsExpanded((value) => !value)
-												}
-												threadCount={GROUPED_DIRECT_THREADS.length}
-												threadsExpanded={threadsExpanded}
-												usageBarVisible={false}
-											/>
-										</div>
-										{threadsExpanded ? (
-											<AgentThreadList
-												loadMessages={() => Promise.resolve(PREVIEW_MESSAGES)}
-												onMarkRead={(id) =>
-													setUnreadThreadIds((current) => {
-														const next = new Set(current);
-														next.delete(id);
-														return next;
-													})
-												}
-												onMarkUnread={(id) =>
-													setUnreadThreadIds((current) =>
-														new Set(current).add(id)
-													)
-												}
-												onOpen={(id) => opened(`Opened ${id}`)}
-												onOpenQuickPreview={setPreviewId}
-												onOpenQuickReply={(id) => opened(`Quick reply ${id}`)}
+										<div>
+											<div className="type-caption mb-1 px-2 font-medium text-muted-foreground uppercase tracking-wide">
+												Other chats
+											</div>
+											<SidebarConversationList
+												conversations={GROUP_THREADS}
+												handlers={handlers}
 												pageSize={1}
-												threads={GROUPED_DIRECT_THREADS}
-												unreadIds={unreadThreadIds}
 											/>
-										) : null}
-									</div>
-									<div>
-										<div className="mb-1 px-2 font-medium text-[11px] text-muted-foreground uppercase tracking-wide">
-											Other chats
 										</div>
-										<SidebarConversationList
-											conversations={GROUP_THREADS}
-											handlers={handlers}
-											pageSize={1}
-										/>
 									</div>
-								</div>
+								</SidebarProvider>
 							</section>
 							<section className="rounded-2xl border border-border/70 bg-background p-6 shadow-sm">
 								<div className="mb-5 flex items-center justify-between">

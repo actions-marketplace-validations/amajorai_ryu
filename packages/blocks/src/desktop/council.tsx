@@ -8,15 +8,16 @@
 // desktop too.
 //
 // Three exported pieces:
-//  - `MentionList`     — the pure @mention candidate list. The real
+//  - `MentionList`: the pure @mention candidate list. The real
 //    `MentionAutocomplete` keeps its dismiss/escape effects + positioning ref
 //    and renders this list (no hooks live here, matching the reference blocks).
-//  - `CouncilView`     — the council chat surface: header + attributed message
+//  - `CouncilView`: the council chat surface: header + attributed message
 //    stream (via the shared `MessageList`) + a composer slot.
-//  - `TeamStrategyView`— a reconstruction of a team's coordination-strategy
+//  - `TeamStrategyView`: a reconstruction of a team's coordination-strategy
 //    panel, built from the strategy catalog (the real surface is the
 //    `TeamDialog` modal; there is no full-page strategy screen).
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge";
 import { formatCount } from "@ryu/ui/lib/number-format.ts";
 import type { ChatStatus, UIMessage } from "ai";
@@ -24,10 +25,10 @@ import type { ReactNode } from "react";
 import { MessageList } from "./agent-elements/message-list.tsx";
 
 // ---------------------------------------------------------------------------
-// MentionList — pure @mention candidate list (no hooks)
+// MentionList, pure @mention candidate list (no hooks)
 // ---------------------------------------------------------------------------
 
-/** A single mention candidate — an agent or a team. Teams render with a group
+/** A single mention candidate, an agent or a team. Teams render with a group
  *  marker so the parent can resolve them to a team id. */
 export interface MentionCandidate {
 	id: string;
@@ -60,7 +61,7 @@ export function MentionList({
 	return (
 		<ul
 			aria-label="Agent and team mentions"
-			className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-56 overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg"
+			className="absolute start-0 bottom-full z-50 mb-1 max-h-48 w-56 overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg"
 			ref={listRef}
 		>
 			{candidates.map((item, i) => (
@@ -69,7 +70,7 @@ export function MentionList({
 					key={`${item.isTeam ? "team" : "agent"}:${item.id}`}
 				>
 					<button
-						className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-sm hover:bg-muted ${
+						className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-start text-sm hover:bg-muted ${
 							i === activeIndex ? "bg-accent" : ""
 						}`}
 						onMouseDown={(e) => {
@@ -80,9 +81,11 @@ export function MentionList({
 						type="button"
 					>
 						<span className="font-medium text-primary">@</span>
-						<span className="min-w-0 flex-1 truncate">{item.name}</span>
+						<span className="min-w-0 flex-1 truncate" title={item.name}>
+							{item.name}
+						</span>
 						{item.isTeam ? (
-							<span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
+							<span className="type-compact shrink-0 rounded bg-muted px-1 text-muted-foreground">
 								team
 							</span>
 						) : null}
@@ -94,7 +97,7 @@ export function MentionList({
 }
 
 // ---------------------------------------------------------------------------
-// CouncilView — council chat surface (header + attributed stream + composer)
+// CouncilView, council chat surface (header + attributed stream + composer)
 // ---------------------------------------------------------------------------
 
 export interface CouncilViewProps {
@@ -103,7 +106,7 @@ export interface CouncilViewProps {
 	composer?: ReactNode;
 	/** Attributed conversation messages. Council replies carry a
 	 *  `**Name**\n\n…` text prefix, which `MessageList` renders as the member
-	 *  heading — exactly how the real `ChatPage` attributes council turns. */
+	 *  heading, exactly how the real `ChatPage` attributes council turns. */
 	messages: UIMessage[];
 	/** The participating agents/teams, summarised in the header. */
 	participantSummary: string;
@@ -127,7 +130,7 @@ export function CouncilView({
 					{participantSummary}
 				</span>
 				{statusBadge ? (
-					<Badge className="ml-auto" variant="secondary">
+					<Badge className="ms-auto" variant="secondary">
 						{statusBadge}
 					</Badge>
 				) : null}
@@ -139,7 +142,7 @@ export function CouncilView({
 }
 
 // ---------------------------------------------------------------------------
-// TeamStrategyView — reconstruction of a team's coordination panel
+// TeamStrategyView, reconstruction of a team's coordination panel
 // ---------------------------------------------------------------------------
 
 export interface CoordinationStrategy {
@@ -157,7 +160,7 @@ export interface TeamStrategyViewProps {
 }
 
 // ---------------------------------------------------------------------------
-// CouncilPreview — variant-driven preview that builds the attributed message
+// CouncilPreview, variant-driven preview that builds the attributed message
 // stream internally, so `ai`-typed mocks stay inside the block (the storyboard
 // tree has no `ai` dependency). Mirrors how `DesktopChatPreview` keeps `ai`
 // construction out of the storyboard screen.
@@ -167,12 +170,11 @@ const councilText = (
 	id: string,
 	role: "user" | "assistant",
 	text: string
-): UIMessage =>
-	({
-		id,
-		role,
-		parts: [{ type: "text", text }],
-	}) as unknown as UIMessage;
+): UIMessage => ({
+	id,
+	role,
+	parts: [{ type: "text", text }],
+});
 
 const COUNCIL_USER_PROMPT =
 	"What is the best on-device model for coding right now?";
@@ -227,12 +229,15 @@ export function TeamStrategyView({
 	strategies,
 	activeStrategy,
 }: TeamStrategyViewProps) {
+	const tl = useLiteralMessages();
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<header className="flex items-center gap-2 border-border border-b px-4 py-3">
 				<h2 className="font-medium">{teamName}</h2>
 				<Badge variant="outline">
-					{formatCount(memberNames.length) ?? "—"} members
+					{tl("{memberCount} members", {
+						memberCount: formatCount(memberNames.length) ?? "—",
+					})}
 				</Badge>
 			</header>
 			<div className="mx-auto w-full max-w-xl space-y-6 p-6">

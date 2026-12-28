@@ -1,9 +1,10 @@
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
 import { cn } from "@ryu/ui/lib/utils";
 
 export type SvglSpec = string | { light: string; dark: string };
 
 // Bundled brand marks (originally sourced from svgl.app) served from each app's
-// public dir at `/logos/<slug>.svg` — no remote fetch, works offline and never
+// public dir at `/logos/<slug>.svg`, no remote fetch, works offline and never
 // 404s on a renamed upstream slug.
 const svglUrl = (slug: string) => `/logos/${slug}.svg`;
 
@@ -19,7 +20,7 @@ export function SvglIcon({
 	className?: string;
 	size?: number;
 }) {
-	if (typeof spec === "string") {
+	if (isNativeText(spec)) {
 		return (
 			<img
 				alt={alt}

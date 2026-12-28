@@ -1,150 +1,103 @@
-// @ryuhq/protocol — the canonical, surface-agnostic parser/builder for `ryu://`
+import { z } from "zod";
+
+// @ryuhq/protocol: the canonical, surface-agnostic parser/builder for `ryu://`
 // deep links: the scheme that lets a link on any website (or another Ryu surface)
 // open the app and jump straight to a destination or action. This is the SINGLE
-// source of truth shared by desktop, web, and mobile — previously each surface
+// source of truth shared by desktop, web, and mobile, previously each surface
 // kept its own copy of this grammar and they drifted.
 //
 // The grammar uses a dedicated authority (host) per intent kind so navigation is
 // never ambiguous with an action (cf. Codex's `codex://` scheme):
 //
-//   NAVIGATION (no confirm — just opens a page/tab):
+//   NAVIGATION (no confirm: just opens a page/tab):
 //     ryu://open/<page>                       e.g. ryu://open/agents, ryu://open/settings
 //     ryu://chat/new?prompt=…&agent=…&project=…   new chat, composer pre-seeded
 //     ryu://chat/<conversation-id>            open an existing conversation
 //
-//   ACTIONS (confirm-gated — they install/connect, i.e. have a side effect):
+//   ACTIONS (confirm-gated: they install/connect, i.e. have a side effect):
 //     ryu://models/<source>/<id…>?node=…      install/switch a model
 //     ryu://skills/<source>/<id…>?node=…      install a skill
 //     ryu://apps/<id…>?node=…                 install an app (plugin id)
 //     ryu://bundles/<id…>?node=…              install a Marketplace bundle
 //     ryu://nodes/connect?url=…&token=…&name=…  connect to a Core node
 //
-// The node link is also the CONNECTION STRING: one line carrying everything a
-// surface needs to add a node (address, optional bearer, label), so no surface
-// has to make a human copy three fields into three boxes. `buildRyuDeepLink`
-// emits its `url` verbatim so the string stays readable —
-// `ryu://nodes/connect?url=https://node.example.com&name=prod`.
+// The node link is also the CONNECTION STRING, emitted readable:
+// `ryu://nodes/connect?url=https://node.example.com&name=prod`. It may repeat
+// `url` to name the node's other addresses. Its branch is `deep-link-node.ts`.
 
 import { normalizeRnpNodeUrl } from "./continuity.ts";
+import type {
+	DeepLinkBuildInput,
+	DeepLinkIntent,
+} from "./deep-link-intents.ts";
+import { buildNodeLink, parseNodeIntent } from "./deep-link-node.ts";
+import profileSchemes from "./deep-link-profiles.json" with { type: "json" };
+
+export const RYU_DEEP_LINK_SCHEMES = Object.freeze(profileSchemes);
+export type RyuDeepLinkProfile = keyof typeof profileSchemes;
+
+const profileKeySchema = z.custom<RyuDeepLinkProfile>((value) => {
+	const text = z.string().safeParse(value);
+	return text.success && Object.hasOwn(profileSchemes, text.data);
+});
+export function isRyuDeepLinkProfile(
+	value: Parameters<typeof profileKeySchema.safeParse>[0]
+): value is RyuDeepLinkProfile {
+	return profileKeySchema.safeParse(value).success;
+}
+
+export function ryuDeepLinkProfile(raw: string): RyuDeepLinkProfile | null {
+	const scheme = raw.trim().split("://", 1)[0]?.toLowerCase();
+	for (const profile of Object.keys(profileSchemes)) {
+		if (isRyuDeepLinkProfile(profile) && profileSchemes[profile] === scheme) {
+			return raw.trim().includes("://") ? profile : null;
+		}
+	}
+	return null;
+}
 //
 // For models/skills, `<source>` names the catalog (huggingface, skills.sh, …) and
 // everything after it is the verbatim catalog id (joined by "/", so a Hugging Face
-// `author/repo` — INCLUDING a trailing `-GGUF` — survives intact).
+// `author/repo` (INCLUDING a trailing `-GGUF`) survives intact).
 //
 // The optional `node` on an install link names WHICH Core node to install onto,
 // by its base URL. The URL is the only node identity that means the same thing on
 // every surface: web sees a `GatewayCredential.reachableUrl`, desktop stores
-// `Node.url`, the CLI stores `nodes.json[].url` — while ids and names live in
+// `Node.url`, the CLI stores `nodes.json[].url`, while ids and names live in
 // three unrelated namespaces. Omitting `node` means "whichever node the app is
 // already on", which is what a signed-out visitor's link always says.
 //
 // SECURITY: a deep link is untrusted input (a malicious page can fire one). This
 // module only PARSES; it never installs, connects, or sends a message. Actions go
 // through each surface's confirm dialog (the security boundary) and installs are
-// pinned to the user's configured catalog source — `<source>` is advisory, not an
+// pinned to the user's configured catalog source, `<source>` is advisory, not an
 // instruction to switch registries. `node` is advisory in exactly the same way:
 // a surface MUST resolve it against nodes the user ALREADY has and fall back to
-// the active node when it matches none — never auto-connect to a URL a link
+// the active node when it matches none, never auto-connect to a URL a link
 // supplied. Navigation has no side effect; a `chat` prompt only PRE-SEEDS the
-// composer — it is NEVER auto-sent, since the prompt is attacker-controllable.
+// composer, it is NEVER auto-sent, since the prompt is attacker-controllable.
+// A `chat` link's `project` is NOT navigation: a surface uses it only when it
+// names a folder the user already has, and otherwise asks first.
 //
 // The parser is intentionally written with plain string operations (no `URL`,
 // `URLSearchParams`, or `expo-linking`) so it behaves IDENTICALLY across Node,
-// browsers, the Tauri webview, and React Native/Hermes — environments whose
+// browsers, the Tauri webview, and React Native/Hermes, environments whose
 // custom-scheme `URL` support historically differs.
 
-export type DeepLinkIntent =
-	| { kind: "model"; source: string; id: string; node: string | null }
-	| { kind: "skill"; source: string; id: string; node: string | null }
-	| { kind: "app"; id: string; node: string | null }
-	| { kind: "bundle"; id: string; node: string | null }
-	| { kind: "node"; name: string; url: string; token: string | null }
-	| {
-			kind: "handoff";
-			version: 0;
-			conversationId: string;
-			sourceNodeUrl: string;
-	  }
-	| { kind: "page"; page: string }
-	| {
-			kind: "chat";
-			conversationId: string | null;
-			prompt: string | null;
-			agent: string | null;
-			project: string | null;
-	  };
+export {
+	DEEP_LINK_PAGES,
+	type DeepLinkBuildInput,
+	type DeepLinkIntent,
+	type DeepLinkPage,
+} from "./deep-link-intents.ts";
 
-/**
- * Permissive input accepted by {@link buildRyuDeepLink}. The chat/node fields are
- * optional here (a caller often omits the ones it doesn't set) while the parser
- * always returns the strict {@link DeepLinkIntent} with every field present.
- */
-export type DeepLinkBuildInput =
-	| { kind: "model"; source: string; id: string; node?: string | null }
-	| { kind: "skill"; source: string; id: string; node?: string | null }
-	| { kind: "app"; id: string; node?: string | null }
-	| { kind: "bundle"; id: string; node?: string | null }
-	| { kind: "node"; name: string; url: string; token?: string | null }
-	| {
-			kind: "handoff";
-			version: 0;
-			conversationId: string;
-			sourceNodeUrl: string;
-	  }
-	| { kind: "page"; page: string }
-	| {
-			kind: "chat";
-			conversationId?: string | null;
-			prompt?: string | null;
-			agent?: string | null;
-			project?: string | null;
-	  };
-
-/**
- * The canonical, surface-agnostic page keys a `ryu://open/<page>` link may target.
- * Each surface maps these to its own route (desktop tabs, mobile Expo routes); an
- * unknown key is ignored rather than erroring.
- */
-export const DEEP_LINK_PAGES = [
-	"chat",
-	"agents",
-	"models",
-	"skills",
-	"tools",
-	"spaces",
-	"workflows",
-	"automations",
-	"monitors",
-	"marketplace",
-	"settings",
-	"channels",
-	"timeline",
-	"delegation",
-	"credits",
-	"fleet",
-	"extensions",
-	"apps",
-	"engines",
-	"store",
-	"calendar",
-	"services",
-] as const;
-
-export type DeepLinkPage = (typeof DEEP_LINK_PAGES)[number];
-
-const SCHEME_PREFIX = /^ryu:\/\//i;
+const SCHEME_PREFIX = new RegExp(
+	`^(?:${Object.values(profileSchemes).join("|")}):\\/\\/`,
+	"i"
+);
 const HTTP_PREFIX = /^https?:\/\//;
-const NON_NAME_CHARS = /[^a-zA-Z0-9-]/g;
 const TRAILING_SLASHES = /\/+$/;
-const EDGE_HYPHENS = /^-+|-+$/g;
 const PLUS = /\+/g;
-
-/** A safe, valid node name (alphanumeric + hyphens — Core's `add_node` rule). */
-function nodeNameFromUrl(url: string): string {
-	const host = url.replace(HTTP_PREFIX, "").split(":")[0] ?? "node";
-	const slug = host.replace(NON_NAME_CHARS, "-").replace(EDGE_HYPHENS, "");
-	return slug ? `node-${slug}` : "node";
-}
 
 /** Percent-decode a segment, tolerating malformed encoding rather than throwing. */
 function decodeSafe(segment: string): string {
@@ -163,7 +116,8 @@ function decodeQueryValue(value: string): string {
 /**
  * Parse a `&`-joined query string into a key→value map. Plain string parsing so
  * the behaviour matches everywhere (no `URLSearchParams` dependency). Repeated
- * keys keep the first value (the parser only reads single-valued params).
+ * keys keep the first value. The one param that repeats, a node link's `url`,
+ * is read with {@link queryValues}.
  */
 function parseQuery(query: string): Map<string, string> {
 	const out = new Map<string, string>();
@@ -200,15 +154,17 @@ function hasExactQueryKeys(
 	);
 }
 
-/** `ryu://nodes/connect?url=…` — the payload lives in the query string. */
-function parseNode(params: Map<string, string>): DeepLinkIntent | null {
-	const nodeUrl = params.get("url")?.trim();
-	if (!nodeUrl) {
-		return null;
+/** Every value of a key that may repeat, in the order the link wrote them. */
+function queryValues(query: string, key: string): string[] {
+	const values: string[] = [];
+	for (const pair of query.split("&")) {
+		const eq = pair.indexOf("=");
+		const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+		if (pair && decodeQueryValue(rawKey) === key) {
+			values.push(eq === -1 ? "" : decodeQueryValue(pair.slice(eq + 1)));
+		}
 	}
-	const token = params.get("token")?.trim() || null;
-	const name = params.get("name")?.trim() || nodeNameFromUrl(nodeUrl);
-	return { kind: "node", name, url: nodeUrl, token };
+	return values;
 }
 
 /** `ryu://chat/new?…` (composer-seeded) or `ryu://chat/<id>` (open existing). */
@@ -224,8 +180,20 @@ function parseChat(
 		conversationId,
 		prompt: trimmedOrNull("prompt"),
 		agent: trimmedOrNull("agent"),
-		project: trimmedOrNull("project"),
+		project: localProjectOrNull(trimmedOrNull("project")),
 	};
+}
+
+/**
+ * A value that starts with a backslash, or with two slashes of either kind, is
+ * a Windows network or device path (`\\host\share`, `//host/share`,
+ * `\??\UNC\...`). Opening one makes the machine authenticate to a host the
+ * link chose, so a link's `project` must not be one.
+ */
+const NON_LOCAL_PROJECT = /^(?:\\|[\\/]{2})/;
+
+function localProjectOrNull(project: string | null): string | null {
+	return project && NON_LOCAL_PROJECT.test(project) ? null : project;
 }
 
 /**
@@ -302,8 +270,30 @@ export function parseRyuDeepLink(raw: string): DeepLinkIntent | null {
 	}
 	const { category, pathStr, query } = parts;
 	const params = parseQuery(query);
+	if (category === "plugins") {
+		const segments = pathStr.split("/").filter(Boolean).map(decodeSafe);
+		const pluginId = segments[0];
+		const toolName = segments[2];
+		const appPath = params.get("path") ?? "/";
+		if (
+			segments.length !== 3 ||
+			segments[1] !== "app" ||
+			!pluginId ||
+			!toolName ||
+			pluginId.length > 512 ||
+			toolName.length > 512 ||
+			!appPath.startsWith("/") ||
+			appPath.startsWith("//") ||
+			/[\\#]/.test(appPath) ||
+			[...appPath].some((character) => character.charCodeAt(0) < 32) ||
+			appPath.length > 4096
+		) {
+			return null;
+		}
+		return { kind: "plugin-app", pluginId, toolName, appPath };
+	}
 	if (category === "nodes") {
-		return parseNode(params);
+		return parseNodeIntent(params, queryValues(query, "url"));
 	}
 	const pathSegments = pathStr.split("/").filter(Boolean).map(decodeSafe);
 	if (category === "handoff") {
@@ -327,7 +317,7 @@ export function parseRyuDeepLink(raw: string): DeepLinkIntent | null {
 		return parseCatalog(category, pathSegments, params);
 	}
 	if (category === "apps") {
-		// No `<source>` — everything after `apps/` is the plugin id itself
+		// No `<source>`: everything after `apps/` is the plugin id itself
 		// (a scoped `@ryu/clips` is two segments, a reverse-DNS `com.ryu.x` is one).
 		const id = pathSegments.join("/");
 		if (!id) {
@@ -343,7 +333,28 @@ export function parseRyuDeepLink(raw: string): DeepLinkIntent | null {
 }
 
 /** Build a `ryu://` deep link from an intent (used to render "Open in Ryu"). */
-export function buildRyuDeepLink(intent: DeepLinkBuildInput): string {
+export function buildRyuDeepLink(
+	intent: DeepLinkBuildInput,
+	profile: RyuDeepLinkProfile = "release"
+): string {
+	if (!isRyuDeepLinkProfile(profile)) {
+		throw new Error("Unknown Ryu deep-link profile");
+	}
+	return buildStableDeepLink(intent).replace(
+		/^ryu:/,
+		`${profileSchemes[profile]}:`
+	);
+}
+
+function buildStableDeepLink(intent: DeepLinkBuildInput): string {
+	if (intent.kind === "plugin-app") {
+		const path = intent.appPath ?? "/";
+		const link = `ryu://plugins/${encodeURIComponent(intent.pluginId)}/app/${encodeURIComponent(intent.toolName)}?path=${encodeURIComponent(path)}`;
+		if (!parseRyuDeepLink(link)) {
+			throw new Error("Plugin app link requires a safe app-relative path");
+		}
+		return link;
+	}
 	if (intent.kind === "handoff") {
 		const sourceNodeUrl = normalizeRnpNodeUrl(intent.sourceNodeUrl);
 		if (!sourceNodeUrl) {
@@ -352,21 +363,7 @@ export function buildRyuDeepLink(intent: DeepLinkBuildInput): string {
 		return `ryu://handoff/${encodeURIComponent(intent.conversationId)}?source=${encodeURIComponent(sourceNodeUrl)}&v=0`;
 	}
 	if (intent.kind === "node") {
-		// The node link doubles as the CONNECTION STRING a user copies, pastes into
-		// another surface's "Add node" field, or reads off a QR — so the base URL is
-		// emitted verbatim rather than percent-encoded. It round-trips regardless:
-		// `parseQuery` splits on `&`/`=` only and `decodeQueryValue` is identity on
-		// a URL that contains neither `%` nor `+`, which a node base URL never does.
-		// A percent-encoded url still parses, so links built by older surfaces stay
-		// valid.
-		const params = [
-			`url=${intent.url}`,
-			`name=${encodeURIComponent(intent.name)}`,
-		];
-		if (intent.token) {
-			params.push(`token=${encodeURIComponent(intent.token)}`);
-		}
-		return `ryu://nodes/connect?${params.join("&")}`;
+		return buildNodeLink(intent);
 	}
 	if (intent.kind === "page") {
 		return `ryu://open/${encodeURIComponent(intent.page)}`;
@@ -394,14 +391,14 @@ export function buildRyuDeepLink(intent: DeepLinkBuildInput): string {
 		.split("/")
 		.map((s) => encodeURIComponent(s))
 		.join("/");
-	// An app has no catalog `<source>` — its id IS the plugin id.
+	// An app has no catalog `<source>`, its id IS the plugin id.
 	const base =
 		intent.kind === "app"
 			? `ryu://apps/${idPath}`
 			: intent.kind === "bundle"
 				? `ryu://bundles/${idPath}`
 				: `ryu://${intent.kind === "model" ? "models" : "skills"}/${encodeURIComponent(intent.source)}/${idPath}`;
-	// Only an http(s) node url is emitted, matching what the parser will accept —
+	// Only an http(s) node url is emitted, matching what the parser will accept,
 	// a builder that emitted more than the parser reads would drift immediately.
 	const node = intent.node?.trim();
 	return node && HTTP_PREFIX.test(node)
@@ -457,9 +454,15 @@ export function parseConnectCallbackDeepLink(
 	return validConnectSession(sessionUri) ? { sessionUri } : null;
 }
 
-export function buildConnectCallbackDeepLink(sessionUri: string): string {
+export function buildConnectCallbackDeepLink(
+	sessionUri: string,
+	profile: RyuDeepLinkProfile = "release"
+): string {
+	if (!isRyuDeepLinkProfile(profile)) {
+		throw new Error("Unknown Ryu deep-link profile");
+	}
 	if (!validConnectSession(sessionUri)) {
 		throw new Error("Invalid Connect callback session");
 	}
-	return `ryu://connect/complete?session_uri=${encodeURIComponent(sessionUri)}`;
+	return `${profileSchemes[profile]}://connect/complete?session_uri=${encodeURIComponent(sessionUri)}`;
 }

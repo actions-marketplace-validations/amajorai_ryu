@@ -1,0 +1,366 @@
+/*
+ * Gateway card motion: one 7.2s loop that starts and ends on the still (a call
+ * held for approval at the gate, the model struck out by the last fallback).
+ *   0-14%   held; approved
+ *   15-34%  crosses the policy bars and reaches the tool
+ *   40-56%  the next call reaches the gate and crosses
+ *   56-68%  routes to the model, which is down
+ *   67-84%  falls back to the backup model
+ *   84-100% the next call arrives and waits for approval
+ * Base rules are the still; keyframes animate transform and opacity only.
+ */
+
+.gate {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.55;
+	stroke-width: 1;
+}
+
+.bar {
+	opacity: 0.4;
+	stroke: currentColor;
+	stroke-width: 1;
+}
+
+.model {
+	opacity: 0.45;
+}
+
+.lit {
+	opacity: 0;
+	fill: currentColor;
+}
+
+.strike {
+	stroke: currentColor;
+	stroke-width: 1.2;
+	stroke-linecap: round;
+}
+
+.tagFrame {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1;
+}
+
+.ok,
+.gateLeg,
+.toolLeg,
+.modelLeg,
+.backupLeg {
+	opacity: 0;
+}
+
+@keyframes in-leg {
+	0%,
+	15% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	16% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+	40% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	42% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	51% {
+		opacity: 0;
+	}
+	84% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	86% {
+		opacity: 1;
+	}
+	94%,
+	100% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+}
+
+@keyframes gate-leg {
+	0%,
+	15% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	15.5% {
+		opacity: 1;
+	}
+	22% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	23% {
+		opacity: 0;
+	}
+	50% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	50.5% {
+		opacity: 1;
+	}
+	56% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	57%,
+	100% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+}
+
+@keyframes tool-leg {
+	0%,
+	22% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	23% {
+		opacity: 1;
+	}
+	32% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	34% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+	35%,
+	100% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+}
+
+@keyframes model-leg {
+	0%,
+	56% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	57% {
+		opacity: 1;
+	}
+	66% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	68% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+	69%,
+	100% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+}
+
+@keyframes backup-leg {
+	0%,
+	67% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+	68% {
+		opacity: 1;
+	}
+	76% {
+		opacity: 1;
+		transform: translate(var(--dx), var(--dy));
+	}
+	78% {
+		opacity: 0;
+		transform: translate(var(--dx), var(--dy));
+	}
+	79%,
+	100% {
+		opacity: 0;
+		transform: translate(0, 0);
+	}
+}
+
+@keyframes bars {
+	0%,
+	15%,
+	24%,
+	50%,
+	58%,
+	100% {
+		opacity: 0.4;
+	}
+	17%,
+	22%,
+	52%,
+	56% {
+		opacity: 1;
+	}
+}
+
+@keyframes strike {
+	0%,
+	24%,
+	65%,
+	100% {
+		opacity: 1;
+	}
+	28%,
+	62% {
+		opacity: 0;
+	}
+}
+
+@keyframes model-down {
+	0%,
+	24%,
+	65%,
+	100% {
+		opacity: 0.45;
+	}
+	28%,
+	62% {
+		opacity: 1;
+	}
+}
+
+@keyframes tool-lit {
+	0%,
+	31%,
+	42%,
+	100% {
+		opacity: 0;
+	}
+	33%,
+	38% {
+		opacity: 0.14;
+	}
+}
+
+@keyframes backup-lit {
+	0%,
+	75%,
+	86%,
+	100% {
+		opacity: 0;
+	}
+	77%,
+	82% {
+		opacity: 0.14;
+	}
+}
+
+@keyframes tag {
+	0%,
+	36%,
+	96%,
+	100% {
+		opacity: 1;
+	}
+	39%,
+	94% {
+		opacity: 0;
+	}
+}
+
+/* The tag swaps its words in turn, never both at once. */
+@keyframes ask {
+	0%,
+	11%,
+	97%,
+	100% {
+		opacity: 1;
+	}
+	12.5%,
+	94% {
+		opacity: 0;
+	}
+}
+
+@keyframes ok {
+	0%,
+	12.5%,
+	36%,
+	100% {
+		opacity: 0;
+	}
+	14%,
+	34% {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] * {
+		animation-duration: 7.2s;
+		animation-timing-function: linear;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .inLeg {
+		animation-name: in-leg;
+	}
+
+	.root[data-inview] .gateLeg {
+		animation-name: gate-leg;
+	}
+
+	.root[data-inview] .toolLeg {
+		animation-name: tool-leg;
+	}
+
+	.root[data-inview] .modelLeg {
+		animation-name: model-leg;
+	}
+
+	.root[data-inview] .backupLeg {
+		animation-name: backup-leg;
+	}
+
+	.root[data-inview] .bar {
+		animation-name: bars;
+	}
+
+	.root[data-inview] .strike {
+		animation-name: strike;
+	}
+
+	.root[data-inview] .model {
+		animation-name: model-down;
+	}
+
+	.root[data-inview] .tool .lit {
+		animation-name: tool-lit;
+	}
+
+	.root[data-inview] .backup .lit {
+		animation-name: backup-lit;
+	}
+
+	.root[data-inview] .tag {
+		animation-name: tag;
+	}
+
+	.root[data-inview] .ask {
+		animation-name: ask;
+	}
+
+	.root[data-inview] .ok {
+		animation-name: ok;
+	}
+}

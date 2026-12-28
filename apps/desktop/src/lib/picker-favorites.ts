@@ -1,10 +1,12 @@
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+
 // apps/desktop/src/lib/picker-favorites.ts
 //
 // Local "Recents" + "Pinned" for the composer's model/agent picker. Same
 // localStorage-map pattern as `acp-selections.ts`: these are personal, sticky UI
 // hints, not agent-owned state and not synced to Core. A "target" is one of:
-//   - an agent  (`agent:<id>` — covers Auto, the Ryu agent, and external agents)
-//   - a model   (`pm:<providerId>:<modelId>` — a provider + model pick)
+//   - an agent  (`agent:<id>`: covers Auto, the Ryu agent, and external agents)
+//   - a model   (`pm:<providerId>:<modelId>`, a provider + model pick)
 // Both Recents and Pinned store these ref-keys; the picker resolves each back to a
 // live row (label / logo / apply handler) at render, dropping refs that no longer
 // resolve (an uninstalled agent, a vanished model).
@@ -59,11 +61,12 @@ export function parseRefKey(key: string): PickerRef | null {
 function readList(key: string): string[] {
 	try {
 		const raw = localStorage.getItem(key);
-		const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+		const parsed: unknown = raw ? JSON.parse(raw) : [];
 		return Array.isArray(parsed)
-			? parsed.filter((v): v is string => typeof v === "string")
+			? parsed.filter((v): v is string => isNativeText(v))
 			: [];
 	} catch {
+		// Storage blocked or corrupt JSON: an empty local list.
 		return [];
 	}
 }
@@ -72,7 +75,7 @@ function writeList(key: string, list: string[]): void {
 	try {
 		localStorage.setItem(key, JSON.stringify(list));
 	} catch {
-		// Storage unavailable — favorites simply won't persist this session.
+		// Storage unavailable: favorites simply won't persist this session.
 	}
 }
 
@@ -130,6 +133,7 @@ export function getRecentsLimit(): number {
 		}
 		return Math.min(20, Math.max(0, n));
 	} catch {
+		// Storage blocked: the default limit.
 		return DEFAULT_RECENTS_LIMIT;
 	}
 }
@@ -141,6 +145,6 @@ export function setRecentsLimit(limit: number): void {
 			String(Math.min(20, Math.max(0, limit)))
 		);
 	} catch {
-		// Storage unavailable.
+		// Storage unavailable: the limit applies to this session only.
 	}
 }

@@ -1,4 +1,4 @@
-//! Desktop build/runtime profile — the client mirror of Core's `profile.rs`.
+//! Desktop build/runtime profile: the client mirror of Core's `profile.rs`.
 //!
 //! A *profile* lets a **dev variant** of the desktop ("Ryu Dev") run FULLY
 //! ISOLATED alongside a release install on one machine: a distinct Core port, a
@@ -11,7 +11,7 @@
 //! [`DEV_PORT_OFFSET`] (1000) and suffixes the data dir with `-<profile>`. The
 //! desktop passes `RYU_PROFILE` to the Core child it spawns (see
 //! `core/process.rs`), and Core's own profile module then binds the shifted port
-//! and uses the shifted data dir — so there is one offset convention on both
+//! and uses the shifted data dir, so there is one offset convention on both
 //! sides and they can never disagree.
 //!
 //! The active profile comes from, in order: the `RYU_PROFILE` env var, else the
@@ -23,7 +23,7 @@
 //! That third step is what makes a canary/nightly bundle an isolated stack. The
 //! profile table below has carried `canary` and `nightly` rows since it was
 //! written, but NOTHING ever activated them: only `dev` had a switch, so a
-//! canary build fell through to `release` and ran against `~/.ryu` — the same
+//! canary build fell through to `release` and ran against `~/.ryu`, the same
 //! data folder as the user's stable install, sharing its port, its keychain slot
 //! and its DBs. `scripts/release/bump-version.sh` stamps
 //! `0.1.12-canary.20260813.36` into every Cargo.toml, so `CARGO_PKG_VERSION`
@@ -31,7 +31,7 @@
 //!
 //! Every profile has its OWN port offset ([`PROFILE_PORT_OFFSETS`]). This used to
 //! be "release ⇒ 0, anything else ⇒ dev's +1000", which gave `canary` its own data
-//! dir and keychain slot but dev's listeners — two stacks that each believed they
+//! dir and keychain slot but dev's listeners, two stacks that each believed they
 //! were isolated while sharing one port.
 
 use std::path::PathBuf;
@@ -74,14 +74,14 @@ pub const CORE_BASE_PORT: u16 = 7980;
 /// The base island loopback control port (release).
 pub const ISLAND_CONTROL_BASE_PORT: u16 = 7989;
 
-/// The release channels whose builds activate a profile of the same name — i.e.
+/// The release channels whose builds activate a profile of the same name, i.e.
 /// the channels that get their OWN data root, ports and keychain slot.
 ///
 /// `beta` is deliberately absent. Its row exists in [`PROFILE_PORT_OFFSETS`], but
 /// whether a beta build should be isolated from stable or be an in-place upgrade
 /// of it is an open question (task #102), and answering it by accident here would
-/// silently move every beta user's data folder. An unlisted channel — `beta`,
-/// `rc`, a prerelease id invented after this build shipped — resolves to
+/// silently move every beta user's data folder. An unlisted channel, `beta`,
+/// `rc`, a prerelease id invented after this build shipped, resolves to
 /// `release`, which is exactly today's behaviour.
 ///
 /// Note the safety property this list must keep: every entry MUST also be a row
@@ -93,7 +93,7 @@ const VERSION_ACTIVATED_PROFILES: &[&str] = &["canary", "nightly"];
 /// identifier, or `None` for a plain release version.
 ///
 /// Mirrors Core's `update::channel_of` (and the JS `channelOfVersion`), minus the
-/// `"stable"` spelling — here "no prerelease" is `None`, so the caller cannot
+/// `"stable"` spelling, here "no prerelease" is `None`, so the caller cannot
 /// confuse it with a channel name.
 fn channel_of_version(version: &str) -> Option<&str> {
     // Build metadata (`0.1.4+ci.42`) is NOT a prerelease and must never be read
@@ -110,7 +110,7 @@ fn channel_of_version(version: &str) -> Option<&str> {
 
 /// The profile a build carrying `version` runs under, or `None` when the version
 /// names no isolated channel (a stable build, or a channel we deliberately do not
-/// isolate — see [`VERSION_ACTIVATED_PROFILES`]).
+/// isolate, see [`VERSION_ACTIVATED_PROFILES`]).
 ///
 /// Returns a `&'static str` from the table on purpose: the name is handed to Core
 /// as `RYU_PROFILE`, and Core rejects anything not in its own table, so it must
@@ -160,7 +160,7 @@ pub fn is_dev() -> bool {
 /// `base + offset`, saturating. release ⇒ `base`; dev ⇒ `base + 1000`; every
 /// other known profile gets its own offset from [`PROFILE_PORT_OFFSETS`].
 ///
-/// An unknown profile falls back to release's zero offset rather than dev's —
+/// An unknown profile falls back to release's zero offset rather than dev's,
 /// Core rejects the name outright at startup, so the desktop would fail to reach
 /// the Core it spawned either way, and aliasing onto dev would have it dial a
 /// *different, running* stack instead. Failing to connect beats connecting to
@@ -180,12 +180,12 @@ pub fn core_port() -> u16 {
     port(CORE_BASE_PORT)
 }
 
-/// `http://127.0.0.1:<core_port>` — the loopback base for health/control calls.
+/// `http://127.0.0.1:<core_port>`: the loopback base for health/control calls.
 pub fn core_base_url() -> String {
     format!("http://127.0.0.1:{}", core_port())
 }
 
-/// `http://localhost:<core_port>` — the URL handed to the webview (matches the
+/// `http://localhost:<core_port>`: the URL handed to the webview (matches the
 /// historical spelling of `get_ryu_core_url`).
 pub fn core_localhost_url() -> String {
     format!("http://localhost:{}", core_port())
@@ -222,17 +222,52 @@ pub fn suffix() -> String {
     suffix_of(&name())
 }
 
-/// The Ryu data/home dir for this profile: `~/.ryu` release, `~/.ryu-dev` dev.
-pub fn ryu_home_dir() -> PathBuf {
-    if let Ok(value) = std::env::var("RYU_DIR") {
-        let path = PathBuf::from(value);
-        if !path.as_os_str().is_empty() {
-            return path;
-        }
-    }
+/// The profile's DEFAULT data dir (`~/.ryu` release, `~/.ryu-dev` dev), ignoring
+/// `RYU_DIR` and the Storage pointer. Only for callers that deliberately want the
+/// unrelocated default of a named profile; everything else uses [`ryu_home_dir`].
+pub fn default_data_dir_of(profile: &str) -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(format!(".ryu{}", suffix()))
+        .join(format!(".ryu{}", suffix_of(profile)))
+}
+
+/// The data dir `profile` resolves to, exactly like Core: a non-empty
+/// `override_dir` (the `RYU_DIR` value) > the Storage pointer
+/// (`<config>/ryu<sfx>/data-path.json`) > `~/.ryu<sfx>`.
+///
+/// A pointer that cannot be read or parsed makes Core refuse to start; Desktop
+/// logs it and uses the profile default rather than inventing a third location.
+pub fn resolve_data_dir_of(profile: &str, override_dir: Option<std::ffi::OsString>) -> PathBuf {
+    let paths = match ryu_runtime_install::data_paths::DataPaths::for_profile(
+        profile,
+        dirs::home_dir(),
+        dirs::config_dir(),
+    ) {
+        Ok(paths) => paths,
+        Err(_) => {
+            return override_dir
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_data_dir_of(profile))
+        }
+    };
+    paths
+        .resolve_data_dir(override_dir)
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                pointer = %paths.pointer_path.display(),
+                %error,
+                "Storage pointer is unreadable; using the profile default data dir"
+            );
+            paths.default_data_dir.clone()
+        })
+}
+
+/// The Ryu data dir for the active profile, resolved exactly like Core:
+/// `RYU_DIR` > Storage pointer > `~/.ryu<sfx>` (`~/.ryu` release, `~/.ryu-dev`
+/// dev). Not cached: a Storage relocation rewrites the pointer at runtime.
+pub fn ryu_home_dir() -> PathBuf {
+    resolve_data_dir_of(&name(), std::env::var_os("RYU_DIR"))
 }
 
 /// True when `candidate` is `<home>/.ryu<suffix>/bin/<exe>` for a Ryu profile home
@@ -241,7 +276,7 @@ pub fn ryu_home_dir() -> PathBuf {
 /// Installers put **both** `~/.ryu/bin` and `~/.ryu-dev/bin` on PATH, so any
 /// `which("ryu-core")`-style lookup from the dev profile happily returns the
 /// RELEASE binary. Every PATH fallback must run its hit through this first, or a
-/// dev profile silently runs a release-build Core against `~/.ryu-dev` — a version
+/// dev profile silently runs a release-build Core against `~/.ryu-dev`, a version
 /// skew that shows up as routes 404-ing for no visible reason.
 ///
 /// Both PATH fallbacks (binary resolution *and* the installed-check that decides
@@ -311,7 +346,7 @@ mod tests {
         // `~/.ryu` with zero offset, byte-identical to before this existed.
         assert_eq!(profile_for_version("0.1.12"), None);
         assert_eq!(profile_for_version("0.1.12+ci.42"), None);
-        // Build metadata is not a prerelease — `+canary.1` must NOT activate it.
+        // Build metadata is not a prerelease, `+canary.1` must NOT activate it.
         assert_eq!(profile_for_version("0.1.12+canary.1"), None);
         // Junk never invents a profile.
         assert_eq!(profile_for_version(""), None);
@@ -354,7 +389,7 @@ mod tests {
     }
 
     /// Core `exit(1)`s on a `RYU_PROFILE` outside its table, so anything this
-    /// module can hand it must be a known row — and must not be `release` (no
+    /// module can hand it must be a known row, and must not be `release` (no
     /// isolation) or `dev` (a DIFFERENT, possibly running stack's ports and data).
     #[test]
     fn channel_profiles_are_known_profiles() {
@@ -375,7 +410,7 @@ mod tests {
         assert_eq!(offset_of("dev"), Some(1000));
         assert_eq!(offset_of("canary"), Some(2000));
         assert_ne!(offset_of("canary"), offset_of("dev"));
-        // An unknown name resolves to release's offset, never dev's — failing to
+        // An unknown name resolves to release's offset, never dev's, failing to
         // connect beats connecting to a different, running stack.
         assert_eq!(offset_of("typo"), None);
     }

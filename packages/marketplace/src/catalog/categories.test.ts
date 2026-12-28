@@ -27,7 +27,7 @@ describe("normalizeCategory", () => {
 	});
 
 	test("an ampersand shelf survives the separator fold", () => {
-		// "Knowledge & Memory" keys to "knowledge memory" — the & is a separator, so
+		// "Knowledge & Memory" keys to "knowledge memory", the & is a separator, so
 		// a manifest that wrote "knowledge-memory" must land on the same shelf and
 		// not spawn a near-duplicate heading.
 		expect(normalizeCategory("knowledge-memory")).toBe("Knowledge & Memory");
@@ -94,6 +94,15 @@ describe("groupByCategory", () => {
 		expect(
 			sections.find((s) => s.label === "Developer Tools")?.items
 		).toHaveLength(2);
+	});
+
+	test("Interfaces is a known shelf right after Themes", () => {
+		// Both ride in on ordinary plugins rather than a catalog kind, so the shelf
+		// is how an interface plugin is findable; it must not sort as "unknown".
+		expect(normalizeCategory("interfaces")).toBe("Interfaces");
+		expect(
+			labelsOf(group(["Media & Voice", "Interfaces", "Themes", "Robotics"]))
+		).toEqual(["Themes", "Interfaces", "Media & Voice", "Robotics"]);
 	});
 
 	test("no items means no shelves (the caller renders its own empty state)", () => {

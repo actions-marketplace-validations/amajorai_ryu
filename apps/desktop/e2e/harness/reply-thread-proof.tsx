@@ -3,6 +3,7 @@ import {
 	shouldSuggestReplyThread,
 } from "@ryu/blocks/desktop/agent-elements/reply-thread.ts";
 import type { MessageReply } from "@ryu/blocks/desktop/agent-elements/types.ts";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import type { UIMessage } from "ai";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -42,7 +43,7 @@ const MESSAGES = [
 		],
 		role: "assistant",
 	},
-] as unknown as UIMessage[];
+] satisfies UIMessage[];
 
 function AssistantAvatar() {
 	return (
@@ -56,6 +57,7 @@ function AssistantAvatar() {
 }
 
 function Story() {
+	const tl = useLiteralMessages();
 	const [quote, setQuote] = useState<string | null>(null);
 	const [reply, setReply] = useState<MessageReply | null>(null);
 	const [created, setCreated] = useState(false);
@@ -72,7 +74,7 @@ function Story() {
 		>
 			<div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
 				<header className="space-y-2">
-					<p className="font-medium text-muted-foreground text-xs uppercase tracking-[0.18em]">
+					<p className="font-medium text-muted-foreground text-xs uppercase tracking-(--tracking-section)">
 						Focused reply threads
 					</p>
 					<h1 className="font-semibold text-3xl tracking-tight">
@@ -102,7 +104,7 @@ function Story() {
 												setReply(null);
 											},
 										},
-										description: replyThreadDescription(reply.chainLength),
+										description: replyThreadDescription(reply.chainLength, tl),
 										onClose: () => setReply(null),
 										title: "Long reply chain",
 									}

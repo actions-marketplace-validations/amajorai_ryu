@@ -2,16 +2,48 @@ name: ci
 
 # Build / test + secret scan on push and PR.
 #
-# Scoped to the Rust unit that builds standalone today (gateway). The CLI is now
-# the Bun/TypeScript app under apps/cli, not a Cargo crate. Broader coverage
-# (core/ghost/shadow build, and a TypeScript workspace job) is pending the root-manifest
-# prune transform that lets the OSS subset `bun install` without the closed packages.
+# This is where the open-core and source-available surfaces are gated. GitHub
+# Actions is free on public repositories, so the expensive checks for code that
+# ships here (Core/Gateway Rust, the desktop/island/UI TypeScript, and the
+# desktop browser certificates) run in this repository rather than the private
+# monorepo, which only gates what it alone contains.
+#
+#   * rust             - the five Rust jobs (fmt and clippy, the member tests,
+#                        the Gateway's tests, Core's tests, the license and
+#                        advisory scan). They live in ci-rust.yml, which this
+#                        workflow calls, and run inside this run.
+#   * js              — type-checks and unit tests for the mirrored workspaces.
+#   * plugin-runtime   — the extension sandbox security suite and its real-Chromium
+#                        certificate.
+#   * onboarding       — the desktop onboarding browser regressions.
+#   * secret-scan      — gitleaks over full history.
+#
+# Triggers:
+#   * main             — every mirror push.
+#   * pull_request     — outside contributions. Deliberately not
+#                        pull_request_target: a fork's code runs with a
+#                        read-only token and no secrets.
+#   * ci/**            — pre-merge checks of monorepo branches. A maintainer
+#                        projects an unmerged branch into this tree with
+#                        tools/public-ci.sh (monorepo), which pushes it here as
+#                        ci/<sha> and deletes the branch after the run. No other
+#                        workflow in this repository starts on these branches,
+#                        and no job below or in ci-rust.yml reads a repository
+#                        secret. GitHub
+#                        reads the workflow files from the pushed branch, not
+#                        from main, so that holds only while the branch leaves
+#                        them alone: the script enforces it, and refuses a
+#                        branch that changes a workflow, an action or the
+#                        gitleaks config until a second person has read the
+#                        change (--workflows-reviewed). It also scans the tree
+#                        for secrets before the push.
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,29 +53,163 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The Rust jobs (rust-lint, rust, rust-gateway, rust-core, cargo-deny) live in
+  # ci-rust.yml so that both files stay under the monorepo's file size limit.
+  # A called workflow runs inside this run, on the same commit and events. It
+  # gets this workflow's read-only token and, with no `secrets:` key here, no
+  # repository secret.
   rust:
-    name: rust (${{ matrix.dir }})
+    name: Rust
+    uses: ./.github/workflows/ci-rust.yml
+
+  js:
+    name: Type-check + test (TS/JS)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        dir: [gateway]
+    env:
+      RYU_PROFILE: dev
+      RYU_KEYCHAIN: off
+      RYU_DIR: /tmp/ryu-ci-js
+      RYU_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+          # The changed-files lint diffs the PR merge commit against its base parent.
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          workspaces: apps/${{ matrix.dir }}
-      - name: Build
-        run: cargo build --manifest-path apps/${{ matrix.dir }}/Cargo.toml --all-targets
-      - name: Test
-        run: cargo test --manifest-path apps/${{ matrix.dir }}/Cargo.toml
-      - name: Clippy (advisory)
-        continue-on-error: true
-        run: cargo clippy --manifest-path apps/${{ matrix.dir }}/Cargo.toml --all-targets
+          bun-version: 1.4.5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Type-check mirrored workspaces
+        # apps/desktop's program (it resolves @ryu/ui and blocks source) needs
+        # more than Node's default ~2 GB heap. Hosted runners have 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          (cd packages/github-action && bun run check-types && bun run build && git diff --exit-code -- dist)
+          (cd packages/client && bun run check-types)
+          (cd packages/services && bun run check-types)
+          (cd packages/services-cli && bun run check-types)
+          (cd apps/cli && bun run check-types)
+          (cd apps/mcp && bun run check-types)
+          (cd packages/app-host && bun run check-types)
+          (cd packages/ui && bun run check-types)
+          (cd packages/settings && bun run check-types)
+          (cd packages/command && bun run check-types)
+          (cd packages/marketplace && bun run check-types)
+          (cd apps/island && bun run check-types)
+          (cd apps/desktop && bun run check-types)
+      # `tsc` accepts an Island whose emitted bundles cannot launch: Electron's Node
+      # cannot load a `.ts` workspace package, and a sandboxed preload's `require`
+      # serves only Electron's own modules. `bun run build` is `electron-vite build`
+      # followed by scripts/verify-built-bundles.mjs, which exits 1 on a runtime
+      # import the packaged app would not contain.
+      - name: Island build + bundle guard
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: (cd apps/island && bun run build)
+      # A ci/<sha> branch is one commit on top of main (tools/public-ci.sh), so
+      # HEAD^1..HEAD is the projected change, as on a pull request merge commit.
+      - name: Lint changed files (Ultracite / Biome)
+        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')
+        run: |
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR HEAD^1 HEAD)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No changed files to lint."
+            exit 0
+          fi
+          bun x ultracite check --files-ignore-unknown=true "${files[@]}"
+      # Core and Gateway Cargo tests are owned by the rust job above.
+      # --continue: a failing package does not stop the others, so one run
+      # reports every red suite instead of the first one.
+      - name: Unit + integration tests (bun)
+        run: bun x turbo run test --filter='!core' --filter='!gateway' --force --continue --output-logs=errors-only --concurrency=4
+      - name: Toolsmith harness tests
+        run: bun run test:toolsmith
+
+  plugin-runtime-wiring:
+    name: DOM wiring + host suite (bun, no browser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # The sandbox boundary's own suites (adversarial, rpc, handshake, app-bridge,
+      # bridge.integration, html-companion). This step is the substance of the gate.
+      - name: App-host security suite
+        run: cd packages/app-host && bun test
+      # happy-dom DOM WIRING test (NOT a security cert): sandbox attr, srcDoc-not-src,
+      # spoofed-source port refusal against the REAL <ExtensionHost>.
+      - name: ExtensionHost DOM wiring
+        run: cd apps/desktop && bun test e2e/wiring/
+
+  plugin-runtime-cert:
+    name: plugin-runtime-cert (real Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: cd apps/desktop && bunx playwright install --with-deps chromium
+      # Serves the harness (real ExtensionHost + real thirdPartyPluginSrcdoc) via the
+      # config's webServer, then runs the cert assertions in real Chromium.
+      - name: Run the security certificate
+        run: cd apps/desktop && bunx playwright test e2e/plugin-runtime.spec.ts
+      - name: Upload report on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: apps/desktop/playwright-report/
+          retention-days: 7
+
+  onboarding-browser:
+    name: Onboarding regression coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        working-directory: .
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Privacy target lifetime and concurrent callbacks
+        run: bun test src/components/onboarding/PrivacyStep.lifetime.test.tsx
+      - name: First project refusal and recovery
+        run: bun run test:e2e:first-project
+      - name: Persisted project onboarding journey
+        run: bun run test:e2e:onboarding-first-project
+      - name: Privacy loading and save recovery
+        run: bun run test:e2e:onboarding-privacy
+      - name: Retain browser results and product captures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: onboarding-browser-proof
+          path: |
+            apps/desktop/test-results/first-project-proof/
+            apps/desktop/test-results/onboarding-first-project-integration-proof/
+            apps/desktop/test-results/onboarding-privacy-step-proof/
+          retention-days: 7
 
   secret-scan:
     name: gitleaks
@@ -57,4 +223,6 @@ jobs:
           set -e
           VER=8.30.1
           curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" | tar -xz gitleaks
-          ./gitleaks git . --no-banner
+          # --redact keeps secret values out of the log; --verbose lists each
+          # finding's file, line, rule and commit so a failure is actionable.
+          ./gitleaks git . --no-banner --redact --verbose

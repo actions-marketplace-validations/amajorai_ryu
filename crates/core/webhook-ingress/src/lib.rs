@@ -1,4 +1,4 @@
-//! Webhook ingress — the swappable public-reachability seam (P6a of the
+//! Webhook ingress: the swappable public-reachability seam (P6a of the
 //! unified-tool-gateway epic, #479). Extracted from `apps/core` into its own
 //! crate (program §3/§4 W3); the kernel couplings are inverted through
 //! [`WebhookIngressHost`], so this crate has ZERO dependency on `apps/core`.
@@ -19,11 +19,12 @@
 //! is the managed [`IngressKind::RyuRelay`].
 //!
 //! Backend dispatch uses native `async fn` trait methods (not object-safe) + a
-//! closed [`Ingress`] enum match-dispatched — no `async-trait`, no `dyn`. See
+//! closed [`Ingress`] enum match-dispatched, no `async-trait`, no `dyn`. See
 //! [`tunnels`]. (The host seam is the one `dyn`/`async-trait` boundary.)
 
 mod dispatch;
 mod host;
+mod own_relay_forwarding;
 pub mod public_edge;
 mod ryu_relay;
 mod tunnels;
@@ -31,8 +32,9 @@ mod win_process;
 
 pub use dispatch::{
     deliver_inbound, deliver_workflow_webhook, first_http_delivery, forget_http_delivery,
-    last_delivery, record_delivery, timestamp_fresh, workflow_webhook_path, InboundOutcome,
-    WorkflowWebhookOutcome,
+    last_delivery, record_delivery, release_composio_delivery, reserve_composio_delivery,
+    timestamp_fresh, workflow_webhook_path, InboundOutcome, WorkflowWebhookOutcome,
+    COMPOSIO_DELIVERY_RETENTION_SECS,
 };
 pub use host::{set_global_host, InboundWebhookHeaders, WebhookIngressHost, WorkflowWebhookSecret};
 pub use public_edge::{
@@ -41,10 +43,10 @@ pub use public_edge::{
     PublicEdgeRequest, PublicEdgeRoute, PublicEdgeTarget, PublicEdgeTransport, RouteLeaseStatus,
     SitePublicEdgeFrame, MANAGED_SITES_DOMAIN,
 };
-pub use ryu_relay::{ensure_relay_started, relay_inbound_url};
+pub use ryu_relay::{ensure_relay_started, relay_inbound_url, relay_server_base};
 pub use tunnels::{
-    CloudflaredSource, Ingress, OwnRelaySource, RyuRelaySource, TailscaleFunnelSource,
-    OWN_RELAY_URL_ENV, WEBHOOK_PATH,
+    funnel_mount_covers, CloudflaredOwner, CloudflaredSource, Ingress, OwnRelaySource,
+    RyuRelaySource, TailscaleFunnelSource, FUNNEL_PUBLIC_MOUNTS, OWN_RELAY_URL_ENV, WEBHOOK_PATH,
 };
 
 use std::str::FromStr;
@@ -139,12 +141,34 @@ pub fn public_url() -> Option<String> {
     PUBLIC_URL.read().ok().and_then(|g| g.clone())
 }
 
-/// The resolved public **origin** base URL (no webhook path) — but ONLY when the
+/// Replace the published public URL with `current`, but only while it still
+/// publishes `previous` (or nothing). The RyuRelay loop uses this after a token
+/// rotation, so it never overwrites the URL of a different backend. Returns
+/// whether the URL was replaced.
+pub(crate) fn replace_public_url(previous: &str, current: &str) -> bool {
+    replace_url_in(&PUBLIC_URL, previous, current)
+}
+
+fn replace_url_in(slot: &RwLock<Option<String>>, previous: &str, current: &str) -> bool {
+    let Ok(mut guard) = slot.write() else {
+        return false;
+    };
+    if guard
+        .as_deref()
+        .is_some_and(|published| published != previous)
+    {
+        return false;
+    }
+    *guard = Some(current.to_owned());
+    true
+}
+
+/// The resolved public **origin** base URL (no webhook path), but ONLY when the
 /// active ingress is a true reverse-proxy origin that forwards *every* path to
 /// Core. `None` otherwise.
 ///
 /// The webhook registry (`GET /api/webhooks`) uses this to build a per-endpoint
-/// URL (`base + /api/workflows/<id>/webhook`, …) — the fix for the desktop
+/// URL (`base + /api/workflows/<id>/webhook`, …), the fix for the desktop
 /// showing a `localhost` URL for a workflow webhook.
 ///
 /// The discriminator is whether [`public_url`] is [`WEBHOOK_PATH`]-suffixed:
@@ -152,11 +176,11 @@ pub fn public_url() -> Option<String> {
 ///   `<origin>/api/composio/webhook`. Stripping the suffix yields a real origin
 ///   that forwards every path, so `base + <any-path>` is directly reachable.
 /// - **Managed RyuRelay** publishes a relay-ingress endpoint
-///   (`…/api/composio-relay/ingress/<token>`) that is NOT path-composable —
+///   (`…/api/composio-relay/ingress/<token>`) that is NOT path-composable,
 ///   appending `/api/workflows/<id>/webhook` would produce a dead URL. So this
 ///   returns `None` for the relay, and the registry advertises `null` for the
 ///   per-path (workflow) URLs (they are genuinely not path-addressable until the
-///   server emits the generic inbound frame — see [`dispatch`] + the server
+///   server emits the generic inbound frame, see [`dispatch`] + the server
 ///   handoff). The relay's own composio ingress URL is still surfaced verbatim
 ///   via [`public_url`].
 pub fn public_base_url() -> Option<String> {
@@ -172,7 +196,7 @@ pub fn public_base_url() -> Option<String> {
 /// handler so they never disagree.
 ///
 /// `backend_pref` is the raw `webhook.ingress.backend` pref value (Core reads it;
-/// this crate is `PreferencesStore`-free — the primitive must not know the store).
+/// this crate is `PreferencesStore`-free, the primitive must not know the store).
 pub fn configured_kind(backend_pref: Option<&str>) -> IngressKind {
     let env_url = std::env::var(OWN_RELAY_URL_ENV)
         .ok()
@@ -288,6 +312,48 @@ mod tests {
         );
         set_public_url(None);
         assert!(public_url().is_none());
+    }
+
+    #[test]
+    fn replace_url_swaps_only_the_previous_url() {
+        // A local slot, not the process-global PUBLIC_URL, so this runs without
+        // PUBLIC_URL_LOCK.
+        let slot = RwLock::new(Some("https://relay.example/old".to_owned()));
+        assert!(replace_url_in(
+            &slot,
+            "https://relay.example/old",
+            "https://relay.example/new"
+        ));
+        assert_eq!(
+            slot.read().unwrap().as_deref(),
+            Some("https://relay.example/new")
+        );
+
+        // A URL published by another backend is left in place.
+        let other = RwLock::new(Some(
+            "https://tunnel.example/api/composio/webhook".to_owned(),
+        ));
+        assert!(!replace_url_in(
+            &other,
+            "https://relay.example/old",
+            "https://relay.example/new"
+        ));
+        assert_eq!(
+            other.read().unwrap().as_deref(),
+            Some("https://tunnel.example/api/composio/webhook")
+        );
+
+        // Nothing published yet: the relay URL is the one to advertise.
+        let empty = RwLock::new(None);
+        assert!(replace_url_in(
+            &empty,
+            "https://relay.example/old",
+            "https://relay.example/new"
+        ));
+        assert_eq!(
+            empty.read().unwrap().as_deref(),
+            Some("https://relay.example/new")
+        );
     }
 
     #[test]

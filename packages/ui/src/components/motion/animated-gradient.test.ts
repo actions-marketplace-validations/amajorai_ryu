@@ -6,18 +6,18 @@ import {
 	DEFAULT_ANIMATED_GRADIENT_PRESET,
 	isAnimatedGradientPreset,
 	resolveAnimatedGradient,
-	toAnimatedGradientShape,
+	toGradientPattern,
 } from "./animated-gradient.tsx";
 
 /**
  * The resolver is the ONE place a preset, an author's overrides and a hostile
- * manifest meet, and both renderers read its output — the WebGL field and the
+ * manifest meet, and both renderers read its output, the WebGL field and the
  * static CSS paint every card, every reduced-motion viewer and every lost
  * context falls back to. So these tests are not about the look; they are about
  * the two properties that make the look safe to ship:
  *
  *  1. Nothing unbounded reaches a GPU uniform. `swirlIterations: 1e6` is a loop
- *     the GPU runs — a frozen tab, not an ugly banner.
+ *     the GPU runs, a frozen tab, not an ugly banner.
  *  2. The shader and the static paint cannot disagree, because they are handed
  *     the same resolved object.
  */
@@ -35,7 +35,7 @@ describe("the preset table", () => {
 			for (const value of Object.values(preset)) {
 				expect(value).toBeDefined();
 			}
-			expect(toAnimatedGradientShape(preset.shape)).toBe(preset.shape);
+			expect(toGradientPattern(preset.shape)).toBe(preset.shape);
 		}
 	});
 
@@ -53,15 +53,15 @@ describe("shapes are matched against a closed set", () => {
 	test("upstream's capitalisation is accepted", () => {
 		// The component's own docs write `Checks` / `Stripes` / `Edge`, so an
 		// author copying them must not silently get the preset's shape instead.
-		expect(toAnimatedGradientShape("Checks")).toBe("checks");
-		expect(toAnimatedGradientShape("  Stripes ")).toBe("stripes");
-		expect(toAnimatedGradientShape("EDGE")).toBe("edge");
+		expect(toGradientPattern("Checks")).toBe("checks");
+		expect(toGradientPattern("  Stripes ")).toBe("stripes");
+		expect(toGradientPattern("EDGE")).toBe("edge");
 	});
 
 	test("anything else is rejected rather than passed to the shader", () => {
-		expect(toAnimatedGradientShape("blobs")).toBeNull();
-		expect(toAnimatedGradientShape(7)).toBeNull();
-		expect(toAnimatedGradientShape(null)).toBeNull();
+		expect(toGradientPattern("blobs")).toBeNull();
+		expect(toGradientPattern(7)).toBeNull();
+		expect(toGradientPattern(null)).toBeNull();
 	});
 });
 
@@ -79,6 +79,8 @@ describe("resolveAnimatedGradient", () => {
 	test("an unknown preset falls back rather than resolving undefined", () => {
 		expect(
 			resolveAnimatedGradient({
+				// SAFETY: Deliberately bypass the authored preset union in this
+				// malformed-input test; the real resolver must return prism.
 				preset: "made-up" as never,
 			})
 		).toEqual(resolveAnimatedGradient({ preset: "prism" }));
@@ -135,7 +137,7 @@ describe("resolveAnimatedGradient", () => {
 
 	test("blank colours fall back to the preset ramp, never to an empty list", () => {
 		// An empty `colors` array is a shader with nothing to interpolate and a CSS
-		// ramp of `transparent` — a black hole where the banner was.
+		// ramp of `transparent`, a black hole where the banner was.
 		const resolved = resolveAnimatedGradient({
 			config: { color1: "   ", color2: "", color3: undefined },
 			preset: "mist",

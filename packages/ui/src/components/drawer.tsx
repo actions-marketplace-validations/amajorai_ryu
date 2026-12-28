@@ -1,21 +1,26 @@
 "use client";
 
+import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
 import { useLocalizedText } from "@ryu/i18n/react";
-import { useDirection } from "@ryu/ui/components/direction.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import type * as React from "react";
-import { Drawer as DrawerPrimitive } from "vaul";
+import {
+	DrawerSurface,
+	DrawerSurfaceOverlay,
+	DrawerSurfacePortal,
+} from "./drawer-surface.tsx";
 
-function Drawer({
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Root>) {
+/*
+ * The shared bottom drawer (Base UI Drawer). Dialog, AlertDialog, Sheet,
+ * Popover and DropdownMenu open as this same surface on phones; see
+ * drawer-surface.tsx.
+ */
+
+function Drawer({ ...props }: DrawerPrimitive.Root.Props) {
 	return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
 }
 
-function DrawerTrigger({
-	children,
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Trigger>) {
+function DrawerTrigger({ children, ...props }: DrawerPrimitive.Trigger.Props) {
 	const localizedChildren = useLocalizedText(children, { literal: true });
 	return (
 		<DrawerPrimitive.Trigger data-slot="drawer-trigger" {...props}>
@@ -24,64 +29,15 @@ function DrawerTrigger({
 	);
 }
 
-function DrawerPortal({
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Portal>) {
-	return <DrawerPrimitive.Portal data-slot="drawer-portal" {...props} />;
-}
-
-function DrawerClose({
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Close>) {
+function DrawerClose({ ...props }: DrawerPrimitive.Close.Props) {
 	return <DrawerPrimitive.Close data-slot="drawer-close" {...props} />;
-}
-
-function DrawerOverlay({
-	className,
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Overlay>) {
-	return (
-		<DrawerPrimitive.Overlay
-			className={cn(
-				"ryu-dialog-overlay data-open:fade-in-0 data-closed:fade-out-0 fixed inset-0 z-50 rounded-[var(--ryu-window-radius,0px)] data-closed:animate-out data-open:animate-in",
-				className
-			)}
-			data-slot="drawer-overlay"
-			{...props}
-		/>
-	);
-}
-
-function DrawerContent({
-	className,
-	children,
-	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Content>) {
-	const direction = useDirection();
-	return (
-		<DrawerPortal data-slot="drawer-portal">
-			<DrawerOverlay />
-			<DrawerPrimitive.Content
-				className={cn(
-					"group/drawer-content fixed z-50 flex h-auto flex-col bg-transparent p-4 text-sm backdrop-blur-xl before:absolute before:inset-2 before:-z-10 before:rounded-4xl before:bg-popover/90 before:shadow-xl data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=left]:inset-y-0 data-[vaul-drawer-direction=right]:inset-y-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=left]:left-0 data-[vaul-drawer-direction=bottom]:mt-24 data-[vaul-drawer-direction=top]:mb-24 data-[vaul-drawer-direction=bottom]:max-h-[80vh] data-[vaul-drawer-direction=top]:max-h-[80vh] data-[vaul-drawer-direction=left]:w-3/4 data-[vaul-drawer-direction=right]:w-3/4 data-[vaul-drawer-direction=left]:sm:max-w-sm data-[vaul-drawer-direction=right]:sm:max-w-sm",
-					className
-				)}
-				data-slot="drawer-content"
-				{...props}
-				dir={direction}
-			>
-				<div className="mx-auto mt-4 hidden h-1.5 w-[100px] shrink-0 rounded-full bg-muted group-data-[vaul-drawer-direction=bottom]/drawer-content:block" />
-				{children}
-			</DrawerPrimitive.Content>
-		</DrawerPortal>
-	);
 }
 
 function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
 			className={cn(
-				"flex flex-col gap-0.5 p-4 group-data-[vaul-drawer-direction=bottom]/drawer-content:text-center group-data-[vaul-drawer-direction=top]/drawer-content:text-center md:gap-1.5 md:text-left",
+				"sticky top-0 z-10 flex flex-col gap-0.5 bg-popover p-4 text-center md:gap-1.5 md:text-start",
 				className
 			)}
 			data-slot="drawer-header"
@@ -93,7 +49,10 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
 function DrawerFooter({ className, ...props }: React.ComponentProps<"div">) {
 	return (
 		<div
-			className={cn("mt-auto flex flex-col gap-2 p-4", className)}
+			className={cn(
+				"sticky bottom-0 z-10 mt-auto flex flex-col gap-2 bg-popover p-4",
+				className
+			)}
 			data-slot="drawer-footer"
 			{...props}
 		/>
@@ -104,7 +63,7 @@ function DrawerTitle({
 	children,
 	className,
 	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Title>) {
+}: DrawerPrimitive.Title.Props) {
 	const localizedChildren = useLocalizedText(children, { literal: true });
 	return (
 		<DrawerPrimitive.Title
@@ -124,7 +83,7 @@ function DrawerDescription({
 	children,
 	className,
 	...props
-}: React.ComponentProps<typeof DrawerPrimitive.Description>) {
+}: DrawerPrimitive.Description.Props) {
 	const localizedChildren = useLocalizedText(children, { literal: true });
 	return (
 		<DrawerPrimitive.Description
@@ -136,6 +95,10 @@ function DrawerDescription({
 		</DrawerPrimitive.Description>
 	);
 }
+
+const DrawerContent = DrawerSurface;
+const DrawerOverlay = DrawerSurfaceOverlay;
+const DrawerPortal = DrawerSurfacePortal;
 
 export {
 	Drawer,

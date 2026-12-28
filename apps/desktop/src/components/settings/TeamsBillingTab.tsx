@@ -3,33 +3,21 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
 	hostedAgentIncludedCreditUsd,
 	hostedAgentMonthlyPriceUsd,
-	TEAMS_AGENT_STANDARD_USD,
 	TEAMS_MAX_SEATS,
 	TEAMS_MIN_SEATS,
 } from "@ryu/blocks/web/pricing.tsx";
-import { BeforeAfterSummary } from "@ryu/ui/components/before-after-summary.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
-import { CreditBalanceBreakdown } from "@ryu/ui/components/credit-balance-breakdown.tsx";
-import {
-	Dialog,
-	DialogClose,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "@ryu/ui/components/dialog.tsx";
 import { Input } from "@ryu/ui/components/input.tsx";
-import { Spinner } from "@ryu/ui/components/spinner.tsx";
-import { formatMicroUsd } from "@ryu/ui/lib/number-format.ts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { sileo } from "sileo";
-import { FRONTEND_URL } from "@/lib/auth-client.ts";
 import { openExternal } from "@/lib/tauri-bridge.ts";
 import { useStepUp } from "@/src/components/StepUpDialog.tsx";
 import { useBillingStatusStream } from "@/src/hooks/useBillingStatusStream.ts";
 import { useCreditGrants } from "@/src/hooks/useCreditGrants.ts";
+import { fetchMyPermissions } from "@/src/lib/api/org.ts";
 import { useActiveOrgId } from "@/src/lib/api/orgs.ts";
 import {
 	checkoutOrganizationPlan,
@@ -37,94 +25,43 @@ import {
 	fetchSubscriptionStatus,
 	fetchTeamsSeatStatus,
 	fetchWallet,
-	type HostedAgentPlanId,
 	hasTeamsBillingAuth,
 	type OrganizationPlanId,
 	openBillingPortalUrl,
 	TeamsBillingError,
 	updateTeamsSeats,
 } from "@/src/lib/api/teams-billing.ts";
-import { formatDate } from "@/src/lib/timezone.ts";
 import {
 	SettingsCard,
 	SettingsGroup,
 	SettingsItem,
 	SettingsSection,
 } from "./shared/settings-items.tsx";
+import {
+	formatCreditExpiry,
+	normalizeTeamsSeatCount,
+	planLabel,
+	planMonthlyAmount,
+} from "./TeamsBillingTab-pricing.ts";
+import { TeamsBillingReviewDialog } from "./TeamsBillingTab-review-dialog.tsx";
+import { TeamsBillingSeatsSection } from "./TeamsBillingTab-seats-section.tsx";
+import {
+	TeamsBillingAccessUnavailable,
+	TeamsBillingLoadFailed,
+	TeamsBillingNoOrganization,
+	TeamsBillingSignedOut,
+} from "./TeamsBillingTab-status-cards.tsx";
+import { TeamsBillingWalletSection } from "./TeamsBillingTab-wallet-section.tsx";
 
-/** Where a solo user goes to create or pick an organization. */
-const ORGANIZATIONS_URL = `${FRONTEND_URL.replace(/\/$/, "")}/organizations`;
-
-/** Friendly labels for the internal plan slugs the backend returns. */
-const PLAN_LABELS: Record<string, string> = {
-	free: "Free",
-	hobby: "Hobby",
-	max: "Max Plan",
-	pro: "Pro Plan",
-	teams: "Teams",
-	"teams-lite": "Teams Lite",
-	business: "Business",
-};
-
-function planLabel(plan: string | null | undefined): string {
-	if (!plan) {
-		return "No plan";
-	}
-	return PLAN_LABELS[plan] ?? plan.charAt(0).toUpperCase() + plan.slice(1);
-}
-
-function normalizeTeamsSeatCount(
-	value: string,
-	minimum = TEAMS_MIN_SEATS
-): number {
-	const parsed = Number.parseInt(value, 10);
-	if (!Number.isFinite(parsed)) {
-		return minimum;
-	}
-	return Math.max(minimum, Math.floor(parsed));
-}
-
-function formatMonthlyUsd(value: number): string {
-	return `${formatMicroUsd(Math.round(value * 1_000_000))}/mo`;
-}
-
-function legacyPlanAmount(plan: string | null | undefined): string {
-	switch (plan) {
-		case "max":
-			return "$99/mo";
-		case "pro":
-			return "$49/mo";
-		case "teams":
-			return "$250/mo";
-		case "business":
-			return "$300/mo minimum";
-		default:
-			return "$0/mo";
-	}
-}
-
-function formatCreditExpiry(value: string | null): string | null {
-	if (!value) {
-		return null;
-	}
-	const date = new Date(value);
-	if (Number.isNaN(date.getTime())) {
-		return null;
-	}
-	return `Expires ${formatDate(date, {
-		day: "numeric",
-		month: "short",
-		year: "numeric",
-	})}`;
-}
+export { planMonthlyAmount } from "./TeamsBillingTab-pricing.ts";
 
 /**
  * Desktop mirror of the organization Teams seat-billing surface.
  *
  * The organization member count is the access boundary and Polar owns the
  * billed quantity. The AI-credit pool is bundled by billed seat count and
- * shared. Only
- * owner/admin can mutate billing; the control-plane server is authoritative.
+ * shared. Only owners and `billing.manage` holders can mutate billing; the
+ * control-plane server is authoritative.
  */
 function TeamsBillingTabForOrg({
 	activeOrgId,
@@ -133,6 +70,7 @@ function TeamsBillingTabForOrg({
 }) {
 	const authed = hasTeamsBillingAuth();
 	const stepUp = useStepUp();
+	const tl = useLiteralMessages();
 
 	const subQuery = useQuery({
 		enabled: authed,
@@ -149,7 +87,18 @@ function TeamsBillingTabForOrg({
 	const roleQuery = useQuery({
 		enabled: authed && Boolean(organizationId),
 		queryKey: ["teams-org-role", organizationId],
-		queryFn: () => fetchOrgRole(organizationId as string),
+		queryFn:
+			organizationId === null || organizationId === undefined
+				? skipToken
+				: () => fetchOrgRole(organizationId),
+	});
+	const permissionsQuery = useQuery({
+		enabled: authed && Boolean(organizationId),
+		queryKey: ["teams-org-permissions", organizationId],
+		queryFn:
+			organizationId === null || organizationId === undefined
+				? skipToken
+				: () => fetchMyPermissions(organizationId),
 	});
 	const seatQuery = useQuery({
 		enabled: authed && Boolean(organizationId),
@@ -221,37 +170,12 @@ function TeamsBillingTabForOrg({
 	}, [seatStatus?.billedSeats, seatStatus?.minRequired]);
 
 	if (!authed) {
-		return (
-			<SettingsSection title="Teams">
-				<p className="px-3 text-muted-foreground text-sm">
-					Sign in to manage your organization&apos;s Teams seats.
-				</p>
-			</SettingsSection>
-		);
+		return <TeamsBillingSignedOut />;
 	}
 
 	const noOrg = !activeOrgId;
 	if (noOrg) {
-		return (
-			<SettingsSection title="Teams">
-				<SettingsCard>
-					<div className="flex flex-col items-start gap-3">
-						<p className="text-muted-foreground text-sm">
-							Teams is an organization plan. Create or join an organization to
-							set up shared credits and member seats.
-						</p>
-						<Button
-							onClick={() => {
-								openExternal(ORGANIZATIONS_URL).catch(() => undefined);
-							}}
-							size="sm"
-						>
-							Create or select an organization
-						</Button>
-					</div>
-				</SettingsCard>
-			</SettingsSection>
-		);
+		return <TeamsBillingNoOrganization />;
 	}
 
 	const loadFailed =
@@ -261,48 +185,65 @@ function TeamsBillingTabForOrg({
 		seatQuery.isError;
 	if (loadFailed) {
 		return (
-			<SettingsSection title="Teams">
-				<SettingsCard>
-					<div className="flex flex-col items-start gap-3">
-						<p className="text-muted-foreground text-sm">
-							We couldn&apos;t load your organization billing details. Check
-							your connection and try again.
-						</p>
-						<Button
-							onClick={() => {
-								subQuery.refetch().catch(() => undefined);
-								walletQuery.refetch().catch(() => undefined);
-								roleQuery.refetch().catch(() => undefined);
-								seatQuery.refetch().catch(() => undefined);
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							Try again
-						</Button>
-					</div>
-				</SettingsCard>
-			</SettingsSection>
+			<TeamsBillingLoadFailed
+				onRetry={() => {
+					// A failed refetch lands in each query's error state, which keeps
+					// this card on screen.
+					subQuery.refetch().catch(() => undefined);
+					walletQuery.refetch().catch(() => undefined);
+					roleQuery.refetch().catch(() => undefined);
+					seatQuery.refetch().catch(() => undefined);
+				}}
+			/>
 		);
 	}
 
 	const role = roleQuery.data ?? null;
-	const canManage = role === "owner" || role === "admin";
+	// Same rule the billing routes enforce: owners and holders of
+	// `billing.manage` (the Billing role or a custom role). Admins do not.
+	// The role alone settles an owner; anyone else waits on the permission
+	// read, so a pending or failed read never silently hides a Billing-role
+	// member's controls. Only a successful read without the grant hides them;
+	// a failed background refetch keeps the last answer it already has.
+	const permissionsDecide = roleQuery.isSuccess && role !== "owner";
+	const permissions = permissionsQuery.data;
+	const accessPending =
+		roleQuery.isLoading || (permissionsDecide && permissionsQuery.isLoading);
+	const accessFailed =
+		permissionsDecide && permissions === undefined && permissionsQuery.isError;
+	const canManage =
+		role === "owner" ||
+		(permissionsDecide && (permissions?.includes("billing.manage") ?? false));
 	const loading =
-		subQuery.isLoading || walletQuery.isLoading || seatQuery.isLoading;
-	const currentPlanId = subQuery.data?.plan as
-		| HostedAgentPlanId
-		| OrganizationPlanId
-		| null;
+		subQuery.isLoading ||
+		walletQuery.isLoading ||
+		seatQuery.isLoading ||
+		accessPending;
+	const currentPlanId = subQuery.data?.plan;
 	const currentSeats =
 		seatStatus?.billedSeats ?? seatStatus?.minRequired ?? TEAMS_MIN_SEATS;
-	const currentAmount = organizationPlanId
-		? formatMonthlyUsd(
-				hostedAgentMonthlyPriceUsd(organizationPlanId, currentSeats)
-			)
-		: legacyPlanAmount(subQuery.data?.plan);
+	const currentAmount = planMonthlyAmount(
+		subQuery.data?.plan,
+		organizationPlanId ? { seats: currentSeats } : {},
+		tl
+	);
 	const currentDetail = isOrganizationPlan
-		? `${currentSeats} billed seats${seatStatus?.bonusSeats ? ` + ${seatStatus.bonusSeats} negotiated` : ""} · ${seatStatus?.memberCount ?? 0} active members · shared workspace access`
+		? seatStatus?.bonusSeats
+			? tl(
+					"{currentSeats} billed seats + {bonusSeats} negotiated · {memberCount} active members · shared workspace access",
+					{
+						bonusSeats: String(seatStatus.bonusSeats),
+						currentSeats: String(currentSeats),
+						memberCount: String(seatStatus?.memberCount ?? 0),
+					}
+				)
+			: tl(
+					"{currentSeats} billed seats · {memberCount} active members · shared workspace access",
+					{
+						currentSeats: String(currentSeats),
+						memberCount: String(seatStatus?.memberCount ?? 0),
+					}
+				)
 		: subQuery.data?.plan
 			? "Existing organization plan"
 			: "No active Teams plan";
@@ -339,7 +280,9 @@ function TeamsBillingTabForOrg({
 	const saveSeats = async () => {
 		if (previewSeatCount > TEAMS_MAX_SEATS) {
 			sileo.error({
-				title: `Teams self-serve covers up to ${TEAMS_MAX_SEATS} seats`,
+				title: tl("Teams self-serve covers up to {maxSeats} seats", {
+					maxSeats: String(TEAMS_MAX_SEATS),
+				}),
 				description: "Contact Enterprise for larger organizations.",
 			});
 			return;
@@ -352,6 +295,7 @@ function TeamsBillingTabForOrg({
 			if (updated === null) {
 				return;
 			}
+			setSeatText(String(updated.seats));
 			await seatQuery.refetch();
 			sileo.success({ title: "Teams seats updated" });
 		} catch (error) {
@@ -394,7 +338,7 @@ function TeamsBillingTabForOrg({
 			<SettingsSection title="Plan">
 				{loading ? (
 					<SettingsCard>
-						<Spinner className="size-4" />
+						<SkeletonRows />
 					</SettingsCard>
 				) : (
 					<SettingsGroup>
@@ -457,7 +401,21 @@ function TeamsBillingTabForOrg({
 							}
 							description={
 								isOrganizationPlan
-									? `Your organization is on ${planLabel(organizationPlanId)} (${seatStatus?.includedSeats ?? currentSeats} member capacity: ${currentSeats} billed${seatStatus?.bonusSeats ? ` + ${seatStatus.bonusSeats} negotiated` : ""} · ${seatStatus?.memberCount ?? 0} active members).`
+									? tl(
+											seatStatus?.bonusSeats
+												? "Your organization is on {plan} at {amount} ({capacity} member capacity: {currentSeats} billed + {bonusSeats} negotiated · {memberCount} active members)."
+												: "Your organization is on {plan} at {amount} ({capacity} member capacity: {currentSeats} billed · {memberCount} active members).",
+											{
+												amount: currentAmount,
+												bonusSeats: String(seatStatus?.bonusSeats ?? 0),
+												capacity: String(
+													seatStatus?.includedSeats ?? currentSeats
+												),
+												currentSeats: String(currentSeats),
+												memberCount: String(seatStatus?.memberCount ?? 0),
+												plan: planLabel(organizationPlanId),
+											}
+										)
 									: "Subscribe your organization to Teams for shared managed inference and member seats."
 							}
 							title={
@@ -474,122 +432,48 @@ function TeamsBillingTabForOrg({
 						/>
 					</SettingsGroup>
 				)}
+				{!loading && accessFailed ? (
+					<TeamsBillingAccessUnavailable
+						isFetching={permissionsQuery.isFetching}
+						onRetry={() => {
+							// A failed refetch keeps this card up through the query's error.
+							permissionsQuery.refetch().catch(() => undefined);
+						}}
+					/>
+				) : null}
 			</SettingsSection>
 
 			{isOrganizationPlan && (
-				<SettingsSection title="Seats">
-					<SettingsGroup>
-						<SettingsItem
-							description={`${seatStatus?.memberCount ?? 0} active members and ${seatStatus?.pendingInvitations ?? 0} pending invitations reserve seats. ${seatStatus?.allocatedSeats ?? 0} allocated of ${seatStatus?.includedSeats ?? "—"} capacity (${currentSeats} billed${seatStatus?.bonusSeats ? ` + ${seatStatus.bonusSeats} negotiated` : ""}); the shared pool adds $${includedCreditBundle} per five billed seats.`}
-							title="Member seats"
-						/>
-					</SettingsGroup>
-				</SettingsSection>
+				<TeamsBillingSeatsSection
+					currentSeats={currentSeats}
+					includedCreditBundle={includedCreditBundle}
+					organizationPlanId={organizationPlanId}
+					seatStatus={seatStatus}
+				/>
 			)}
 
-			<SettingsSection title="Pooled wallet">
-				{walletQuery.isLoading ? (
-					<SettingsCard>
-						<Spinner className="size-4" />
-					</SettingsCard>
-				) : (
-					<SettingsCard>
-						<CreditBalanceBreakdown
-							balanceBreakdownAvailable={
-								walletQuery.data?.wallet.balanceBreakdownAvailable
-							}
-							compact
-							currency={walletQuery.data?.wallet.currency}
-							giftCreditsMicroUsd={
-								walletQuery.data?.wallet.giftBalanceMicroUsd ?? null
-							}
-							onDemandCreditsMicroUsd={
-								walletQuery.data?.wallet.topupBalanceMicroUsd ?? null
-							}
-							planAllowanceMicroUsd={
-								subQuery.data?.entitlement.monthlyCreditPoolMicroUsd ?? null
-							}
-							planCreditsMicroUsd={
-								walletQuery.data?.wallet.subscriptionBalanceMicroUsd ?? null
-							}
-							providerAllocations={
-								walletQuery.data?.wallet.balanceBreakdownAvailable === false
-									? (walletQuery.data.wallet.providerAllocations?.map(
-											(allocation) => ({
-												expiresAtLabel: formatCreditExpiry(
-													allocation.expiresAt
-												),
-												id: allocation.poolId,
-												isFreeProvider: allocation.isFreeProvider,
-												label: allocation.label,
-												remainingMicroUsd: allocation.remainingMicroUsd,
-											})
-										) ?? null)
-									: providerAllocations
-							}
-							totalMicroUsd={walletQuery.data?.wallet.balanceMicroUsd ?? null}
-						/>
-					</SettingsCard>
-				)}
-			</SettingsSection>
+			<TeamsBillingWalletSection
+				providerAllocations={providerAllocations}
+				subQuery={subQuery}
+				walletQuery={walletQuery}
+			/>
 
-			<Dialog
-				onOpenChange={(open) => {
-					setReviewOpen(open);
-					if (!open) {
-						setReviewError(null);
-					}
-				}}
-				open={reviewOpen}
-			>
-				<DialogContent showCloseButton={!reviewPending}>
-					<DialogHeader>
-						<DialogTitle>Review plan change</DialogTitle>
-						<DialogDescription>
-							Review the organization plan and member-seat quantity before Ryu
-							opens the secure checkout.
-						</DialogDescription>
-					</DialogHeader>
-					<BeforeAfterSummary
-						current={{
-							amount: currentAmount,
-							detail: currentDetail,
-							eyebrow: "Current",
-							label: planLabel(currentPlanId),
-						}}
-						footer={{
-							detail: `Shared AI pool: ${formatMicroUsd(Math.round(previewCreditPool * 1_000_000))}/mo. It adds $${includedCreditBundle} per five billed seats. Each additional billed member seat is $${TEAMS_AGENT_STANDARD_USD}/mo.`,
-							label: "New allowance",
-							value: `${previewSeatCount} member seats`,
-						}}
-						next={{
-							amount: formatMonthlyUsd(previewMonthlyPrice),
-							detail: `${previewSeatCount} member seats · shared workspace · seat changes prorate and charge now`,
-							eyebrow: "New",
-							label: planLabel(organizationPlanId ?? "teams"),
-						}}
-					/>
-					{reviewError ? (
-						<p className="text-sm text-status-destructive" role="alert">
-							{reviewError}
-						</p>
-					) : null}
-					<DialogFooter>
-						<DialogClose
-							disabled={reviewPending}
-							render={<Button disabled={reviewPending} variant="ghost" />}
-						>
-							Cancel
-						</DialogClose>
-						<Button
-							loading={reviewPending}
-							onClick={() => void startCheckout()}
-						>
-							Continue to checkout
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+			<TeamsBillingReviewDialog
+				currentAmount={currentAmount}
+				currentDetail={currentDetail}
+				currentPlanId={currentPlanId}
+				includedCreditBundle={includedCreditBundle}
+				organizationPlanId={organizationPlanId}
+				previewCreditPool={previewCreditPool}
+				previewMonthlyPrice={previewMonthlyPrice}
+				previewSeatCount={previewSeatCount}
+				reviewError={reviewError}
+				reviewOpen={reviewOpen}
+				reviewPending={reviewPending}
+				setReviewError={setReviewError}
+				setReviewOpen={setReviewOpen}
+				startCheckout={startCheckout}
+			/>
 			{stepUp.dialog}
 		</div>
 	);

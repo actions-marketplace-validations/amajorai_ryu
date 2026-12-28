@@ -1,3 +1,4 @@
+import { requireTestValue } from "../test-required.ts";
 // packages/blocks/src/desktop/agent-elements/date-groups.test.ts
 //
 // The grouper decides where a separator is DRAWN, so its edge cases are all
@@ -18,6 +19,7 @@ import {
 } from "@ryu/ui/lib/timezone.ts";
 import {
 	type DayGroupableTurn,
+	dayDividersKey,
 	dayKeyAtTurnIndex,
 	dayKeyOf,
 	dayLabel,
@@ -31,12 +33,12 @@ afterEach(() => {
 
 const MS_PER_DAY = 86_400_000;
 
-/** A turn whose user message carries `createdAt` — the ChatPage shape. */
+/** A turn whose user message carries `createdAt`, the ChatPage shape. */
 function turnAt(iso: string): DayGroupableTurn {
 	return { userMsg: { createdAt: new Date(iso) }, assistantMsgs: [] };
 }
 
-/** A turn with no timestamp anywhere — the subagent / fixture / Council shape. */
+/** A turn with no timestamp anywhere, the subagent / fixture / Council shape. */
 function undatedTurn(): DayGroupableTurn {
 	return { userMsg: {}, assistantMsgs: [{}] };
 }
@@ -80,8 +82,8 @@ describe("groupTurnsByDay", () => {
 		setTimezonePreference("UTC");
 		const groups = groupTurnsByDay([turnAt("2026-03-04T10:00:00.000Z")]);
 		expect(groups).toHaveLength(1);
-		expect(groups[0].startIndex).toBe(0);
-		expect(groups[0].dayKey).not.toBeNull();
+		expect(requireTestValue(groups[0], "day group 0").startIndex).toBe(0);
+		expect(requireTestValue(groups[0], "day group 0").dayKey).not.toBeNull();
 	});
 
 	it("opens a group at each day change and only there", () => {
@@ -130,8 +132,8 @@ describe("groupTurnsByDay", () => {
 			turnAt("2026-03-04T10:00:00.000Z"),
 		]);
 		expect(groups.map((g) => g.startIndex)).toEqual([0, 1]);
-		expect(groups[0].dayKey).toBeNull();
-		expect(groups[1].dayKey).not.toBeNull();
+		expect(requireTestValue(groups[0], "day group 0").dayKey).toBeNull();
+		expect(requireTestValue(groups[1], "day group 1").dayKey).not.toBeNull();
 		expect([...separatorKeyByTurnIndex(groups).keys()]).toEqual([1]);
 	});
 
@@ -143,7 +145,9 @@ describe("groupTurnsByDay", () => {
 			turnAt("2026-03-04T18:00:00.000Z"),
 		]);
 		expect(groups).toHaveLength(1);
-		expect(dayKeyAtTurnIndex(groups, 1)).toBe(groups[0].dayKey);
+		expect(dayKeyAtTurnIndex(groups, 1)).toBe(
+			requireTestValue(groups[0], "day group 0").dayKey
+		);
 	});
 
 	it("keeps a non-monotonic merged transcript in order, repeating a date", () => {
@@ -157,7 +161,9 @@ describe("groupTurnsByDay", () => {
 			turnAt("2026-03-04T11:00:00.000Z"),
 		]);
 		expect(groups.map((g) => g.startIndex)).toEqual([0, 1, 2]);
-		expect(groups[2].dayKey).toBe(groups[0].dayKey);
+		expect(requireTestValue(groups[2], "day group 2").dayKey).toBe(
+			requireTestValue(groups[0], "day group 0").dayKey
+		);
 	});
 
 	it("keeps a whole imported ACP thread in one group", () => {
@@ -212,8 +218,8 @@ describe("dayLabel", () => {
 		// The regression a `startOfToday - 7 * MS_PER_DAY` boundary produces.
 		// New York springs forward on 2026-03-08, so the seven days ending Friday
 		// 2026-03-13 are only 167 hours long: subtracting seven whole days lands
-		// an hour INSIDE Thursday the 5th, which puts Friday the 6th — the same
-		// weekday as "today" — inside the weekday-name window and prints it as a
+		// an hour INSIDE Thursday the 5th, which puts Friday the 6th, the same
+		// weekday as "today", inside the weekday-name window and prints it as a
 		// bare "Friday".
 		setTimezonePreference("America/New_York");
 		const friday13th = Date.parse("2026-03-13T18:00:00.000Z");
@@ -251,5 +257,48 @@ describe("dayKeyAtTurnIndex", () => {
 	it("is null inside an undated head group and for an empty transcript", () => {
 		expect(dayKeyAtTurnIndex([{ dayKey: null, startIndex: 0 }], 4)).toBeNull();
 		expect(dayKeyAtTurnIndex([], 0)).toBeNull();
+	});
+});
+
+describe("transition-day transcript separators", () => {
+	for (const day of [
+		{
+			name: "spring",
+			before: "2026-03-08T06:30:00Z",
+			after: "2026-03-08T16:00:00Z",
+			start: "2026-03-08T05:00:00Z",
+		},
+		{
+			name: "autumn",
+			before: "2026-11-01T04:30:00Z",
+			after: "2026-11-01T17:00:00Z",
+			start: "2026-11-01T04:00:00Z",
+		},
+	]) {
+		it(`keeps New York's ${day.name} transition-day turns under one separator`, () => {
+			setTimezonePreference("America/New_York");
+			const beforeTransition = turnAt(day.before);
+			const afterTransition = turnAt(day.after);
+			expect(dayKeyOf(beforeTransition)).toBe(String(Date.parse(day.start)));
+			expect(dayKeyOf(afterTransition)).toBe(String(Date.parse(day.start)));
+			expect(groupTurnsByDay([beforeTransition, afterTransition])).toEqual([
+				{ dayKey: String(Date.parse(day.start)), startIndex: 0 },
+			]);
+		});
+	}
+});
+
+describe("dayDividersKey", () => {
+	it("changes when older same-day turns move a divider onto another row", () => {
+		const groups = [
+			{ dayKey: null, startIndex: 0 },
+			{ dayKey: "100", startIndex: 1 },
+			{ dayKey: "200", startIndex: 3 },
+		];
+		const before = dayDividersKey(groups, (index) => `turn-${index}`);
+		expect(before).toBe("100@turn-1|200@turn-3");
+		// Same run of days, but the first day now opens on a different row.
+		const after = dayDividersKey(groups, (index) => `older-${index}`);
+		expect(after).not.toBe(before);
 	});
 });

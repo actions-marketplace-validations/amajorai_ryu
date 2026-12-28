@@ -1,24 +1,25 @@
-import { Button } from "@ryu/ui/components/button";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Skeleton } from "@ryu/ui/components/skeleton.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Slider } from "@ryu/ui/components/slider";
-import { cn } from "@ryu/ui/lib/utils";
-import { useCallback, useEffect, useRef, useState } from "react";
+	type CSSProperties,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { sileo } from "sileo";
+import { z } from "zod";
 import { useFileUpload } from "../../hooks/useFileUpload.ts";
+import { settingsApi } from "../../utils/api-client.ts";
+import { AvatarCropDialog } from "./avatar-crop-dialog.tsx";
+import { type Area, createImage, getCroppedImg } from "./avatar-crop-image.ts";
 
-// Define type for pixel crop area
-interface Area {
-	height: number;
-	width: number;
-	x: number;
-	y: number;
+interface AvatarImageStyle extends CSSProperties {
+	"--avatar-image": string;
 }
 
 interface AvatarUploadCropperProps {
@@ -26,64 +27,14 @@ interface AvatarUploadCropperProps {
 	currentAvatarUrl?: string | null;
 	disabled?: boolean;
 	onUploadComplete?: () => void;
+	/** Removes the image for the owner that `upload` targets. When `upload` is
+	 *  retargeted without a matching `remove`, the remove button is hidden so it
+	 *  can never fall through to deleting the signed-in user's own avatar. */
+	remove?: () => Promise<void>;
 	/** Retarget the upload at a different owner (org / team). Defaults to the
 	 *  signed-in user. The cropping, validation, and toasts are identical. */
 	upload?: (file: File) => Promise<{ message?: string }>;
 	userName?: string | null;
-}
-
-// Helper function to create a cropped image blob
-const createImage = (url: string): Promise<HTMLImageElement> =>
-	new Promise((resolve, reject) => {
-		const image = new Image();
-		image.addEventListener("load", () => resolve(image));
-		image.addEventListener("error", (error) => reject(error));
-		image.setAttribute("crossOrigin", "anonymous"); // Needed for canvas Tainted check
-		image.src = url;
-	});
-
-async function getCroppedImg(
-	imageSrc: string,
-	pixelCrop: Area,
-	outputWidth: number = pixelCrop.width,
-	outputHeight: number = pixelCrop.height
-): Promise<Blob | null> {
-	try {
-		const image = await createImage(imageSrc);
-		const canvas = document.createElement("canvas");
-		const ctx = canvas.getContext("2d");
-
-		if (!ctx) {
-			return null;
-		}
-
-		// Set canvas size to desired output size
-		canvas.width = outputWidth;
-		canvas.height = outputHeight;
-
-		// Draw the cropped image onto the canvas
-		ctx.drawImage(
-			image,
-			pixelCrop.x,
-			pixelCrop.y,
-			pixelCrop.width,
-			pixelCrop.height,
-			0,
-			0,
-			outputWidth,
-			outputHeight
-		);
-
-		// Convert canvas to blob
-		return new Promise((resolve) => {
-			canvas.toBlob((blob) => {
-				resolve(blob);
-			}, "image/jpeg");
-		});
-	} catch (error) {
-		console.error("Error in getCroppedImg:", error);
-		return null;
-	}
 }
 
 export function AvatarUploadCropper({
@@ -93,14 +44,22 @@ export function AvatarUploadCropper({
 	className,
 	disabled = false,
 	upload,
+	remove,
 }: AvatarUploadCropperProps) {
+	const tl = useLiteralMessages();
+	const removeImage = upload
+		? remove
+		: (remove ?? (() => settingsApi.profile.deleteAvatar()));
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+	// Reselecting the same file may produce an identical data URL but needs fresh crop bounds.
+	const [previewRevision, setPreviewRevision] = useState(0);
 	const [finalImageUrl, setFinalImageUrl] = useState<string | null>(null);
 	const [isDialogOpen, setIsDialogOpen] = useState(false);
 	const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
 	const [zoom, setZoom] = useState(1);
 	const [isDragging, setIsDragging] = useState(false);
+	const [isRemoving, setIsRemoving] = useState(false);
 
 	const { uploadAvatar, isUploading, validateFile } = useFileUpload();
 
@@ -119,8 +78,13 @@ export function AvatarUploadCropper({
 
 			const reader = new FileReader();
 			reader.onload = (e) => {
-				const url = e.target?.result as string;
-				setPreviewUrl(url);
+				const result = z.string().safeParse(e.target?.result);
+				if (!result.success) {
+					sileo.error({ title: "Failed to read file" });
+					return;
+				}
+				setPreviewUrl(result.data);
+				setPreviewRevision((revision) => revision + 1);
 				setIsDialogOpen(true);
 				setCroppedAreaPixels(null);
 				setZoom(1);
@@ -212,9 +176,14 @@ export function AvatarUploadCropper({
 		}
 	};
 
-	const handleRemoveFinalImage = () => {
-		if (finalImageUrl) {
-			// Only revoke if it's a blob URL (not the current avatar)
+	const handleRemoveFinalImage = async () => {
+		if (!(finalImageUrl && removeImage) || isRemoving || isUploading) {
+			return;
+		}
+
+		setIsRemoving(true);
+		try {
+			await removeImage();
 			if (
 				finalImageUrl !== currentAvatarUrl &&
 				finalImageUrl.startsWith("blob:")
@@ -222,18 +191,19 @@ export function AvatarUploadCropper({
 				URL.revokeObjectURL(finalImageUrl);
 			}
 			setFinalImageUrl(null);
-
-			// Delete from server if we had a custom avatar
-			if (currentAvatarUrl) {
-				try {
-					// Call delete avatar endpoint
-					sileo.success({ title: "Avatar deleted successfully" });
-					onUploadComplete?.();
-				} catch (error) {
-					console.error("Failed to delete avatar:", error);
-					sileo.error({ title: "Failed to delete avatar from server" });
-				}
-			}
+			onUploadComplete?.();
+			sileo.success({
+				title: upload ? "Image removed" : "Avatar deleted successfully",
+			});
+		} catch (error) {
+			sileo.error({
+				title:
+					error instanceof Error
+						? error.message
+						: "Failed to delete avatar from server",
+			});
+		} finally {
+			setIsRemoving(false);
 		}
 	};
 
@@ -276,7 +246,11 @@ export function AvatarUploadCropper({
 		return () => {
 			cancelled = true;
 		};
-	}, [previewUrl]);
+	}, [previewUrl, previewRevision]);
+
+	const avatarImageStyle: AvatarImageStyle = {
+		"--avatar-image": `url(${finalImageUrl})`,
+	};
 
 	return (
 		<div className={cn("flex flex-col items-center gap-2", className)}>
@@ -284,9 +258,9 @@ export function AvatarUploadCropper({
 				{/* Drop area */}
 				<button
 					aria-label={finalImageUrl ? "Change image" : "Upload image"}
-					className="corner-squircle relative flex size-16 items-center justify-center overflow-hidden rounded-full border border-input border-dashed outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-disabled:pointer-events-none has-disabled:opacity-50 data-[dragging=true]:bg-accent/50"
+					className="relative flex size-16 items-center justify-center overflow-hidden rounded-full border border-input border-dashed outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 has-disabled:pointer-events-none has-disabled:opacity-50 data-[dragging=true]:bg-accent/50"
 					data-dragging={isDragging || undefined}
-					disabled={disabled || isUploading}
+					disabled={disabled || isUploading || isRemoving}
 					onClick={() => fileInputRef.current?.click()}
 					onDragEnter={(e) => {
 						e.preventDefault();
@@ -297,12 +271,17 @@ export function AvatarUploadCropper({
 					onDrop={handleDrop}
 					type="button"
 				>
+					{isUploading ? (
+						<Skeleton className="absolute inset-0" radius="pill" />
+					) : null}
 					{finalImageUrl ? (
 						<div
-							aria-label={`${userName ?? "User"} avatar`}
-							className="size-full bg-center bg-cover"
+							aria-label={tl("{userName} avatar", {
+								userName: userName ?? tl("User"),
+							})}
+							className="bg-(image:--avatar-image) size-full bg-center bg-cover"
 							role="img"
-							style={{ backgroundImage: `url(${finalImageUrl})` }}
+							style={avatarImageStyle}
 						/>
 					) : (
 						<div className="flex size-full items-center justify-center bg-muted font-semibold text-foreground">
@@ -311,37 +290,24 @@ export function AvatarUploadCropper({
 					)}
 				</button>
 				{/* Remove button */}
-				{finalImageUrl && (
+				{finalImageUrl && removeImage && (
 					<Button
 						aria-label="Remove image"
-						className="absolute -top-1 -right-1 size-6 rounded-full border-2 border-background shadow-none focus-visible:border-background"
-						disabled={disabled || isUploading}
+						className="absolute -top-1 -right-1 rounded-full"
+						disabled={disabled || isUploading || isRemoving}
 						onClick={handleRemoveFinalImage}
-						size="icon"
+						size="icon-xs"
 						type="button"
+						variant="secondary"
 					>
-						<svg
-							aria-hidden="true"
-							className="size-3.5"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
-							xmlns="http://www.w3.org/2000/svg"
-						>
-							<path
-								d="M6 18L18 6M6 6l12 12"
-								strokeLinecap="round"
-								strokeLinejoin="round"
-								strokeWidth={2}
-							/>
-						</svg>
+						<HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
 					</Button>
 				)}
 				<input
 					accept="image/jpeg,image/png,image/webp"
 					aria-label="Upload image file"
 					className="sr-only"
-					disabled={disabled || isUploading}
+					disabled={disabled || isUploading || isRemoving}
 					onChange={(e) => {
 						const file = e.target.files?.[0];
 						if (file) {
@@ -354,8 +320,10 @@ export function AvatarUploadCropper({
 				/>
 			</div>
 
-			{/* Cropper Dialog */}
-			<Dialog
+			<AvatarCropDialog
+				croppedAreaPixels={croppedAreaPixels}
+				onApply={handleApply}
+				onCancel={() => setIsDialogOpen(false)}
 				onOpenChange={(open) => {
 					setIsDialogOpen(open);
 					if (!open && previewUrl) {
@@ -363,122 +331,16 @@ export function AvatarUploadCropper({
 						setPreviewUrl(null);
 					}
 				}}
+				onZoomChange={setZoom}
 				open={isDialogOpen}
-			>
-				<DialogContent className="gap-0 p-0 sm:max-w-140 *:[button]:hidden">
-					<DialogDescription className="sr-only">
-						Crop image dialog
-					</DialogDescription>
-					<DialogHeader className="contents space-y-0 text-left">
-						<DialogTitle className="flex items-center justify-between border-b p-4 text-base">
-							<div className="flex items-center gap-2">
-								<Button
-									aria-label="Cancel"
-									className="-my-1 opacity-60"
-									onClick={() => setIsDialogOpen(false)}
-									size="icon"
-									type="button"
-									variant="ghost"
-								>
-									<svg
-										aria-hidden="true"
-										className="size-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-										xmlns="http://www.w3.org/2000/svg"
-									>
-										<path
-											d="M19 12H5M12 19l-7-7 7-7"
-											strokeLinecap="round"
-											strokeLinejoin="round"
-											strokeWidth={2}
-										/>
-									</svg>
-								</Button>
-								<span>Crop image</span>
-							</div>
-							<Button autoFocus disabled={!previewUrl} onClick={handleApply}>
-								Apply
-							</Button>
-						</DialogTitle>
-					</DialogHeader>
-					{previewUrl && (
-						<div className="relative flex h-96 items-center justify-center overflow-hidden sm:h-120">
-							<div
-								aria-label="Crop preview"
-								className="size-full bg-center bg-contain bg-no-repeat"
-								role="img"
-								style={{
-									backgroundImage: `url(${previewUrl})`,
-									transform: `scale(${zoom})`,
-								}}
-							/>
-							{croppedAreaPixels && (
-								<div
-									className="pointer-events-none absolute border-2 border-primary bg-primary/10"
-									style={{
-										left: croppedAreaPixels.x,
-										top: croppedAreaPixels.y,
-										width: croppedAreaPixels.width,
-										height: croppedAreaPixels.height,
-									}}
-								/>
-							)}
-						</div>
-					)}
-					<DialogFooter className="border-t px-4 py-6">
-						<div className="mx-auto flex w-full max-w-80 items-center gap-4">
-							<svg
-								aria-hidden="true"
-								className="size-4 shrink-0 opacity-60"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-								xmlns="http://www.w3.org/2000/svg"
-							>
-								<path
-									d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									strokeWidth={2}
-								/>
-							</svg>
-							<Slider
-								aria-label="Zoom slider"
-								defaultValue={[1]}
-								max={3}
-								min={1}
-								onValueChange={(value) =>
-									setZoom(Array.isArray(value) ? value[0] : value)
-								}
-								step={0.1}
-								value={[zoom]}
-							/>
-							<svg
-								aria-hidden="true"
-								className="size-4 shrink-0 opacity-60"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-								xmlns="http://www.w3.org/2000/svg"
-							>
-								<path
-									d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v6m3-3H7"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									strokeWidth={2}
-								/>
-							</svg>
-						</div>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+				previewUrl={previewUrl}
+				zoom={zoom}
+			/>
 
 			{/* Upload progress indicator */}
 			{isUploading && (
-				<div className="animate-pulse text-muted-foreground text-sm">
-					Uploading avatar...
+				<div className="text-detail text-muted-foreground" role="status">
+					Uploading avatar…
 				</div>
 			)}
 		</div>

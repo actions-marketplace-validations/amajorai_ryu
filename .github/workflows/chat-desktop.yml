@@ -1,0 +1,171 @@
+name: chat-desktop
+
+# Builds "Ryu", the desktop shell for the Ryu chat app (https://chat.ryuhq.com),
+# from apps/chat-desktop: a Windows x64 installer (NSIS .exe and .msi) and a
+# universal macOS .dmg (Apple Silicon and Intel), unsigned (macOS ad-hoc).
+#
+# This is NOT Ryu Desktop: that app ships from release.yml on `v*` tags. This
+# workflow only reacts to its own `chat-v*` tags, so the two never collide.
+#
+# - Manual dispatch: build both platforms and keep the installers as workflow
+#   artifacts (nothing is published).
+# - Tag `chat-v<version>` (version must equal tauri.conf.json): build, then
+#   create the GitHub release with the installers attached. The release is
+#   never marked "latest", because Ryu Desktop's updater resolves
+#   releases/latest to find its feed.
+#
+# No pull_request trigger: public workflows other than ci.yml must not run on
+# pull requests (tools/public-ci-workflows.test.mjs in the monorepo).
+
+on:
+  push:
+    tags:
+      - "chat-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chat-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            rust_targets: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc --bundles nsis,msi
+            out: target/x86_64-pc-windows-msvc/release/bundle
+          - name: macos-universal
+            os: macos-15
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app,dmg
+            out: target/universal-apple-darwin/release/bundle
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Tag must equal tauri.conf.json version
+        if: startsWith(github.ref, 'refs/tags/chat-v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./apps/chat-desktop/src-tauri/tauri.conf.json').version")"
+          if [ "chat-v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match tauri.conf.json version $version"
+            exit 1
+          fi
+
+      # The Tauri CLI comes from bunx: `npx` inside this bun workspace fails
+      # (npm cannot read the root package.json's `workspace:` dependencies).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/chat-desktop/src-tauri -> target
+
+      # Pinned to the exact CLI matching the tauri crate in Cargo.lock (2.13.0)
+      # so a new npm publish can never change what builds the installers.
+      - name: Build
+        working-directory: apps/chat-desktop/src-tauri
+        shell: bash
+        run: bunx @tauri-apps/cli@2.13.0 build --ci ${{ matrix.args }}
+
+      - name: Collect installers
+        shell: bash
+        working-directory: apps/chat-desktop/src-tauri/${{ matrix.out }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist-chat"
+          shopt -s nullglob
+          files=(nsis/*.exe msi/*.msi dmg/*.dmg)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::no installers were produced"
+            exit 1
+          fi
+          cp "${files[@]}" "$GITHUB_WORKSPACE/dist-chat/"
+          ls -la "$GITHUB_WORKSPACE/dist-chat"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ryu-${{ matrix.name }}
+          path: dist-chat/*
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/chat-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Build provenance attestation (Sigstore, free for public repos).
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: assets
+          merge-multiple: true
+
+      # One `<sha256>  <file>` checksum per installer, published beside it.
+      - name: Checksums
+        working-directory: assets
+        run: |
+          shopt -s nullglob
+          for f in *.exe *.msi *.dmg; do
+            sha256sum "$f" > "$f.sha256"
+          done
+          cat *.sha256
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            assets/*.exe
+            assets/*.msi
+            assets/*.dmg
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#chat-v}"
+          ls -la assets
+          exe="$(cd assets && ls *-setup.exe | head -1)"
+          msi="$(cd assets && ls *.msi | head -1)"
+          dmg="$(cd assets && ls *.dmg | head -1)"
+          cat > notes.md <<EOF
+          Ryu for Windows and Mac: the Ryu chat app (chat.ryuhq.com) in its own window. Sign in once and it keeps you signed in; links to other sites open in your browser.
+          It is a separate app from Ryu Desktop (0.5.x) and installs alongside it. It does not update itself: install a newer version from this page when one is released.
+
+          ### Download
+          - Windows 10/11 (64-bit): \`$exe\` (or \`$msi\`)
+          - macOS 11 or later (Apple Silicon and Intel): \`$dmg\`
+
+          Each installer has a \`.sha256\` checksum beside it and a GitHub build attestation: \`gh attestation verify <file> --repo $REPO\`.
+
+          ### First launch
+          These builds are not code-signed, so Windows and macOS ask you to confirm once.
+          - **Windows:** run the installer. If "Windows protected your PC" appears, click **More info**, then **Run anyway**.
+          - **macOS:** open the .dmg and drag Ryu to Applications. In Applications, right-click (or Control-click) Ryu, choose **Open**, then **Open** again. If macOS says Ryu was not opened (macOS 15 and later), open **System Settings > Privacy & Security**, scroll down, click **Open Anyway** next to the message about Ryu, and confirm.
+          EOF
+          gh release create "$TAG" assets/* \
+            --repo "$REPO" \
+            --verify-tag \
+            --title "Ryu $version for Windows and Mac" \
+            --notes-file notes.md \
+            --latest=false

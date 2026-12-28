@@ -1,5 +1,5 @@
 // Main-process auto-update orchestration via electron-updater, plus the shared
-// `auto-updates` Core preference (read AND write — the toggle is cross-surface).
+// `auto-updates` Core preference (read AND write, the toggle is cross-surface).
 //
 // Unlike `services/appearance.ts` (read-only; the desktop owns its writes), the
 // island's Updates settings section both reads and writes this pref, so the
@@ -11,6 +11,7 @@
 
 import { app, type BrowserWindow } from "electron";
 import electronUpdater from "electron-updater";
+import { z } from "zod";
 import {
 	AUTO_UPDATE_PREF_KEY,
 	parseAutoUpdate,
@@ -62,8 +63,9 @@ export async function getAutoUpdateEnabled(): Promise<boolean> {
 		if (!resp.ok) {
 			return parseAutoUpdate(null).enabled;
 		}
-		const data = (await resp.json()) as { value?: unknown };
-		const raw = typeof data.value === "string" ? data.value : null;
+		const raw = z
+			.object({ value: z.string().nullable().catch(null) })
+			.parse(await resp.json()).value;
 		return parseAutoUpdate(raw).enabled;
 	} catch {
 		return parseAutoUpdate(null).enabled;
@@ -113,9 +115,14 @@ function emit(channel: string, getWindow: () => BrowserWindow | null): void {
  * Listeners attach unconditionally (harmless in dev), but every trigger is
  * guarded by `app.isPackaged`: an unpackaged app has no update feed and
  * `checkForUpdates*` throws ("feed not provided"). The shared `auto-updates`
- * pref decides behaviour: enabled → `checkForUpdatesAndNotify()` (auto-download)
+ * pref decides behaviour: enabled → `autoDownload = true` plus `checkForUpdates()`
  * followed by a silent install; disabled → `autoDownload = false` plus
  * `checkForUpdates()` to merely surface availability without downloading.
+ *
+ * Never call `checkForUpdatesAndNotify()`: it posts electron-updater's built-in
+ * English OS notification ("A new update is ready to install"), which the
+ * main process cannot localize and which is redundant because Island installs
+ * and relaunches silently.
  */
 export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 	autoUpdater.on("update-available", (info: { version?: string }) => {
@@ -134,8 +141,8 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 		};
 		emit(IPC.update.downloaded, getWindow);
 
-		// `checkForUpdatesAndNotify()` downloads but does not install. Complete the
-		// automatic path here, after the signed update is ready. Read the shared
+		// `checkForUpdates()` with `autoDownload` downloads but does not install.
+		// Complete the automatic path here, after the signed update is ready. Read the shared
 		// preference again so a user who turns automatic updates off while a download
 		// is in flight keeps control of the restart.
 		void getAutoUpdateEnabled()
@@ -154,11 +161,7 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 
 	getAutoUpdateEnabled()
 		.then((enabled) => {
-			if (enabled) {
-				autoUpdater.autoDownload = true;
-				return autoUpdater.checkForUpdatesAndNotify();
-			}
-			autoUpdater.autoDownload = false;
+			autoUpdater.autoDownload = enabled;
 			return autoUpdater.checkForUpdates();
 		})
 		.catch(() => {

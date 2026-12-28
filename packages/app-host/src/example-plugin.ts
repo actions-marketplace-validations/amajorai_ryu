@@ -14,9 +14,11 @@
 
 import { HORIZONTAL_WHEEL_SCROLL_SCRIPT } from "./horizontal-wheel-scroll-script.ts";
 import { handshakeAnnounceScript } from "./rpc.ts";
+import { livenessResponderScript } from "./sandbox-liveness-gate.ts";
 import {
 	buildCompanionThemeLayoutCss,
 	buildThemeTokenStyle,
+	companionScriptLiteralSchema,
 } from "./third-party-plugin.ts";
 
 /** Build the example plugin's sandboxed document, with the host nonce baked in.
@@ -29,13 +31,7 @@ export function examplePluginSrcdoc(
 	/** True when the containing Ryu root already applies `--ryu-ui-scale`. */
 	scaleInParent = false
 ): string {
-	const scriptSafe = (value: unknown): string =>
-		JSON.stringify(value ?? null)
-			.replace(/</g, "\\u003c")
-			.replace(/>/g, "\\u003e")
-			.replace(/&/g, "\\u0026")
-			.replace(/\u2028/g, "\\u2028")
-			.replace(/\u2029/g, "\\u2029");
+	const scriptSafe = companionScriptLiteralSchema.parse;
 	const nonceLiteral = scriptSafe(nonce);
 	const themeTokensLiteral = scriptSafe(themeTokens);
 	const themeStyle = buildThemeTokenStyle(themeTokens);
@@ -178,12 +174,22 @@ ${HORIZONTAL_WHEEL_SCROLL_SCRIPT}
 
     function onPortMessage(ev) {
       var msg = ev.data;
-      if (!msg || msg.kind !== "ryu-plugin-rpc-result") return;
+      if (!msg) return;
+      ${livenessResponderScript()}
+      if (msg.kind !== "ryu-plugin-rpc-result") return;
       var p = pending[msg.id];
       if (!p) return;
       delete pending[msg.id];
-      if (typeof msg.error === "string") p.reject(new Error(msg.error));
-      else p.resolve(msg.result);
+      // An error is a string (legacy, possibly empty) OR a structured
+      // { code, message } object; reject on either, never resolve.
+      if (msg.error !== undefined && msg.error !== null) {
+        var em = (typeof msg.error === "string" ? msg.error : msg.error.message) || "error";
+        var error = new Error(em);
+        if (typeof msg.error === "object" && msg.error.code) error.code = msg.error.code;
+        p.reject(error);
+      } else {
+        p.resolve(msg.result);
+      }
     }
 
     // The host posts the channel port to the parent window after verifying our

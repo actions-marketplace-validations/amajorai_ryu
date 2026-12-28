@@ -21,10 +21,11 @@
 // class is stripped after the longest particle duration + delay (`BURST_MAX_MS`),
 // which re-arms it.
 //
-// The stylesheet itself lives in `packages/ui/src/styles/globals.css` — the one
-// sheet both apps/desktop and apps/web import — alongside every other
+// The stylesheet itself lives in `packages/ui/src/styles/globals.css`, the one
+// sheet both apps/desktop and apps/web import, alongside every other
 // Transitions.dev animation in the design system. See the block comment there.
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { formatCount as formatSharedCount } from "@ryu/ui/lib/number-format.ts";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -45,7 +46,7 @@ export function formatLikeCount(count: number): string {
 
 /**
  * The heart + count for one listing, keyed by its NAMESPACE (`@ryu/crm`,
- * `owner/repo`) — the scoped public id, never an internal row id, so a
+ * `owner/repo`), the scoped public id, never an internal row id, so a
  * community/GitHub listing with no marketplace document of its own is just as
  * likeable as a published one.
  *
@@ -67,6 +68,7 @@ export default function ItemLikeButton({
 	 *  opens the listing); a detail view can pass false. */
 	stopPropagation?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const like = useItemLike(namespace, seed);
 	const [bursting, setBursting] = useState(false);
 	const particlesRef = useRef<HTMLSpanElement | null>(null);
@@ -115,9 +117,10 @@ export default function ItemLikeButton({
 		return null;
 	}
 
+	const count = formatLikeCount(like.count);
 	const label = like.liked
-		? `Unlike (${formatLikeCount(like.count)})`
-		: `Like (${formatLikeCount(like.count)})`;
+		? tl("Unlike ({count})", { count })
+		: tl("Like ({count})", { count });
 
 	return (
 		<button
@@ -131,8 +134,8 @@ export default function ItemLikeButton({
 				// The ONLY hover affordance: the glyph warms toward the like colour.
 				// No background, no border, no pill.
 				"transition-colors hover:text-foreground",
-				like.liked && "text-[color:var(--like-color)]",
-				// Added on a like and REMOVED after BURST_MAX_MS — see `fire`.
+				like.liked && "text-(--like-color)",
+				// Added on a like and REMOVED after BURST_MAX_MS, see `fire`.
 				bursting && "is-bursting",
 				className
 			)}
@@ -158,7 +161,7 @@ export default function ItemLikeButton({
 			type="button"
 		>
 			{/* The wrapper that carries the pop. Never move the animation onto the
-			    <svg> — see the header note. */}
+			    <svg>, see the header note. */}
 			<span className="t-like-icon inline-flex">
 				<svg
 					aria-hidden="true"
@@ -192,6 +195,6 @@ export default function ItemLikeButton({
 }
 
 /** How long `.is-bursting` stays on. Re-exported for the e2e story, which
- *  asserts the class is added AND removed — a present-only check passes on the
+ *  asserts the class is added AND removed, a present-only check passes on the
  *  exact bug the note in the CSS warns about. */
 export { BURST_MAX_MS };

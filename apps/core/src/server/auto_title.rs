@@ -10,7 +10,7 @@
 //!
 //! Core used to ALSO run a background chat titler from this module, fed by a
 //! channel the conversation store wrote on the first user turn. It was removed
-//! because its model resolution ended at "an active *local* engine" — on a
+//! because its model resolution ended at "an active *local* engine", on a
 //! cloud-only node it silently produced nothing, so chats sat on their derived
 //! placeholder until the plugin's every-N pass finally ran. The plugin resolves
 //! through `host.sideModel` (`auto-title-model` → node default → local engine),
@@ -26,6 +26,7 @@
 use serde_json::json;
 
 use crate::sidecar::active_engine::{is_local_engine, local_engine_url, ActiveEngineStore};
+use crate::sidecar::gateway::{log_side_usage, side_call_headers, SidePurpose, PRIORITY_HEADER};
 
 /// Preference: override the model used to auto-name chats. When set (non-empty),
 /// the title call routes through the Gateway with this model id. When unset, the
@@ -37,12 +38,12 @@ const AUTO_TITLE_EFFORT_PREF: &str = "auto-title-effort";
 /// System prompt for titling a meeting from its notes/transcript summary.
 const MEETING_SYSTEM_PROMPT: &str = "You write a short, specific title for a meeting based on its summary. Reply with ONLY the title: 3 to 6 words, in the same language as the summary, no surrounding quotes, no trailing punctuation, no markdown.";
 
-/// Largest first-message slice (chars) we feed the titler — a giant paste must
+/// Largest first-message slice (chars) we feed the titler, a giant paste must
 /// not blow the local engine's context just to produce a 5-word title.
 const MAX_INPUT_CHARS: usize = 2000;
 
 /// Generate a concise meeting title from its summary (generate + sanitize only;
-/// no store write — the extracted `ryu_meetings` crate owns the write, leaving a
+/// no store write, the extracted `ryu_meetings` crate owns the write, leaving a
 /// user-chosen title alone). Best-effort; returns the candidate title or `None`.
 /// This is the Core-side implementation the meetings host shim calls: the
 /// shared title-model call reaches only preferences + the HTTP client, so it
@@ -64,6 +65,28 @@ pub async fn generate_meeting_title(
     } else {
         Some(title)
     }
+}
+
+/// On-demand chat rename. Background chat titling remains owned by chat-title.
+pub async fn retitle_conversation(state: &super::ServerState, id: &str) -> Option<String> {
+    let first = state
+        .conversations
+        .get_first_user_message(id)
+        .await
+        .ok()
+        .flatten()?;
+    if first.trim().chars().count() < 3 {
+        return None;
+    }
+    let input: String = first.trim().chars().take(MAX_INPUT_CHARS).collect();
+    let raw = generate(&state.preferences, &state.client,
+        "Write a short, specific title for this conversation. Reply with only 3 to 6 words in the same language, without quotes, punctuation or markdown.", &input).await?;
+    let title = sanitize_title(&raw);
+    if title.is_empty() {
+        return None;
+    }
+    state.conversations.force_set_title(id, &title).await.ok()?;
+    Some(title)
 }
 
 /// Produce a raw title string for `user_input`. Default: the resident local
@@ -112,6 +135,7 @@ async fn local_title(client: &reqwest::Client, system: &str, user_input: &str) -
         system,
         user_input,
         None,
+        &[(PRIORITY_HEADER, "background".to_owned())],
     )
     .await?;
     extract_content(&body)
@@ -126,10 +150,10 @@ async fn gateway_title(
     system: &str,
     user_input: &str,
 ) -> Option<String> {
-    use crate::sidecar::gateway::{gateway_core_token, gateway_url};
+    use crate::sidecar::gateway::{gateway_inference_token, gateway_url};
     let base = gateway_url();
     let base = base.trim_end_matches('/');
-    let token = gateway_core_token();
+    let token = gateway_inference_token();
     let body = post_completion(
         client,
         &format!("{base}/v1/chat/completions"),
@@ -138,14 +162,18 @@ async fn gateway_title(
         system,
         user_input,
         token.as_deref(),
+        &side_call_headers(&SidePurpose::AutoTitle),
     )
     .await?;
+    log_side_usage(&SidePurpose::AutoTitle, model, &body);
     extract_content(&body)
 }
 
 /// Shared non-streaming chat-completion POST. `bearer` is the Gateway token (only
-/// the Gateway path needs auth); the `x-ryu-priority: background` header is
-/// harmless to a local engine and lets the Gateway de-prioritize the call.
+/// the Gateway path needs auth). `headers` carries the Gateway's side-call
+/// attribution (purpose, `background` priority); the local engine
+/// gets only the priority, which it ignores.
+#[allow(clippy::too_many_arguments)]
 async fn post_completion(
     client: &reqwest::Client,
     url: &str,
@@ -154,6 +182,7 @@ async fn post_completion(
     system: &str,
     user_input: &str,
     bearer: Option<&str>,
+    headers: &[(&'static str, String)],
 ) -> Option<serde_json::Value> {
     let mut payload = json!({
         "model": model,
@@ -170,8 +199,10 @@ async fn post_completion(
     let mut req = client
         .post(url)
         .timeout(std::time::Duration::from_secs(30))
-        .header("x-ryu-priority", "background")
         .json(&payload);
+    for (name, value) in headers {
+        req = req.header(*name, value);
+    }
     if let Some(t) = bearer {
         req = req.bearer_auth(t);
     }
@@ -214,13 +245,13 @@ fn extract_content(body: &serde_json::Value) -> Option<String> {
 
 /// Clean a raw model reply into a usable one-line title. Local models in
 /// particular like to wrap titles in quotes, prefix "Title:", emit a
-/// `<think>` preamble, or add markdown — strip all of it, collapse whitespace,
+/// `<think>` preamble, or add markdown, strip all of it, collapse whitespace,
 /// drop trailing punctuation, and cap the length.
 pub fn sanitize_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     // Strip a <think>…</think> reasoning block (reasoning local models emit one
-    // before the title). If a block is opened but never closed — which happens
-    // when the token cap truncates the reply mid-reasoning — there is no title
+    // before the title). If a block is opened but never closed, which happens
+    // when the token cap truncates the reply mid-reasoning, there is no title
     // to salvage, so bail to empty rather than letting "<think>" become the
     // title.
     if let Some(start) = s.find("<think>") {

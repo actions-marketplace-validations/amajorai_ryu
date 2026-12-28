@@ -15,19 +15,30 @@ export const LOGIN_APPROVAL_CLIENTS = {
 
 export type LoginApprovalSurface = keyof typeof LOGIN_APPROVAL_CLIENTS;
 
-export const LOGIN_APPROVAL_SURFACE_LABELS: Record<
-	LoginApprovalSurface,
-	string
-> = {
+/**
+ * The device-authorization client id of Ryu chat (chat.ryuhq.com, apps/bot).
+ * It signs in with the same RFC 8628 flow as the website but under its own
+ * id, so the approval page names it ("Ryu chat") instead of "Ryu Website".
+ * It is not a login approval client: it never redeems `/device/session`.
+ */
+export const RYU_CHAT_CLIENT_ID = "ryu-chat";
+
+export const LOGIN_APPROVAL_SURFACE_LABELS = {
 	desktop: "Ryu Desktop",
 	extension: "Ryu Browser Extension",
 	mobile: "Ryu Mobile",
 	web: "Ryu Website",
-};
+} satisfies Record<LoginApprovalSurface, string>;
 
 export const LOGIN_APPROVAL_SCOPE = "openid profile email";
 export const LOGIN_APPROVAL_EXPIRES_IN_SECONDS = 5 * 60;
 export const LOGIN_APPROVAL_POLL_INTERVAL_SECONDS = 5;
+/**
+ * Length of the Better Auth user code. A pending approval never carries it:
+ * only the requesting device shows it, and the approver types it back (number
+ * matching), which proves they are looking at the device that asked.
+ */
+export const LOGIN_APPROVAL_USER_CODE_LENGTH = 8;
 
 export interface LoginApprovalStart {
 	deviceCode: string | null;
@@ -54,7 +65,6 @@ export interface LoginApprovalRequest {
 	status: "pending" | "approving" | "approved" | "denied";
 	surface: LoginApprovalSurface;
 	userAgent: string | null;
-	userCode: string;
 }
 
 export type LoginApprovalEvent =
@@ -102,19 +112,19 @@ export function parseLoginApprovalQr(
 	return { userCode, verificationUri: url.toString() };
 }
 
-export function clientIdForLoginApprovalSurface(
-	surface: LoginApprovalSurface
-): string {
-	return LOGIN_APPROVAL_CLIENTS[surface];
-}
-
 export function loginApprovalSurfaceForClientId(
 	clientId: string
 ): LoginApprovalSurface | null {
-	for (const [surface, candidate] of Object.entries(LOGIN_APPROVAL_CLIENTS)) {
-		if (candidate === clientId) {
-			return surface as LoginApprovalSurface;
-		}
+	switch (clientId) {
+		case LOGIN_APPROVAL_CLIENTS.desktop:
+			return "desktop";
+		case LOGIN_APPROVAL_CLIENTS.extension:
+			return "extension";
+		case LOGIN_APPROVAL_CLIENTS.mobile:
+			return "mobile";
+		case LOGIN_APPROVAL_CLIENTS.web:
+			return "web";
+		default:
+			return null;
 	}
-	return null;
 }

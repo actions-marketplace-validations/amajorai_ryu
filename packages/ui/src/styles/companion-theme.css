@@ -1,8 +1,8 @@
 @import "./status-colors.css";
 @import "./overlays.css";
+@import "./registered-icon.css";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@plugin "@toolwind/corner-shape";
 /*
  * Build-time theme substrate for sandboxed Companion apps.
  *
@@ -25,12 +25,15 @@
 	--card-foreground: oklch(0.145 0 0);
 	--popover: var(--muted);
 	--popover-foreground: var(--foreground);
+	/* Same floating-layer shadow as globals/colors.css, so shared menus and
+	   popovers keep `shadow-(--shadow-popover)` inside Companion apps. */
+	--shadow-popover: 0 1px 2px oklch(0 0 0 / 6%), 0 8px 24px oklch(0 0 0 / 8%);
 	--primary: #0099ff;
 	--primary-foreground: oklch(0.985 0 0);
 	--secondary: oklch(0.97 0 0);
 	--secondary-foreground: oklch(0.205 0 0);
 	--muted: oklch(0.97 0 0);
-	--muted-foreground: oklch(0.556 0 0);
+	--muted-foreground: oklch(0.545 0 0);
 	--accent: oklch(0.97 0 0);
 	--accent-foreground: oklch(0.205 0 0);
 	--destructive: oklch(0.577 0.245 27.325);
@@ -42,7 +45,7 @@
 	--info-foreground: oklch(0.985 0 0);
 	--border: oklch(0.922 0 0);
 	--input: oklch(0.922 0 0);
-	--ring: oklch(0.708 0 0);
+	--ring: oklch(0.64 0 0);
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
@@ -55,7 +58,7 @@
 	--sidebar-accent: oklch(0.97 0 0);
 	--sidebar-accent-foreground: oklch(0.205 0 0);
 	--sidebar-border: oklch(0.922 0 0);
-	--sidebar-ring: oklch(0.708 0 0);
+	--sidebar-ring: oklch(0.64 0 0);
 	--radius: 0.625rem;
 	--spacing: 0.24rem;
 	--ryu-ui-scale: 1;
@@ -146,6 +149,8 @@
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);
+	/* Fill for tracks, grips and scroll thumbs. Not a separator colour. */
+	--color-track: var(--border);
 	--color-destructive: var(--destructive);
 	--color-success: var(--success);
 	--color-success-foreground: var(--success-foreground);
@@ -203,8 +208,8 @@ body {
 	font-size: 14px;
 	line-height: 1.45;
 	color: var(--foreground);
-	background: var(--background);
 	zoom: var(--ryu-ui-scale, 1);
+	background: var(--background);
 }
 
 code,
@@ -218,8 +223,8 @@ body::before {
 	position: fixed;
 	inset: 0;
 	z-index: -1;
-	content: "";
 	pointer-events: none;
+	content: "";
 	background-color: var(--background);
 	background-image: var(--ryu-page-bg-image, none);
 	background-repeat: var(--ryu-page-bg-repeat, repeat);
@@ -251,11 +256,7 @@ html[data-inverted-backgrounds]
 		[data-slot="menubar-content"],
 		[data-slot="navigation-menu-popup"]
 	) {
-	background-color: color-mix(
-		in oklch,
-		var(--background) 86%,
-		transparent
-	) !important;
+	background-color: var(--background) !important;
 }
 
 html[data-pointer-cursor="true"]
@@ -324,6 +325,6 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-	outline: 2px solid color-mix(in oklch, var(--ring) 70%, transparent);
+	outline: 2px solid var(--ring);
 	outline-offset: 2px;
 }

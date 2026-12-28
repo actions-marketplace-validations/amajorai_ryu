@@ -1,17 +1,18 @@
 import { WaitlistShareDialog } from "@ryu/blocks/web/waitlist-share-dialog.tsx";
-import { toast } from "@ryu/ui/components/sileo";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { toast } from "@ryu/ui/components/sileo.tsx";
 import {
 	linkedInShareUrl,
 	waitlistShareText,
 	xShareIntentUrl,
-} from "@ryu/ui/components/waitlist-pass";
-import { WaitlistQueue } from "@ryu/ui/components/waitlist-queue";
+} from "@ryu/ui/components/waitlist-pass.tsx";
+import { WaitlistQueue } from "@ryu/ui/components/waitlist-queue.tsx";
 import {
 	normalizeWaitlistUsername,
 	WAITLIST_USERNAME_RE,
-} from "@ryu/ui/components/waitlist-username-field";
-import { passPageUrl } from "@ryu/ui/lib/pass-share";
-import { waitlistShareFacts } from "@ryu/ui/lib/waitlist-share-facts";
+} from "@ryu/ui/components/waitlist-username-field.tsx";
+import { passPageUrl } from "@ryu/ui/lib/pass-share.ts";
+import { waitlistShareFacts } from "@ryu/ui/lib/waitlist-share-facts.ts";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -34,7 +35,7 @@ const COPIED_RESET_MS = 2000;
 /** The host printed under the shared card, when FRONTEND_URL can't be parsed. */
 const FALLBACK_SHARE_HOST = "ryuhq.com";
 const TRAILING_SLASH_RE = /\/$/;
-/** The web app, without a trailing slash — `${origin}/pass?…` must not double it. */
+/** The web app, without a trailing slash, `${origin}/pass?…` must not double it. */
 const SHARE_ORIGIN = FRONTEND_URL.replace(TRAILING_SLASH_RE, "");
 const STREAM_INITIAL_BACKOFF_MS = 500;
 const STREAM_MAX_BACKOFF_MS = 10_000;
@@ -56,14 +57,14 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 // The desktop activation gate a pending account sees instead of the app.
 //
 // The screen itself is `WaitlistQueue` from the UI package and its share sheet
-// is `WaitlistShareDialog` from blocks — the SAME two components apps/web
+// is `WaitlistShareDialog` from blocks, the SAME two components apps/web
 // renders. This file is only the desktop half of that contract: the bearer-token
 // auth client, `openExternal` (the shell has no back button, so x.com must never
 // open in the app window), the web app's origin (the shell's own is
 // `tauri.localhost`), and the reload-based sign-out.
 //
 // It used to be a second, hand-written copy of the same screen, which is exactly
-// why it sat months behind the web one — and after the screen was shared, the
+// why it sat months behind the web one, and after the screen was shared, the
 // CALLBACKS drifted the same way: this file fired an x.com compose window
 // straight off "Share your pass" instead of opening the dialog, with a position
 // the web page's gate was hiding. Anything derived from queue state belongs in
@@ -83,8 +84,9 @@ export default function WaitlistPage({
 	 *  known yet" rather than "this account has no display name". */
 	userNameLoading?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	// The metal ring ships its own light/dark tunings, and its `auto` default
-	// follows the OS — wrong here, because the app's theme toggle can disagree
+	// follows the OS, wrong here, because the app's theme toggle can disagree
 	// with it. Feed it the theme actually on screen.
 	const { resolvedTheme } = useTheme();
 	const [me, setMe] = useState<WaitlistMe | null>(null);
@@ -212,7 +214,7 @@ export default function WaitlistPage({
 		try {
 			// Skip the availability check when the handle is already yours.
 			// `isUsernameAvailable` answers "is this free", and your own reserved
-			// handle is not — so re-confirming it after "Change handle" used to fail
+			// handle is not, so re-confirming it after "Change handle" used to fail
 			// with "That handle is already taken", naming you as the taker.
 			if (next !== reserved) {
 				const availability = await authClient.isUsernameAvailable({
@@ -230,7 +232,7 @@ export default function WaitlistPage({
 				throw new Error(error.message ?? "Couldn't reserve that handle.");
 			}
 			setReserved(next);
-			toast.success(`@${next} is reserved`);
+			toast.success(tl("@{handle} is reserved", { handle: next }));
 		} catch (err) {
 			setHandleError(
 				err instanceof Error ? err.message : "Couldn't reserve that handle."
@@ -241,7 +243,7 @@ export default function WaitlistPage({
 	};
 
 	// Give the handle back. The server does the clearing; this only resets what
-	// the screen shows, which includes the pass — it reads the handle straight
+	// the screen shows, which includes the pass, it reads the handle straight
 	// off `reserved`.
 	const unreserveHandle = async () => {
 		setReserving(true);
@@ -259,13 +261,13 @@ export default function WaitlistPage({
 	};
 
 	// The facts the shareable card is drawn from, via the SAME builder the web
-	// screen uses — which is what applies the position gate. Reading `me.position`
+	// screen uses, which is what applies the position gate. Reading `me.position`
 	// straight (what this screen used to do) posted "spot #42" off a queue the web
 	// page was still hiding.
 	// Sticky: once a real display name has been seen, it is never given back.
 	//
 	// `session.user.name` is null on the first hydrate and fills in a tick later,
-	// and the pass falls back to `@handle` when it has no name — so the card
+	// and the pass falls back to `@handle` when it has no name, so the card
 	// printed the user's HANDLE for that tick and then swapped to their name. Two
 	// different identities on a card whose whole job is to be screenshotted.
 	//
@@ -279,7 +281,7 @@ export default function WaitlistPage({
 	const resolvedName = userName?.trim()
 		? userName
 		: (lastKnownName.current ??
-			// Nothing yet AND the session may still deliver one — say "Member"
+			// Nothing yet AND the session may still deliver one, say "Member"
 			// rather than promoting the handle to a display name it will lose.
 			(userNameLoading ? "Member" : null));
 	const shareFacts = waitlistShareFacts(me, {
@@ -293,18 +295,18 @@ export default function WaitlistPage({
 	try {
 		shareHost = new URL(SHARE_ORIGIN).host;
 	} catch {
-		// Malformed FRONTEND_URL — the fallback is still a working address.
+		// Malformed FRONTEND_URL: the fallback is still a working address.
 	}
 
 	// Share the /pass page rather than the bare referral link: it is public and
 	// carries the card as its og:image, so the post unfurls the pass instead of a
-	// login screen — and it still forwards the referral code.
+	// login screen, and it still forwards the referral code.
 	// Everything opens in the user's browser, never in the app window: the desktop
 	// shell has no back button to return from x.com.
 	const shareOnX = () => {
 		openExternal(
 			xShareIntentUrl(
-				waitlistShareText(shareFacts.position),
+				waitlistShareText(shareFacts.position, tl),
 				passPageUrl(shareFacts, SHARE_ORIGIN)
 			)
 		);
@@ -331,7 +333,7 @@ export default function WaitlistPage({
 	}
 
 	return (
-		// biome-ignore lint/a11y/noAriaHiddenOnFocusable: top area used as drag region
+		// top area used as drag region
 		<div
 			className="scroll-fade size-full overflow-y-auto"
 			data-tauri-drag-region="true"
@@ -349,7 +351,7 @@ export default function WaitlistPage({
 				loaded={Boolean(me)}
 				metalTheme={resolvedTheme === "light" ? "light" : "dark"}
 				// /waitlist/apply, not /waitlist: the latter is the web queue page,
-				// which mirrors this screen — opening it would land the user on a page
+				// which mirrors this screen, opening it would land the user on a page
 				// whose primary CTA is these same words.
 				onApply={() => openExternal(`${SHARE_ORIGIN}/waitlist/apply`)}
 				onChangeHandle={(next) => {

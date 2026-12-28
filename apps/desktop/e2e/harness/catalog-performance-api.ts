@@ -2,15 +2,21 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
+import { z } from "zod";
 
-async function readJson(
-	request: IncomingMessage
-): Promise<Record<string, unknown>> {
+const catalogWriteSchema = z.object({
+	name: z.string().optional(),
+	data_base64: z.string().optional(),
+});
+
+async function readJson(request: IncomingMessage) {
 	const chunks: Buffer[] = [];
 	for await (const chunk of request) {
 		chunks.push(Buffer.from(chunk));
 	}
-	return JSON.parse(Buffer.concat(chunks).toString() || "{}");
+	return catalogWriteSchema.parse(
+		JSON.parse(Buffer.concat(chunks).toString() || "{}")
+	);
 }
 const documents = [
 	{
@@ -54,7 +60,8 @@ export function catalogPerformanceApi(): Plugin {
 					return;
 				}
 				response.setHeader("Content-Type", "application/json");
-				const send = (body: unknown) => response.end(JSON.stringify(body));
+				const send = <FixturePayload>(body: FixturePayload) =>
+					response.end(JSON.stringify(body));
 				if (url === "/proof-reset") {
 					catalogReads = 0;
 					polls = 0;
@@ -115,6 +122,11 @@ export function catalogPerformanceApi(): Plugin {
 									enabled: enabled.get(node) ?? false,
 									installed: true,
 									version: "1.0.0",
+									installed_version: "1.0.0",
+									built_in: false,
+									local_only: false,
+									sidecar_name: null,
+									windows_first: false,
 									capabilities: [],
 									runnables: [],
 									permission_grants: [],
@@ -143,7 +155,14 @@ export function catalogPerformanceApi(): Plugin {
 						const value = endpoint.endsWith("/enable");
 						enabled.set(node, value);
 						send({
-							app: { id: "app-1", enabled: value, config: {}, installed: true },
+							app: {
+								id: "app-1",
+								version: "1.0.0",
+								enabled: value,
+								approved_grants: [],
+								created_at: null,
+								updated_at: null,
+							},
 						});
 						return;
 					}
@@ -162,6 +181,8 @@ export function catalogPerformanceApi(): Plugin {
 								...doc,
 								space_id: "space-1",
 								kind: "file",
+								chunk_count: 0,
+								created_at: 0,
 							})),
 						});
 						return;

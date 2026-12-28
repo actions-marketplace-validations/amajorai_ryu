@@ -1,0 +1,138 @@
+/*
+ * The Agents card motion, one 9.6s loop that starts and ends on the still.
+ * Signal rides every wire on the shared flow loop, the core pulses as it
+ * works, and the model slot swaps twice: model A unplugs outward while model B
+ * plugs in (36-48%), then B hands back to A (84-96%). Base rules are the
+ * still; keyframes animate transform and opacity only.
+ */
+
+.chip {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.glyph {
+	fill: currentColor;
+}
+
+.outline {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.core {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-width: 1.2;
+}
+
+.dot {
+	fill: var(--scene-accent);
+	transform-origin: center;
+	transform-box: fill-box;
+}
+
+.halo {
+	opacity: 0.3;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1;
+	transform-origin: center;
+	transform-box: fill-box;
+}
+
+.modelB {
+	opacity: 0;
+	transform: translate(-14px, -6px);
+}
+
+@keyframes pulse {
+	0%,
+	20%,
+	34%,
+	60%,
+	74%,
+	100% {
+		transform: scale(1);
+	}
+	26%,
+	66% {
+		transform: scale(1.25);
+	}
+}
+
+@keyframes breathe {
+	0%,
+	100% {
+		opacity: 0.3;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.12;
+		transform: scale(1.08);
+	}
+}
+
+/* Model A: in place at the still, out 36-44%, back in 88-96%. */
+@keyframes model-a {
+	0%,
+	36%,
+	96%,
+	100% {
+		opacity: 1;
+		transform: translate(0, 0);
+	}
+	44%,
+	88% {
+		opacity: 0;
+		transform: translate(-14px, -6px);
+	}
+}
+
+/* Model B: out at the still, in 40-48%, out again 84-92%. */
+@keyframes model-b {
+	0%,
+	40%,
+	92%,
+	100% {
+		opacity: 0;
+		transform: translate(-14px, -6px);
+	}
+	48%,
+	84% {
+		opacity: 1;
+		transform: translate(0, 0);
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .dot,
+	.root[data-inview] .halo,
+	.root[data-inview] .modelA,
+	.root[data-inview] .modelB {
+		animation-duration: 9.6s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .dot {
+		animation-name: pulse;
+	}
+
+	.root[data-inview] .halo {
+		animation-name: breathe;
+	}
+
+	.root[data-inview] .modelA {
+		animation-name: model-a;
+	}
+
+	.root[data-inview] .modelB {
+		animation-name: model-b;
+	}
+}

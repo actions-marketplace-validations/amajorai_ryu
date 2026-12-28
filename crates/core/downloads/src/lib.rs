@@ -1,7 +1,7 @@
 //! Global download state manager (the "DownloadCenter").
 //!
 //! One process-wide registry that owns the lifecycle of *every* artifact Ryu
-//! pulls over the network — chat/embedding GGUFs, engine binaries (llama.cpp,
+//! pulls over the network, chat/embedding GGUFs, engine binaries (llama.cpp,
 //! whisper, sd-server), agent binaries, the parakeet bundle, skills, and so on.
 //! Each download is a [`DownloadTask`] moving through a small state machine
 //! (queued → active → paused → completed/failed/cancelled). Progress, pause,
@@ -19,12 +19,12 @@
 //! ## Kernel seam ([`DownloadsHost`])
 //!
 //! This is an extracted Core capability crate with ZERO dependency on
-//! `apps/core`. The three cross-cutting couplings the transfer engine needs —
-//! all of which are process-global state in Core — invert through the narrow
+//! `apps/core`. The three cross-cutting couplings the transfer engine needs,
+//! all of which are process-global state in Core, invert through the narrow
 //! [`DownloadsHost`] trait:
 //!
-//! - the active `~/.ryu` **data dir** (`downloads.json` + `downloads-history.json`
-//!   live under it; it is dynamic — user data-folder relocation moves it),
+//! - the active `~/.ryu` **data dir** (`state/downloads.json` + `state/downloads-history.json`
+//!   live under it; it is dynamic, user data-folder relocation moves it),
 //! - the **version-store checksum-skip** (a completed re-download is skipped when
 //!   the on-disk file already matches the recorded checksum), and
 //! - **Hugging Face bearer auth** (attach the user's HF token only to Hub hosts).
@@ -37,9 +37,11 @@
 
 mod autotune;
 mod center;
+mod disk;
 
 pub use autotune::{AutoTuner, ThroughputSample, MAX_SLOTS, MIN_SLOTS};
 pub use center::DownloadCenter;
+pub use disk::{available_space_for, DISK_HEADROOM_BYTES};
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -51,7 +53,7 @@ use serde::{Deserialize, Serialize};
 /// installs it once at boot via [`set_global_host`], before the first download.
 pub trait DownloadsHost: Send + Sync {
     /// The active Ryu data dir (`~/.ryu`, or its profile/relocation variant).
-    /// `downloads.json` and `downloads-history.json` are written under it. This is
+    /// `state/downloads.json` and `state/downloads-history.json` are written under it. This is
     /// resolved per call because the user can relocate the data folder at runtime.
     fn ryu_dir(&self) -> PathBuf;
 
@@ -77,7 +79,7 @@ fn host_slot() -> &'static OnceLock<Arc<dyn DownloadsHost>> {
 }
 
 /// Install the host implementation. Called once from `apps/core` at startup,
-/// BEFORE any download can run (downloads is a non-optional dep — the sidecar
+/// BEFORE any download can run (downloads is a non-optional dep, the sidecar
 /// loader, model catalog, engines, and marketplace install all fetch through it).
 /// Idempotent: a second call is ignored.
 pub fn set_global_host(host: Arc<dyn DownloadsHost>) {
@@ -86,8 +88,8 @@ pub fn set_global_host(host: Arc<dyn DownloadsHost>) {
 
 /// Fetch the installed host. Strict by design: panics if [`set_global_host`] was
 /// never called. A silent default here would download to the wrong data dir and
-/// drop HF auth with no signal — the exact half-built-flow failure this repo
-/// guards against — so a missing host is a loud programmer error, not a fallback.
+/// drop HF auth with no signal, the exact half-built-flow failure this repo
+/// guards against, so a missing host is a loud programmer error, not a fallback.
 fn host() -> Arc<dyn DownloadsHost> {
     host_slot()
         .get()
@@ -104,6 +106,9 @@ pub fn default_http_client() -> reqwest::Client {
         // is SSRF-screened and DNS-pinned before it is contacted.
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("ryu-core/0.1")
+        // No overall timeout (a multi-GB model legitimately takes hours); the
+        // stream driver enforces response and per-chunk stall deadlines instead.
+        .connect_timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("reqwest client")
 }
@@ -128,12 +133,12 @@ pub enum DownloadKind {
     Other,
 }
 
-/// What the artifact *is*, at the granularity a person reads it — the thing a
+/// What the artifact *is*, at the granularity a person reads it, the thing a
 /// download row wears as a badge ("Chat model", "Speech model", "Engine").
 ///
 /// [`DownloadKind`] is deliberately coarse (it groups every weight file under
 /// `Model`/`Voice`), which is why every row used to be disambiguated by stuffing a
-/// parenthetical into `label` — `"nomic-embed-text-v1.5 (embedding model)"` — while
+/// parenthetical into `label`, `"nomic-embed-text-v1.5 (embedding model)"`, while
 /// binaries and archives got nothing at all. That left the overlay showing two
 /// identically-named "Kokoro 82M" rows and a bare "Parakeet v3 (extract)". The role
 /// is the structured version of that suffix: set once at the call site that knows
@@ -175,7 +180,9 @@ pub enum DownloadRole {
     Skill,
     /// A plugin/app bundle or its sidecar payload.
     Plugin,
-    /// An MCP server — its catalog plan plus the npm package its command spawns.
+    /// A model checkpoint provisioned into a plugin's private runtime.
+    PluginModel,
+    /// An MCP server: its catalog plan plus the npm package its command spawns.
     McpServer,
     /// A post-download processing step (unpacking an archive). Byte-less by
     /// nature, so a client must not render it as a 0 B transfer.
@@ -185,7 +192,7 @@ pub enum DownloadRole {
 }
 
 impl DownloadRole {
-    /// The role to assume when a call site says nothing — derived from the coarse
+    /// The role to assume when a call site says nothing, derived from the coarse
     /// [`DownloadKind`] so an un-migrated caller still badges better than "Other".
     pub fn from_kind(kind: DownloadKind) -> Self {
         match kind {
@@ -201,7 +208,7 @@ impl DownloadRole {
     }
 }
 
-/// The lifecycle state of a single download. Unit variants only — the human
+/// The lifecycle state of a single download. Unit variants only, the human
 /// error string and retryability live on [`DownloadTask`] so the SSE/JSON shape
 /// stays flat for the desktop store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,7 +263,7 @@ pub struct DownloadTask {
     pub label: String,
     pub url: Option<String>,
     pub dest_path: Option<String>,
-    /// `None` until known (no `Content-Length`) — indeterminate progress.
+    /// `None` until known (no `Content-Length`), indeterminate progress.
     pub total_bytes: Option<u64>,
     pub received_bytes: u64,
     pub state: DownloadState,
@@ -270,6 +277,11 @@ pub struct DownloadTask {
     /// instead of silently concatenating two versions. Persisted for restart resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// Expected SHA-256 (hex) from the originating [`DownloadSpec`]. Persisted so
+    /// a task reloaded after a restart still verifies its `.part` before the
+    /// rename into place, instead of finalizing unverified bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// Epoch-ms created / last-updated, for stable ordering + UI freshness.
     pub created_at: i64,
     pub updated_at: i64,
@@ -357,7 +369,7 @@ pub struct DownloadSettingsView {
     pub effective_slots: usize,
     pub min_slots: usize,
     pub max_slots: usize,
-    /// Best aggregate throughput observed so far, bytes/sec — what Auto reasons
+    /// Best aggregate throughput observed so far, bytes/sec, what Auto reasons
     /// from. `0` until something has downloaded.
     pub measured_bps: u64,
     /// True when `RYU_MAX_CONCURRENT_DOWNLOADS` pins the value, in which case the

@@ -1,14 +1,22 @@
 //! Core-owned backup orchestration. The HTTP and plugin bridges share this
 //! service; credentials and resource scope never move into an app process.
 
+mod archive;
+mod request_digest;
+mod restore;
+mod schedule;
+mod staging;
 mod store;
 #[cfg(test)]
 mod tests;
+pub use restore::RestoreBackup;
+pub use schedule::start_scheduler;
+pub(crate) use staging::sweep_stale_staging;
 pub use store::BackupService;
 
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,14 +26,13 @@ use chrono::{Timelike, Utc};
 use ryu_backup::{encryption, s3::S3BackupStore, *};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::{scheduler::cron::CronSchedule, server::ServerState};
+use request_digest::RequestDigest;
 use store::{StoredDestination, StoredOperation};
 
 pub const MAX_APP_BYTES: usize = 8 * 1024 * 1024;
 const RECOVERY_FILE: &str = ".ryu-backup-recovery.json";
-
 pub fn now() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -50,18 +57,6 @@ struct Credentials {
     secret_access_key: String,
     session_token: Option<String>,
     recovery_key: String,
-}
-
-#[derive(Clone, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RestoreBackup {
-    pub destination_id: String,
-    pub backup_id: String,
-    pub idempotency_key: String,
-    /// Validate the catalog entry and return the recovery plan without creating
-    /// an operation, Space, or recovery directory.
-    #[serde(default)]
-    pub dry_run: bool,
 }
 
 fn scope_valid(scope: &BackupScope) -> Result<()> {
@@ -334,7 +329,7 @@ impl BackupService {
         scope: &BackupScope,
         action: &str,
         idempotency: &str,
-        request_hash: String,
+        request_hash: RequestDigest,
     ) -> Result<(BackupOperation, bool)> {
         scope_valid(scope)?;
         ensure!(
@@ -352,7 +347,7 @@ impl BackupService {
                     && v.operation.scope == *scope
             }) {
                 ensure!(
-                    entry.request_hash == request_hash && entry.operation.action == action,
+                    request_hash.matches(&entry.request_hash) && entry.operation.action == action,
                     "Idempotency key was already used for a different request"
                 );
                 return Ok((entry.operation.clone(), false));
@@ -389,7 +384,7 @@ impl BackupService {
             store.operations.push(StoredOperation {
                 operation: operation.clone(),
                 idempotency_key: idempotency.into(),
-                request_hash,
+                request_hash: request_hash.canonical,
             });
             Ok((operation, true))
         })
@@ -412,477 +407,4 @@ impl BackupService {
         })
         .await
     }
-
-    pub async fn create(
-        self: &Arc<Self>,
-        state: ServerState,
-        request: CreateBackup,
-        app_data: Option<Value>,
-    ) -> Result<BackupOperation> {
-        let (_, s3) = self.destination(&request.destination_id).await?;
-        let payload = app_data.map(|data| serde_json::to_vec(&data)).transpose()?;
-        ensure!(
-            payload
-                .as_ref()
-                .is_none_or(|data| data.len() <= MAX_APP_BYTES),
-            "App backup exceeds 8 MiB"
-        );
-        ensure!(
-            matches!(request.scope, BackupScope::App { .. }) == payload.is_some(),
-            "Backup payload does not match its scope"
-        );
-        let mut hasher = Sha256::new();
-        hasher.update(serde_json::to_vec(&request.scope)?);
-        if let Some(data) = &payload {
-            hasher.update(data);
-        }
-        let hash = hex::encode(hasher.finalize());
-        let (operation, fresh) = self
-            .begin(
-                &request.destination_id,
-                &request.scope,
-                "backup",
-                &request.idempotency_key,
-                hash,
-            )
-            .await?;
-        if !fresh {
-            return Ok(operation);
-        }
-        let service = self.clone();
-        let job = operation.clone();
-        tokio::spawn(async move {
-            let result: Result<BackupRecord> =
-                async {
-                    let _permit = service.work.acquire().await?;
-                    service
-                        .set_operation(&job.id, |job| job.status = "running".into())
-                        .await?;
-                    let stage = tempfile::Builder::new().prefix("ryu-backup-").tempdir()?;
-                    let archive = stage.path().join("snapshot.zip");
-                    service
-                        .snapshot(
-                            &state,
-                            &job.scope,
-                            archive.clone(),
-                            payload,
-                            s3.recovery_key(),
-                        )
-                        .await?;
-                    let encrypted = stage.path().join("snapshot.ryubak");
-                    let output = encrypted.clone();
-                    let key = *s3.recovery_key();
-                    tokio::task::spawn_blocking(move || {
-                        let input = File::open(archive)?;
-                        let length = input.metadata()?.len();
-                        encryption::encrypt(input, File::create(output)?, length, &key)
-                    })
-                    .await??;
-                    let file = encrypted.clone();
-                    let sha256 =
-                        tokio::task::spawn_blocking(move || encryption::sha256(File::open(file)?))
-                            .await??;
-                    let record = BackupRecord {
-                        version: 1,
-                        id: job.id.clone(),
-                        source_node_id: service.store.lock().await.node_id.clone(),
-                        scope: job.scope.clone(),
-                        created_at: job.created_at.clone(),
-                        bytes: std::fs::metadata(&encrypted)?.len(),
-                        sha256,
-                        object_key: s3.object_key(&job.id)?,
-                    };
-                    s3.upload(&encrypted, &record)
-                        .await
-                        .context("S3 upload failed; backup was not published")?;
-                    service
-                        .set_operation(&job.id, |op| op.backup = Some(record.clone()))
-                        .await?;
-                    // A completed backup remains recoverable if retention fails.
-                    if let Some(policy) =
-                        service.policies().await.into_iter().find(|p| {
-                            p.destination_id == job.destination_id && p.scope == job.scope
-                        })
-                    {
-                        let previous = s3.list(Some(&job.scope)).await.context(
-                            "Backup uploaded, but retention could not list earlier backups",
-                        )?;
-                        for old in retained_candidates(previous, &record.source_node_id)
-                            .into_iter()
-                            .skip(policy.retention_count)
-                        {
-                            s3.delete(&old).await.context(
-                                "Backup uploaded, but retention could not remove an older backup",
-                            )?;
-                        }
-                    }
-                    Ok(record)
-                }
-                .await;
-            let error = result.as_ref().err().map(safe_error);
-            let outcome = service
-                .set_operation(&job.id, |op| {
-                    op.completed_at = Some(now());
-                    op.status = if result.is_ok() {
-                        "completed"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    op.error = error;
-                    if let Ok(record) = result {
-                        op.backup = Some(record);
-                    }
-                })
-                .await;
-            if outcome.is_err() {
-                tracing::error!(operation_id = %job.id, "Could not persist backup completion");
-            } else {
-                tracing::info!(operation_id = %job.id, "Backup operation finished");
-            }
-        });
-        Ok(operation)
-    }
-
-    async fn snapshot(
-        &self,
-        state: &ServerState,
-        scope: &BackupScope,
-        output: PathBuf,
-        payload: Option<Vec<u8>>,
-        recovery_key: &[u8; 32],
-    ) -> Result<()> {
-        match scope {
-            BackupScope::Node => {
-                let root = self.root.clone();
-                let recovery = ryu_crypto::seal_backup_master_key(&ryu_crypto::FieldCipher::new(
-                    recovery_key,
-                ))?;
-                tokio::task::spawn_blocking(move || {
-                    ryu_backup::archive::snapshot_tree(&root, &output, node_excluded)?;
-                    let mut zip = zip::ZipWriter::new_append(
-                        std::fs::OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .open(output)?,
-                    )?;
-                    zip.start_file(
-                        RECOVERY_FILE,
-                        zip::write::FileOptions::default().unix_permissions(0o600),
-                    )?;
-                    serde_json::to_writer(
-                        &mut zip,
-                        &json!({ "version": 1, "sealedMasterKey": recovery }),
-                    )?;
-                    zip.finish()?.sync_all()?;
-                    Ok(())
-                })
-                .await?
-            }
-            BackupScope::Space { space_id } => {
-                state
-                    .spaces
-                    .export_backup(
-                        space_id,
-                        crate::server::spaces::DocFilter::unrestricted(),
-                        output,
-                    )
-                    .await
-            }
-            BackupScope::App { .. } => {
-                let payload = payload.context("App snapshot payload is required")?;
-                tokio::task::spawn_blocking(move || {
-                    let mut zip = zip::ZipWriter::new(File::create(output)?);
-                    zip.start_file(
-                        "app.json",
-                        zip::write::FileOptions::default()
-                            .compression_method(zip::CompressionMethod::Deflated)
-                            .unix_permissions(0o600),
-                    )?;
-                    zip.write_all(&payload)?;
-                    zip.finish()?.sync_all()?;
-                    Ok(())
-                })
-                .await?
-            }
-        }
-    }
-
-    pub async fn restore(
-        self: &Arc<Self>,
-        state: ServerState,
-        request: RestoreBackup,
-        owner: crate::server::spaces::DocOwner,
-        app_scope: Option<&BackupScope>,
-    ) -> Result<BackupOperation> {
-        let (_, s3) = self.destination(&request.destination_id).await?;
-        let record = s3
-            .record(&request.backup_id)
-            .await
-            .context("Unable to read backup; check the recovery key and S3 permissions")?;
-        ensure!(
-            !matches!(record.scope, BackupScope::App { .. }),
-            "Apps restore their own snapshots through the app backup primitive"
-        );
-        ensure!(
-            app_scope.is_none_or(|scope| scope == &record.scope),
-            "Backup does not belong to this app and tenant"
-        );
-        if request.dry_run {
-            let would_create = match &record.scope {
-                BackupScope::Node => "recovery_directory",
-                BackupScope::Space { .. } => "private_space",
-                BackupScope::App { .. } => "app_snapshot",
-            };
-            return Ok(BackupOperation {
-                id: format!("dryrun_{}", uuid::Uuid::new_v4()),
-                destination_id: request.destination_id,
-                scope: record.scope.clone(),
-                action: "restore".to_owned(),
-                status: "dry_run".to_owned(),
-                created_at: now(),
-                completed_at: Some(now()),
-                backup: Some(record.clone()),
-                error: None,
-                result: Some(json!({
-                    "dryRun": true,
-                    "validation": "catalog",
-                    "wouldCreate": would_create,
-                    "originalsPreserved": true,
-                    "writes": [],
-                    "note": "The backup catalog entry is valid. Restore will verify the encrypted archive and checksum when queued."
-                })),
-            });
-        }
-        let (operation, fresh) = self
-            .begin(
-                &request.destination_id,
-                &record.scope,
-                "restore",
-                &request.idempotency_key,
-                request.backup_id.clone(),
-            )
-            .await?;
-        if !fresh {
-            return Ok(operation);
-        }
-        let service = self.clone();
-        let job = operation.clone();
-        tokio::spawn(async move {
-            let result: Result<Value> = async {
-                let _permit = service.work.acquire().await?;
-                service.set_operation(&job.id, |op| op.status = "running".into()).await?;
-                let stage = tempfile::Builder::new().prefix("ryu-recovery-").tempdir()?;
-                let encrypted = stage.path().join("snapshot.ryubak");
-                s3.download(&record, &encrypted).await.context("Backup download or checksum verification failed")?;
-                let archive = stage.path().join("snapshot.zip");
-                let output = archive.clone();
-                let key = *s3.recovery_key();
-                tokio::task::spawn_blocking(move || encryption::decrypt(File::open(encrypted)?, File::create(output)?, &key)).await??;
-                match &record.scope {
-                    BackupScope::Space { .. } => {
-                        let id = state.spaces.restore_backup(archive, owner, None).await?;
-                        // Index recovery is visible separately from successful
-                        // source recovery; a missing model never loses the data.
-                        let index_result = state.spaces.reindex_all().await;
-                        Ok(json!({ "spaceId": id, "needsReindex": index_result.is_err() }))
-                    }
-                    BackupScope::Node => {
-                        let recovery_parent = service.root.join("backups/recovered");
-                        ryu_backup::archive::private_directory(&recovery_parent)?;
-                        let destination = recovery_parent.join(&job.id);
-                        let path = destination.clone();
-                        tokio::task::spawn_blocking(move || {
-                            ryu_backup::archive::restore_tree(&archive, &path)?;
-                            let recovery: Value = serde_json::from_slice(&std::fs::read(path.join(RECOVERY_FILE))?)?;
-                            let sealed = recovery.get("sealedMasterKey").and_then(Value::as_str).context("Backup is missing its master recovery key")?;
-                            ensure!(ryu_crypto::FieldCipher::is_sealed(sealed), "Invalid master recovery key");
-                            let master = ryu_crypto::FieldCipher::new(&key).open(sealed)?;
-                            encryption::parse_key(&master)?;
-                            let mut key_file = tempfile::NamedTempFile::new_in(&path)?;
-                            key_file.write_all(master.as_bytes())?;
-                            key_file.as_file().sync_all()?;
-                            key_file.persist(path.join("master.key"))?;
-                            Ok::<_, anyhow::Error>(())
-                        }).await??;
-                        Ok(json!({ "recoveryPath": destination, "restartRequired": true, "keychainMode": "off" }))
-                    }
-                    BackupScope::App { .. } => tokio::task::spawn_blocking(move || {
-                        let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
-                        let mut entry = zip.by_name("app.json")?;
-                        ensure!(entry.size() <= MAX_APP_BYTES as u64, "App snapshot exceeds 8 MiB");
-                        let mut bytes = Vec::new();
-                        (&mut entry).take(MAX_APP_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-                        ensure!(bytes.len() <= MAX_APP_BYTES, "App snapshot exceeds 8 MiB");
-                        Ok(serde_json::from_slice::<Value>(&bytes)?)
-                    }).await?,
-                }
-            }.await;
-            let error = result.as_ref().err().map(safe_error);
-            if service
-                .set_operation(&job.id, |op| {
-                    op.completed_at = Some(now());
-                    op.status = if result.is_ok() {
-                        "completed"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    op.error = error;
-                    op.backup = Some(record);
-                    if let Ok(value) = result {
-                        op.result = Some(value);
-                    }
-                })
-                .await
-                .is_err()
-            {
-                tracing::error!(operation_id = %job.id, "Could not persist restore completion");
-            }
-        });
-        Ok(operation)
-    }
-
-    /// Returns the app's own data directly, without copying plaintext payloads
-    /// into node job history or giving the app a filesystem/S3 credential seam.
-    pub async fn restore_app(
-        &self,
-        destination: &str,
-        id: &str,
-        scope: &BackupScope,
-    ) -> Result<Value> {
-        let _permit = self.work.acquire().await?;
-        let (_, s3) = self.destination(destination).await?;
-        let record = s3.record(id).await.context("App backup is unavailable")?;
-        ensure!(
-            matches!(scope, BackupScope::App { .. }) && &record.scope == scope,
-            "Backup does not belong to this app and tenant"
-        );
-        let stage = tempfile::Builder::new()
-            .prefix("ryu-app-recovery-")
-            .tempdir()?;
-        let encrypted = stage.path().join("snapshot.ryubak");
-        s3.download(&record, &encrypted)
-            .await
-            .context("App backup download verification failed")?;
-        let key = *s3.recovery_key();
-        tokio::task::spawn_blocking(move || {
-            let mut archive = tempfile::tempfile()?;
-            encryption::decrypt(File::open(encrypted)?, &mut archive, &key)?;
-            let mut zip = zip::ZipArchive::new(archive)?;
-            let mut entry = zip.by_name("app.json")?;
-            ensure!(
-                entry.size() <= MAX_APP_BYTES as u64,
-                "App backup exceeds 8 MiB"
-            );
-            let mut bytes = Vec::new();
-            (&mut entry)
-                .take(MAX_APP_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= MAX_APP_BYTES, "App backup exceeds 8 MiB");
-            let value = serde_json::from_slice(&bytes)?;
-            drop(stage);
-            Ok(value)
-        })
-        .await?
-    }
-}
-
-fn node_excluded(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default();
-    crate::data_path::is_backup_excluded(path)
-        || (path.components().count() == 1
-            && matches!(
-                name,
-                "backups"
-                    | "cache"
-                    | "caches"
-                    | "logs"
-                    | "tmp"
-                    | "run"
-                    | "node_modules"
-                    | "venvs"
-                    | "engines"
-                    | "bin"
-                    | "master.key"
-                    | "memory.key"
-                    | RECOVERY_FILE
-            ))
-        || matches!(name, "node_modules" | ".venv" | "venv" | "__pycache__")
-        || name.ends_with(".pid")
-        || name.ends_with(".sock")
-        || name.ends_with(".part")
-}
-
-fn retained_candidates(records: Vec<BackupRecord>, source_node_id: &str) -> Vec<BackupRecord> {
-    records
-        .into_iter()
-        .filter(|record| !source_node_id.is_empty() && record.source_node_id == source_node_id)
-        .collect()
-}
-
-/// Node policies run with the operator-authorized node scope, not a stored user
-/// JWT. Disabling/removing the policy prevents future runs; minute claims persist
-/// before work is queued so a restart cannot replay the same cron tick.
-pub fn start_scheduler(state: ServerState) {
-    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-        loop {
-            interval.tick().await;
-            let Ok(service) = global().await else {
-                tracing::error!("Backup settings could not be loaded");
-                continue;
-            };
-            let time = Utc::now()
-                .with_second(0)
-                .and_then(|v| v.with_nanosecond(0))
-                .expect("valid minute");
-            let minute = time.to_rfc3339();
-            let due = service
-                .update(|store| {
-                    let mut due = Vec::new();
-                    for policy in &mut store.policies {
-                        if policy.enabled
-                            && policy.last_attempt_at.as_deref() != Some(&minute)
-                            && CronSchedule::parse(&policy.schedule)
-                                .is_ok_and(|cron| cron.matches(time))
-                        {
-                            policy.last_attempt_at = Some(minute.clone());
-                            due.push(policy.clone());
-                        }
-                    }
-                    Ok(due)
-                })
-                .await;
-            let Ok(due) = due else {
-                tracing::error!("Could not persist backup schedule tick");
-                continue;
-            };
-            for policy in due {
-                let key = format!("schedule:{}:{}", policy.id, time.timestamp());
-                if service
-                    .create(
-                        state.clone(),
-                        CreateBackup {
-                            destination_id: policy.destination_id,
-                            scope: policy.scope,
-                            idempotency_key: key,
-                        },
-                        None,
-                    )
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(policy_id = %policy.id, "Scheduled backup could not be queued");
-                }
-            }
-        }
-    });
 }

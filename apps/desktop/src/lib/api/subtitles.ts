@@ -1,6 +1,6 @@
 // apps/desktop/src/lib/api/subtitles.ts
 //
-// Typed client for the Subtitles API (`/api/subtitles/*`) — the `public_mount` Core
+// Typed client for the Subtitles API (`/api/subtitles/*`), the `public_mount` Core
 // serves on behalf of the `ryu-subtitles` sidecar. Field names stay snake_case to
 // match the sidecar's serde shapes exactly; the desktop never renames them, because
 // the companion frame reads the same JSON on the other side of the bridge.
@@ -18,6 +18,9 @@
 
 import {
 	type AppRequestMethod,
+	type AppRequestValue,
+	type AppResponseValue,
+	type MountedAppPathInput,
 	requestValidatedMountedApp,
 	resolveMountedAppPath,
 	validateMountedAppRequest,
@@ -30,7 +33,7 @@ import { type ApiTarget, apiUrl, requestHeaders } from "./client.ts";
 const SUBTITLES_MOUNT = "/api/subtitles";
 
 /** Methods the forwarder will issue. A closed set, mirroring `SUBTITLES_METHODS` in
- *  `@ryu/app-host/rpc` — the sidecar's router serves no others. */
+ *  `@ryu/app-host/rpc`, the sidecar's router serves no others. */
 const ALLOWED_METHODS: ReadonlySet<AppRequestMethod> = new Set([
 	"GET",
 	"POST",
@@ -47,7 +50,7 @@ export type SubtitlesMethod = "DELETE" | "GET" | "POST" | "PUT";
 
 export interface SubtitlesRequestInput {
 	/** JSON body. Omit for GET/DELETE. */
-	body?: unknown;
+	body?: AppRequestValue;
 	/** Defaults to `"GET"`. */
 	method?: SubtitlesMethod;
 	/** Path RELATIVE to `/api/subtitles`, leading slash included, query string and
@@ -59,7 +62,7 @@ export interface SubtitlesRequestInput {
  * Validate a frame-supplied sub-path and return the full node path, or `null` when it
  * is not a path under the Subtitles mount.
  *
- * Exported so it can be tested directly — this is the check that decides whether a
+ * Exported so it can be tested directly, this is the check that decides whether a
  * capability-gated forwarder is a forwarder or an SSRF hole, and it should not be
  * reachable only through a React component.
  *
@@ -70,16 +73,16 @@ export interface SubtitlesRequestInput {
  * others do not; and anything that does not RESOLVE to a path under the mount.
  *
  * The last check is a PARSER, not a `..` pattern, and that is the load-bearing
- * detail. `fetch` does not read the string — it reads the WHATWG URL parser's output,
+ * detail. `fetch` does not read the string, it reads the WHATWG URL parser's output,
  * which treats `%2e%2e`, `%2E%2E`, `.%2e` and `%2e.` as double-dot segments and
  * collapses them. A literal-`..` blocklist therefore lets `/%2e%2e/settings` through
  * as `/api/settings`, with the host's node bearer attached (this is exactly the bug
  * the Outpost forwarder shipped and was fixed for). So: resolve with the same parser
- * `fetch` will use, assert containment, and return the NORMALIZED path — never the
- * frame's raw string — so the host and the parser cannot disagree about what was
+ * `fetch` will use, assert containment, and return the NORMALIZED path, never the
+ * frame's raw string, so the host and the parser cannot disagree about what was
  * requested.
  */
-export function resolveSubtitlesPath(path: unknown): null | string {
+export function resolveSubtitlesPath(path: MountedAppPathInput): null | string {
 	return resolveMountedAppPath(SUBTITLES_MOUNT, path);
 }
 
@@ -93,7 +96,7 @@ function isDownloadPath(path: string): boolean {
 /**
  * Forward one companion call to the Subtitles sidecar through Core.
  *
- * Resolves with the parsed JSON body — except for `/jobs/:id/download`, which resolves
+ * Resolves with the parsed JSON body, except for `/jobs/:id/download`, which resolves
  * with the subtitle file's TEXT, because that route answers `application/x-subrip` or
  * `text/vtt`. The shared `request` helper throws on a non-JSON 200 (it reads that as
  * an SPA fallback, which for every other endpoint it is), so the download route takes
@@ -106,7 +109,7 @@ function isDownloadPath(path: string): boolean {
 export async function subtitlesRequest(
 	target: ApiTarget,
 	input: SubtitlesRequestInput
-): Promise<unknown> {
+): Promise<AppResponseValue> {
 	const validated = validateMountedAppRequest(input, {
 		allowedMethods: ALLOWED_METHODS,
 		invalidMethodMessage: (method) =>

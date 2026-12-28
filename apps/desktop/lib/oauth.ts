@@ -1,8 +1,16 @@
+import type { DeviceSurface } from "@ryu/auth/lib/device-limits";
+import { z } from "zod";
 import { FRONTEND_URL } from "@/lib/app-urls.ts";
 import { addAccount } from "@/lib/auth-client.ts";
+import { isTauriReady } from "@/src/lib/tauri-ready.ts";
+import {
+	DeviceLimitReachedError,
+	deviceCodeScope,
+	deviceLimitSignInMessage,
+} from "./device-limit-error.ts";
 import { localizeDevVerificationUrl } from "./device-verification-url.ts";
 
-// Device Authorization Grant (RFC 8628) run DIRECTLY against Better Auth — no
+// Device Authorization Grant (RFC 8628) run DIRECTLY against Better Auth, no
 // Core broker. Sign-in must work with no local node running (desktop dev) and
 // with no hosted "shell Core" (webapp), so the browser/webview talks to the
 // auth backend itself, exactly like apps/extension/lib/oauth.ts. Core is only
@@ -20,6 +28,21 @@ const LOCAL_FRONTEND_CONFIGURED =
 	FRONTEND_URL.includes("127.0.0.1") ||
 	FRONTEND_URL.includes("[::1]");
 
+/** Message for the poll's own deadline, so callers can tell it from a refusal. */
+export const SIGN_IN_TIMED_OUT_MESSAGE = "Login timed out";
+
+/**
+ * The surface this build declares on its device-code request: the hosted
+ * webapp build declares `web`, the Tauri desktop app `desktop`. The extension
+ * dashboard shares this module with no Tauri bridge and declares nothing.
+ */
+function declaredDeviceCodeSurface(): DeviceSurface | null {
+	if (import.meta.env.VITE_RYU_SURFACE === "webapp") {
+		return "web";
+	}
+	return isTauriReady() ? "desktop" : null;
+}
+
 /**
  * Normalize a device-auth URL at the final browser-open boundary as well as
  * when parsing the server response. This protects alternate account-startup
@@ -29,7 +52,7 @@ export function localizeVerificationUrl(rawUrl: string): string {
 	return localizeDevVerificationUrl(
 		rawUrl,
 		FRONTEND_URL,
-		import.meta.env.DEV || LOCAL_FRONTEND_CONFIGURED
+		Boolean(import.meta.env.DEV) || LOCAL_FRONTEND_CONFIGURED
 	);
 }
 
@@ -44,6 +67,19 @@ export interface DeviceAuthInfo {
 	verificationUri: string;
 	verificationUriComplete: string;
 }
+
+const deviceCodeResponseSchema = z.object({
+	device_code: z.string().min(1),
+	user_code: z.string().min(1),
+	verification_uri: z.string().optional().catch(undefined),
+	verification_uri_complete: z.string().optional().catch(undefined),
+	interval: z.number().optional().catch(undefined),
+	expires_in: z.number().optional().catch(undefined),
+});
+const deviceTokenResponseSchema = z.object({
+	access_token: z.string().optional().catch(undefined),
+	error: z.string().optional().catch(undefined),
+});
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,7 +101,7 @@ export async function startDeviceAuth(
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({
 			client_id: DEVICE_CLIENT_ID,
-			scope: OAUTH_SCOPES,
+			scope: deviceCodeScope(OAUTH_SCOPES, declaredDeviceCodeSurface()),
 		}),
 	});
 	if (!res.ok) {
@@ -73,23 +109,19 @@ export async function startDeviceAuth(
 		throw new Error(`Device code request failed (${res.status}): ${text}`);
 	}
 
-	const data = (await res.json()) as Record<string, unknown>;
-	const deviceCode =
-		typeof data.device_code === "string" ? data.device_code : "";
-	const userCode = typeof data.user_code === "string" ? data.user_code : "";
-	if (!(deviceCode && userCode)) {
+	const result = deviceCodeResponseSchema.safeParse(await res.json());
+	if (!result.success) {
 		throw new Error("Malformed device code response");
 	}
+	const data = result.data;
+	const deviceCode = data.device_code;
+	const userCode = data.user_code;
 
 	const verificationUri = localizeVerificationUrl(
-		typeof data.verification_uri === "string"
-			? data.verification_uri
-			: `${base}/device`
+		data.verification_uri ?? `${base}/device`
 	);
 	let verificationUriComplete = localizeVerificationUrl(
-		typeof data.verification_uri_complete === "string"
-			? data.verification_uri_complete
-			: verificationUri
+		data.verification_uri_complete ?? verificationUri
 	);
 	if (returnTo) {
 		const sep = verificationUriComplete.includes("?") ? "&" : "?";
@@ -102,12 +134,8 @@ export async function startDeviceAuth(
 		verificationUriComplete,
 		deviceCode,
 		backendUrl: base,
-		interval:
-			typeof data.interval === "number" ? data.interval : DEFAULT_INTERVAL_SECS,
-		expiresIn:
-			typeof data.expires_in === "number"
-				? data.expires_in
-				: DEFAULT_EXPIRES_SECS,
+		interval: data.interval ?? DEFAULT_INTERVAL_SECS,
+		expiresIn: data.expires_in ?? DEFAULT_EXPIRES_SECS,
 	};
 }
 
@@ -136,7 +164,8 @@ export function pollAuthStatus(
 				return;
 			}
 
-			let data: Record<string, unknown>;
+			let data: z.output<typeof deviceTokenResponseSchema>;
+			let body: unknown;
 			try {
 				// This Better Auth deployment enforces application/json on every auth
 				// route (form-urlencoded → 415), so the RFC 8628 token request goes as
@@ -150,21 +179,22 @@ export function pollAuthStatus(
 						client_id: DEVICE_CLIENT_ID,
 					}),
 				});
-				data = (await res.json()) as Record<string, unknown>;
+				body = await res.json();
+				data = deviceTokenResponseSchema.parse(body);
 			} catch {
-				// Transient network error — keep polling until the deadline.
+				// Transient network error: keep polling until the deadline.
 				continue;
 			}
 
 			const token = data.access_token;
-			if (typeof token === "string" && token) {
+			if (token) {
 				if (!cancelled) {
 					onSuccess(token);
 				}
 				return;
 			}
 
-			const error = typeof data.error === "string" ? data.error : null;
+			const error = data.error;
 			if (error === "authorization_pending") {
 				continue;
 			}
@@ -186,6 +216,12 @@ export function pollAuthStatus(
 				}
 				return;
 			}
+			if (deviceLimitSignInMessage(body)) {
+				if (!cancelled) {
+					onError(new DeviceLimitReachedError(body));
+				}
+				return;
+			}
 			if (error) {
 				if (!cancelled) {
 					onError(new Error(`Sign-in failed: ${error}`));
@@ -194,7 +230,7 @@ export function pollAuthStatus(
 			}
 		}
 		if (!cancelled) {
-			onError(new Error("Login timed out"));
+			onError(new Error(SIGN_IN_TIMED_OUT_MESSAGE));
 		}
 	})();
 
@@ -253,7 +289,7 @@ export function addAccountViaDeviceAuth(
 				handlers.onError
 			);
 		})
-		.catch((err: unknown) => {
+		.catch((err) => {
 			if (!cancelled) {
 				handlers.onError(
 					err instanceof Error ? err : new Error("Failed to start sign-in")

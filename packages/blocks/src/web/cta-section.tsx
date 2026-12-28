@@ -9,10 +9,10 @@ import { SectionTitle } from "./section-title.tsx";
 import { StaggerLines } from "./stagger-lines.tsx";
 
 /**
- * Six other pages close with this block (`/products`, `/compare`, `/for`,
- * `/benchmark`, `/subscriptions`, `/community`), so the DEFAULT copy has to
- * read correctly on all of them. The landing page's own pitch — the paperwork,
- * the funding — is passed in as props rather than baked in here, or it leaks
+ * Five other pages close with this block (`/products`, `/compare`, `/for`,
+ * `/subscriptions`, `/community`), so the DEFAULT copy has to
+ * read correctly on all of them. The landing page's own pitch, the paperwork,
+ * the funding, is passed in as props rather than baked in here, or it leaks
  * onto pages where it makes no sense.
  */
 export default function CtaSection({
@@ -39,7 +39,7 @@ export default function CtaSection({
 				</StaggerLines>
 				<div className="mt-8 flex flex-wrap items-center gap-3">
 					<a
-						className={cn(buttonVariants({ variant: "default" }))}
+						className={cn(buttonVariants({ variant: "mono" }))}
 						href={primaryHref}
 						rel={
 							primaryHref.startsWith("http") ? "noopener noreferrer" : undefined

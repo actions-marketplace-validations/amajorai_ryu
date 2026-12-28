@@ -1,6 +1,8 @@
-import { Button } from "@ryu/ui/components/button";
-import { cn } from "@ryu/ui/lib/utils";
-import { Maximize2, Plus } from "lucide-react";
+import { ArrowExpand01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import type { DbColumn, DbRow } from "@/src/lib/realtime/yjs-database.ts";
 import { CellValue } from "./cell-display.tsx";
 
@@ -8,7 +10,7 @@ import { CellValue } from "./cell-display.tsx";
 const MAX_LIST_PROPERTIES = 3;
 
 /**
- * A Notion-style list: one compact row per record — the first column as a title,
+ * A Notion-style list: one compact row per record, the first column as a title,
  * a few property chips trailing, and an open affordance. The lightest-weight view;
  * good for reading and jumping into row pages.
  */
@@ -23,8 +25,9 @@ export function ListView({
 	rows: DbRow[];
 	readOnly: boolean;
 	onOpenRow: (row: DbRow) => void;
-	createRow: (values?: Record<string, unknown>) => void;
+	createRow: (values?: DbRow) => void;
 }) {
+	const tl = useLiteralMessages();
 	const [titleColumn, ...rest] = columns;
 	const chipColumns = rest
 		.filter((column) => column.cell.variant !== "long-text")
@@ -32,21 +35,24 @@ export function ListView({
 
 	return (
 		<div className="scroll-fade h-full overflow-y-auto p-4">
-			<div className="mx-auto flex max-w-3xl flex-col divide-y rounded-lg border">
+			<div className="mx-auto flex max-w-3xl flex-col rounded-xl bg-muted/40 p-1">
 				{rows.map((row) => {
 					const titleValue = titleColumn ? row[titleColumn.id] : undefined;
 					const title =
 						titleValue == null || titleValue === ""
-							? "Untitled"
+							? tl("Untitled")
 							: String(titleValue);
 					return (
 						<button
-							className="group flex items-center gap-3 px-3 py-2 text-left hover:bg-muted/50"
+							className="group flex items-center gap-3 rounded-lg px-3 py-2 text-start hover:bg-foreground/5"
 							key={row.__id}
 							onClick={() => onOpenRow(row)}
 							type="button"
 						>
-							<span className="min-w-0 flex-1 truncate font-medium text-sm">
+							<span
+								className="min-w-0 flex-1 truncate font-medium text-sm"
+								title={title}
+							>
 								{title}
 							</span>
 							<div className="flex shrink-0 items-center gap-2">
@@ -58,10 +64,11 @@ export function ListView({
 									/>
 								))}
 							</div>
-							<Maximize2
+							<HugeiconsIcon
 								className={cn(
 									"size-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100"
 								)}
+								icon={ArrowExpand01Icon}
 							/>
 						</button>
 					);
@@ -75,12 +82,12 @@ export function ListView({
 			{!readOnly && (
 				<div className="mx-auto mt-2 max-w-3xl">
 					<Button
-						className="justify-start text-muted-foreground"
+						className="justify-start"
 						onClick={() => createRow()}
 						size="sm"
-						variant="ghost"
+						variant="ghost-muted"
 					>
-						<Plus className="size-3.5" />
+						<HugeiconsIcon className="size-3.5" icon={PlusSignIcon} />
 						New row
 					</Button>
 				</div>

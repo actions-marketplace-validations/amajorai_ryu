@@ -1,22 +1,54 @@
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Separator } from "@ryu/ui/components/separator";
-import { Spinner } from "@ryu/ui/components/spinner";
+import { ComputerIcon, Delete02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { activeLocale, formatRelativeTime } from "@ryu/i18n/lite";
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@ryu/ui/components/alert-dialog.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
-import { Monitor, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { sileo } from "sileo";
 import { settingsApi } from "../utils/api-client.ts";
+import {
+	fetchDeviceLimitSummary,
+	occupiedDeviceLimits,
+	sessionSurface,
+} from "../utils/device-limits-api.ts";
+import { localizedDeviceSurfaceLabel } from "../utils/device-surface-labels.ts";
+import {
+	SETTINGS_ROW_REVEAL_CLASS,
+	SettingsGroup,
+	SettingsItem,
+	SettingsSection,
+} from "./shared/settings-rows.tsx";
 
 export function SessionsTab() {
 	const queryClient = useQueryClient();
+	const tl = useLiteralMessages();
+	const locale = useOptionalI18n()?.locale ?? activeLocale();
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["sessions"],
 		queryFn: settingsApi.sessions.list,
 		staleTime: 5 * 60 * 1000, // 5 minutes
 	});
+
+	// Shares the "sessions" key prefix, so a revoke refreshes the counts too.
+	const { data: deviceLimits } = useQuery({
+		queryKey: ["sessions", "device-limits"],
+		queryFn: fetchDeviceLimitSummary,
+		staleTime: 5 * 60 * 1000,
+	});
+	const occupiedLimits = occupiedDeviceLimits(deviceLimits);
 
 	const revokeMutation = useMutation({
 		mutationFn: settingsApi.sessions.revoke,
@@ -37,31 +69,26 @@ export function SessionsTab() {
 	});
 
 	const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
+	const [pendingRevoke, setPendingRevoke] = useState<{
+		id: string;
+		label: string;
+	} | null>(null);
 
 	if (isLoading) {
-		return (
-			<div className="flex items-center justify-center py-8">
-				<Spinner className="size-5" />
-			</div>
-		);
+		return <SkeletonRows label="Loading sessions" />;
 	}
 
 	const sessions = data?.sessions ?? [];
 
 	return (
-		<div className="space-y-4">
-			<div className="flex items-center justify-between">
-				<div>
-					<h3 className="font-medium text-sm">Sessions &amp; devices</h3>
-					<p className="mt-0.5 text-muted-foreground text-xs">
-						Manage where you're signed in and revoke devices you don't
-						recognize.
-					</p>
-				</div>
-				{sessions.length > 1 &&
+		<div>
+			<SettingsSection
+				caption="Revoke any device you don't recognize."
+				headerAction={
+					sessions.length > 1 &&
 					(confirmRevokeAll ? (
-						<div className="flex items-center gap-2">
-							<span className="text-muted-foreground text-xs">
+						<div className="flex flex-wrap items-center justify-end gap-2">
+							<span className="text-detail text-muted-foreground">
 								Revoke all other sessions?
 							</span>
 							<Button
@@ -91,66 +118,139 @@ export function SessionsTab() {
 						>
 							Revoke all others
 						</Button>
-					))}
-			</div>
-
-			<Separator />
-
-			<div className="space-y-2">
-				{sessions.length === 0 && (
-					<p className="py-4 text-center text-muted-foreground text-sm">
-						No active sessions.
+					))
+				}
+				title="Active sessions"
+			>
+				{occupiedLimits.length > 0 && (
+					<p
+						className="pb-2 text-detail text-muted-foreground"
+						data-testid="device-limit-usage"
+					>
+						{occupiedLimits
+							.map((usage) =>
+								tl("{surfaceLabel}: {count} of {limit}", {
+									count: usage.count,
+									limit: usage.limit,
+									surfaceLabel: localizedDeviceSurfaceLabel(tl, usage.surface),
+								})
+							)
+							.join(" · ")}
 					</p>
 				)}
-				{sessions.map((session) => {
-					// Heuristic: the current session is the one whose userId matches and is the most recently used
-					// We identify it by checking the stored bearer token against session IDs isn't possible,
-					// so we mark the first/most-recent one as current.
-					const isCurrent = session.id === sessions[0]?.id;
+				{sessions.length === 0 ? (
+					<p className="py-3 text-muted-foreground text-sm">
+						No active sessions.
+					</p>
+				) : (
+					<SettingsGroup>
+						{sessions.map((session) => {
+							const isCurrent = session.isCurrent === true;
+							const surface = sessionSurface(session);
 
-					return (
-						<div
-							className="flex items-center gap-3 rounded-lg border p-3"
-							key={session.id}
-						>
-							<Monitor className="size-4 shrink-0 text-muted-foreground" />
-							<div className="min-w-0 flex-1">
-								<div className="flex items-center gap-2">
-									<p className="truncate font-medium text-sm">
-										{session.userAgent
-											? parseUserAgent(session.userAgent)
-											: "Unknown device"}
-									</p>
-									{isCurrent && (
-										<Badge className="shrink-0 text-xs" variant="secondary">
-											This device
-										</Badge>
-									)}
+							return (
+								// A block wrapper, not `display: contents`: the flush group
+								// draws its hairlines on its direct children, and a
+								// `contents` box paints no border.
+								<div data-testid="session-row" key={session.id}>
+									<SettingsItem
+										actions={
+											isCurrent ? null : (
+												<Button
+													aria-label="Revoke session"
+													className={SETTINGS_ROW_REVEAL_CLASS}
+													disabled={revokeMutation.isPending}
+													onClick={() =>
+														setPendingRevoke({
+															id: session.id,
+															label: session.userAgent
+																? parseUserAgent(session.userAgent)
+																: "Unknown device",
+														})
+													}
+													size="icon-sm"
+													variant="ghost-muted"
+												>
+													<HugeiconsIcon icon={Delete02Icon} size={16} />
+												</Button>
+											)
+										}
+										description={
+											<>
+												{surface &&
+													`${localizedDeviceSurfaceLabel(tl, surface)} · `}
+												{session.ipAddress && `${session.ipAddress} · `}
+												{tl("Created {relativeTime}", {
+													relativeTime: formatRelativeTime(
+														locale,
+														new Date(session.createdAt)
+													),
+												})}
+											</>
+										}
+										title={
+											<span className="flex min-w-0 items-center gap-2">
+												<HugeiconsIcon
+													className="shrink-0 text-muted-foreground"
+													icon={ComputerIcon}
+													size={16}
+												/>
+												<span className="truncate">
+													{session.userAgent
+														? parseUserAgent(session.userAgent)
+														: "Unknown device"}
+												</span>
+												{isCurrent && (
+													<span className="shrink-0 font-normal text-detail text-muted-foreground">
+														This device
+													</span>
+												)}
+											</span>
+										}
+									/>
 								</div>
-								<p className="text-muted-foreground text-xs">
-									{session.ipAddress && `${session.ipAddress} · `}
-									Created{" "}
-									{formatDistanceToNow(new Date(session.createdAt), {
-										addSuffix: true,
-									})}
-								</p>
-							</div>
-							{!isCurrent && (
-								<Button
-									aria-label="Revoke session"
-									className="size-8 shrink-0 text-muted-foreground hover:text-status-destructive"
-									disabled={revokeMutation.isPending}
-									onClick={() => revokeMutation.mutate(session.id)}
-									size="icon"
-									variant="ghost"
-								>
-									<Trash2 className="size-4" />
-								</Button>
-							)}
-						</div>
-					);
-				})}
-			</div>
+							);
+						})}
+					</SettingsGroup>
+				)}
+			</SettingsSection>
+			<AlertDialog
+				onOpenChange={(open) => {
+					if (!open) {
+						setPendingRevoke(null);
+					}
+				}}
+				open={pendingRevoke !== null}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>Revoke this session?</AlertDialogTitle>
+						<AlertDialogDescription>
+							{pendingRevoke
+								? tl(
+										"{deviceLabel} will be signed out and must sign in again to use your account.",
+										{ deviceLabel: pendingRevoke.label }
+									)
+								: ""}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>Cancel</AlertDialogCancel>
+						<AlertDialogAction
+							disabled={revokeMutation.isPending}
+							onClick={() => {
+								if (pendingRevoke) {
+									revokeMutation.mutate(pendingRevoke.id);
+								}
+								setPendingRevoke(null);
+							}}
+							variant="destructive"
+						>
+							Revoke session
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }

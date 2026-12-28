@@ -5,13 +5,14 @@
 // Token badges double as filter chips; the size badge shows a friendly tier (or
 // the raw param count) with the literal value on hover; the chip bar shows the
 // active token/org filters with a one-click remove. Each badge carries an icon and
-// a real (@ryu/ui) Tooltip — never a native `title` — so hovers match the rest of
+// a real (@ryu/ui) Tooltip (never a native `title`) so hovers match the rest of
 // the app. Badges are background-only (no border). Desktop re-exports this module
 // so its Models section keeps its import path stable.
 
 import {
 	AiBrain01Icon,
 	AiNetworkIcon,
+	ArrowRight02Icon,
 	AudioWave01Icon,
 	BookOpen01Icon,
 	BubbleChatIcon,
@@ -43,6 +44,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
 import {
 	Tooltip,
 	TooltipContent,
@@ -61,46 +64,48 @@ import {
 } from "../friendly.ts";
 
 const BASE_CHIP =
-	"inline-flex h-5 w-fit shrink-0 items-center gap-1 rounded-3xl px-2 py-0.5 font-medium text-[11px] whitespace-nowrap transition-colors";
+	"inline-flex h-5 w-fit shrink-0 items-center gap-1 rounded-3xl px-2 py-0.5 font-medium text-xs whitespace-nowrap transition-colors";
 
-/** Subtle, theme-aware background per badge tone (no border — fill only). */
-const TONE_CLASS: Record<BadgeTone, string> = {
+/** Subtle, theme-aware background per badge tone (no border, fill only). */
+const TONE_CLASS = {
 	neutral: "bg-foreground/8 text-foreground/80",
 	blue: "bg-info/12 text-status-info dark:text-status-info",
-	violet: "bg-violet-500/12 text-violet-600 dark:text-violet-400",
+	violet: "bg-primary/12 text-primary",
 	amber: "bg-warning/12 text-status-warning dark:text-status-warning",
 	rose: "bg-destructive/12 text-status-destructive dark:text-status-destructive",
 	emerald: "bg-success/12 text-status-success dark:text-status-success",
-};
+} satisfies Record<BadgeTone, string>;
 
 /** Token id → icon. Falls back to a tag icon via {@link tokenIcon}. */
-const TOKEN_ICON: Record<string, IconSvgElement> = {
-	instruct: Message01Icon,
-	chat: BubbleChatIcon,
-	base: BookOpen01Icon,
-	reasoning: AiBrain01Icon,
-	r1: IdeaIcon,
-	cot: Route01Icon,
-	mtp: FlashIcon,
-	uncensored: SquareUnlock01Icon,
-	qat: SparklesIcon,
-	finetuned: Settings01Icon,
-	distilled: DistributionIcon,
-	merged: GitMergeIcon,
-	vision: ViewIcon,
-	coder: SourceCodeIcon,
-	math: Calculator01Icon,
-	moe: AiNetworkIcon,
-	precision: Target01Icon,
-	gguf: Package01Icon,
-	format: File01Icon,
-	preview: TestTube01Icon,
-	longcontext: TextWrapIcon,
-};
+const TOKEN_ICON = new Map<string, IconSvgElement>(
+	Object.entries({
+		instruct: Message01Icon,
+		chat: BubbleChatIcon,
+		base: BookOpen01Icon,
+		reasoning: AiBrain01Icon,
+		r1: IdeaIcon,
+		cot: Route01Icon,
+		mtp: FlashIcon,
+		uncensored: SquareUnlock01Icon,
+		qat: SparklesIcon,
+		finetuned: Settings01Icon,
+		distilled: DistributionIcon,
+		merged: GitMergeIcon,
+		vision: ViewIcon,
+		coder: SourceCodeIcon,
+		math: Calculator01Icon,
+		moe: AiNetworkIcon,
+		precision: Target01Icon,
+		gguf: Package01Icon,
+		format: File01Icon,
+		preview: TestTube01Icon,
+		longcontext: TextWrapIcon,
+	})
+);
 
 /** Icon for a token id (tag icon when the token has no dedicated one). */
 export function tokenIcon(id: string): IconSvgElement {
-	return TOKEN_ICON[id] ?? Tag01Icon;
+	return TOKEN_ICON.get(id) ?? Tag01Icon;
 }
 
 /** Icon for the org/owner "browse this org" filter chip. */
@@ -109,16 +114,15 @@ export const ORG_ICON: IconSvgElement = Building01Icon;
 export const TAG_ICON: IconSvgElement = Tag01Icon;
 
 /** Icon + label per input/output modality. */
-const MODALITY_META: Record<Modality, { icon: IconSvgElement; label: string }> =
-	{
-		text: { icon: TextFontIcon, label: "Text" },
-		image: { icon: Image01Icon, label: "Image" },
-		pdf: { icon: Pdf01Icon, label: "PDF" },
-		video: { icon: Video01Icon, label: "Video" },
-		audio: { icon: AudioWave01Icon, label: "Audio" },
-	};
+const MODALITY_META = {
+	text: { icon: TextFontIcon, label: "Text" },
+	image: { icon: Image01Icon, label: "Image" },
+	pdf: { icon: Pdf01Icon, label: "PDF" },
+	video: { icon: Video01Icon, label: "Video" },
+	audio: { icon: AudioWave01Icon, label: "Audio" },
+} satisfies Record<Modality, { icon: IconSvgElement; label: string }>;
 
-/** One modality chip — icon + label, or icon-only with a tooltip in compact mode. */
+/** One modality chip: icon + label, or icon-only with a tooltip in compact mode. */
 function ModalityChip({ m, compact }: { m: Modality; compact?: boolean }) {
 	const meta = MODALITY_META[m];
 	const chip = (
@@ -175,7 +179,11 @@ export function ModalityFlowBadges({
 		return (
 			<span className="inline-flex min-w-0 items-center justify-center gap-1 align-middle">
 				<ModalityChips compact modalities={flow.inputs} />
-				<span className="shrink-0 text-muted-foreground text-xs">→</span>
+				<DirectionalIcon
+					aria-hidden="true"
+					className="size-3 shrink-0 text-muted-foreground"
+					icon={ArrowRight02Icon}
+				/>
 				<ModalityChips compact modalities={flow.outputs} />
 			</span>
 		);
@@ -315,7 +323,7 @@ export function SizeBadge({
 }
 
 /**
- * List-card badge stack: a row of size + tokens, and — when `showTags` is on — a
+ * List-card badge stack: a row of size + tokens, and (when `showTags` is on) a
  * second row of raw Hugging Face tags.
  */
 export function CardBadges({
@@ -329,7 +337,8 @@ export function CardBadges({
 	friendly: boolean;
 	showTags?: boolean;
 }) {
-	const size = parseModelSize(name);
+	const tl = useLiteralMessages();
+	const size = parseModelSize(name, tl);
 	const tokens = displayTokens(extractTokens(name, tags), friendly);
 	const hasTopRow = Boolean(size) || tokens.length > 0;
 	const tagsRow = showTags && tags.length > 0;
@@ -362,6 +371,7 @@ export interface ActiveChip {
 
 /** Renders the active token + org filter chips with a per-chip remove button. */
 export function FilterChipBar({ chips }: { chips: ActiveChip[] }) {
+	const tl = useLiteralMessages();
 	if (chips.length === 0) {
 		return null;
 	}
@@ -376,8 +386,10 @@ export function FilterChipBar({ chips }: { chips: ActiveChip[] }) {
 					<HugeiconsIcon className="size-3" icon={chip.icon} />
 					{chip.label}
 					<button
-						aria-label={`Remove filter ${chip.label}`}
-						className="-mr-1 rounded-full p-0.5 hover:bg-foreground/10"
+						aria-label={tl("Remove filter {filterLabel}", {
+							filterLabel: chip.label,
+						})}
+						className="-me-1 rounded-full p-0.5 hover:bg-foreground/10"
 						onClick={chip.onRemove}
 						type="button"
 					>

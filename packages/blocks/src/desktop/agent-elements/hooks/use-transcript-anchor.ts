@@ -1,3 +1,4 @@
+import { isNativeFunction } from "@ryu/ui/lib/native-primitive-observation.ts";
 import {
 	type RefObject,
 	useCallback,
@@ -10,16 +11,16 @@ import {
  * The scroll-derived state the desktop transcript used to get from the shadcn
  * message-scroller's `useMessageScrollerVisibility` / `useMessageScroller`:
  *
- *  - `currentAnchorId` — which user message is at the top of the viewport,
+ *  - `currentAnchorId`: which user message is at the top of the viewport,
  *    feeding the floating date header and the chat TOC's active marker;
- *  - `scrollToMessage` — the imperative jump ChatToc and the `ryu:scroll-to-message`
+ *  - `scrollToMessage`, the imperative jump ChatToc and the `ryu:scroll-to-message`
  *    deep link use.
  *
  * The beUI MessageScroller is deliberately self-contained (it owns follow-at-edge
  * and rail navigation) and exposes no anchor API, so this hook reconstructs just
  * the two facts the desktop still needs from a scroll listener over the viewport
  * it already refs. Deliberately minimal: no new ResizeObserver, no setState in a
- * layout pass — a rAF-deferred read writes one boolean-ish string per scroll tick.
+ * layout pass, a rAF-deferred read writes one boolean-ish string per scroll tick.
  */
 export function useTranscriptAnchor({
 	anchorIds,
@@ -56,7 +57,7 @@ export function useTranscriptAnchor({
 			}
 			const behavior = options?.behavior ?? "smooth";
 			const top = el.offsetTop - topOffset;
-			if (typeof viewport.scrollTo === "function") {
+			if (isNativeFunction(viewport.scrollTo)) {
 				viewport.scrollTo({ top, behavior });
 			} else {
 				viewport.scrollTop = top;

@@ -1,0 +1,21 @@
+/* The desktop shell reserves space inside the transcript scroller. The shared
+ * transcript's data-slot and data-chat-loading identify its native layout
+ * owners (never its aria-label, which is translated copy). */
+.chat-page-titlebar-owner > [data-chat-state]
+	> [data-chat-layout]
+	> div
+	> [data-chat-transcript]
+	> div
+	> [data-slot="message-scroller"],
+.chat-page-titlebar-owner
+	> [data-chat-state]
+	> [data-chat-layout]
+	> div
+	> [data-chat-transcript]
+	> output[data-chat-loading] {
+	/* The pinned summary card (pinned-summary-slot.tsx) sits over the top of
+	   the chat column; its height joins the inset so it never covers a message. */
+	padding-top: calc(
+		var(--ryu-titlebar-inset, 3rem) + var(--ryu-pinned-summary-inset, 0px)
+	);
+}

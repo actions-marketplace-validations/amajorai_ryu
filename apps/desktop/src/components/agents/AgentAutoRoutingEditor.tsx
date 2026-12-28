@@ -1,6 +1,6 @@
 // apps/desktop/src/components/agents/AgentAutoRoutingEditor.tsx
 //
-// The agent-auto rules editor (Plane B — pick WHICH AGENT serves the turn),
+// The agent-auto rules editor (Plane B, pick WHICH AGENT serves the turn),
 // reachable from the universal picker's "Auto" row. Same visual shape as the
 // gateway's SmartRoutingCard, but each rule targets an AGENT id (a select of
 // installed agents) instead of a model id, plus a `default_agent_id` select. It
@@ -10,10 +10,8 @@
 // Mounted once (next to the Gateway dialog in NodeSelector) and driven by the
 // `useAgentAutoDialog` store, so it lives clear of the picker dropdown's portal.
 
-import { Add01Icon, Delete01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -21,34 +19,29 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
-import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid";
+} from "@ryu/ui/components/dialog.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
+import { FluidSlider } from "@ryu/ui/components/motion/range-slider-fluid.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
-import { useQuery } from "@tanstack/react-query";
+} from "@ryu/ui/components/select.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { useEffect, useMemo, useState } from "react";
 import { sileo } from "sileo";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { useAgents } from "@/src/hooks/useAgents.ts";
 import { useFriendlyMode } from "@/src/hooks/useFriendlyMode.ts";
-import { type ApiTarget, toTarget } from "@/src/lib/api/client.ts";
+import { toTarget } from "@/src/lib/api/client.ts";
 import {
 	CLASSIFY_MODEL_ID,
 	CLASSIFY_TIER_COPY,
-	type ClassifyTierState,
 	classifyTierCannotServeModel,
-	classifyTierServable,
-	deriveClassifyTierState,
-	fetchClassifyWeightsPresent,
 	type RouteStrategy,
 	routeStrategyCopy,
 } from "@/src/lib/api/gateway.ts";
@@ -58,123 +51,16 @@ import {
 	getAgentAutoRouting,
 	setAgentAutoRouting,
 } from "@/src/lib/api/preferences.ts";
-import { fetchSidecarStatus } from "@/src/lib/api/system.ts";
+import { formatFixedDecimals } from "@/src/lib/fixed-decimal-format.ts";
 import { useAgentAutoDialog } from "@/src/store/useAgentAutoDialog.ts";
-
-/** Editing row for one agent-auto rule, with a stable client-side id for keys. */
-interface AutoRuleRow {
-	agentId: string;
-	description: string;
-	id: string;
-}
-
-// Same cadences the gateway's Smart routing card polls at: the run state flips
-// whenever the lazy sidecar starts, the weights land once after a download.
-const CLASSIFY_STATUS_POLL_MS = 5000;
-const CLASSIFY_WEIGHTS_POLL_MS = 30_000;
-
-/**
- * The one copy for "on, with no classifier picked". Informational, not a warning:
- * Core's `de_classifier_model` (`agent_routing/auto.rs`) resolves a blank to the
- * classify tier's id, so the feature runs on the local classifier rather than not
- * at all. Deliberately the gateway Smart routing card's sentence with the one
- * noun this plane changes.
- *
- * It previously read "…so it never runs, and every turn falls back to the default
- * agent" — true of the old plain `#[serde(default)] String`, false once the field
- * gained its deserializer.
- */
-const CLASSIFIER_DEFAULTED_COPY = `No classifier model is picked, so auto routing uses this node's local classifier (${CLASSIFY_MODEL_ID}). Enter a model id to route with something else.`;
-
-/**
- * Live state of the local classify tier on the node this config is written to,
- * from the same two independent probes the gateway's Smart routing card crosses:
- *
- *  - `/api/sidecar/status` — is the sidecar registered, and is it resident? Read
- *    from Core, not the gateway, because the sidecar is Core's and no gateway
- *    route reports it.
- *  - `/api/models/installed` — are its WEIGHTS on disk? Registered-but-idle is the
- *    sidecar's normal resting state, so the run state alone cannot tell a lazy
- *    tier apart from one whose non-fatal onboarding download failed and which will
- *    therefore bail on every start attempt.
- *
- * `undefined` for either probe while pending OR on failure (an older Core has no
- * `/api/models/installed`), which keeps the row silent instead of crying "not
- * downloaded" — {@link deriveClassifyTierState}, not this hook, decides what that
- * means. Only polled while the dialog is open, and keyed by node URL so it shares
- * one poll with every other card on the same node.
- */
-function useClassifyTier(
-	target: ApiTarget,
-	enabled: boolean
-): ClassifyTierState {
-	const status = useQuery({
-		enabled,
-		queryKey: ["sidecar-status", target.url],
-		queryFn: () => fetchSidecarStatus(target),
-		refetchInterval: CLASSIFY_STATUS_POLL_MS,
-	});
-	const weights = useQuery({
-		enabled,
-		queryKey: ["classify-weights", target.url],
-		queryFn: () => fetchClassifyWeightsPresent(target),
-		refetchInterval: CLASSIFY_WEIGHTS_POLL_MS,
-	});
-	return deriveClassifyTierState({
-		sidecarStatus: status.isSuccess ? status.data : undefined,
-		weightsPresent: weights.isSuccess ? weights.data : undefined,
-	});
-}
-
-/**
- * Badge tone per tier state: `running` reads as active, `unweighted` is the one
- * state that is a genuine fault on this node, and `idle`/`absent` are neutral
- * facts.
- */
-function classifyBadgeVariant(
-	state: Exclude<ClassifyTierState, "unknown">
-): "default" | "destructive" | "secondary" {
-	if (state === "running") {
-		return "default";
-	}
-	if (state === "unweighted") {
-		return "destructive";
-	}
-	return "secondary";
-}
-
-/**
- * Status + one-click adopt row for the local classify tier, rendered under the
- * classifier field. The button only appears when this node can actually serve the
- * tier and it isn't already the selected value — offering it otherwise would hand
- * the user a model id whose call is guaranteed to fail.
- */
-function ClassifyTierNote({
-	onUse,
-	state,
-	value,
-}: {
-	onUse: () => void;
-	state: ClassifyTierState;
-	value: string;
-}) {
-	if (state === "unknown") {
-		return null;
-	}
-	const copy = CLASSIFY_TIER_COPY[state];
-	const servable = classifyTierServable(state);
-	return (
-		<div className="flex flex-wrap items-center gap-2">
-			<Badge variant={classifyBadgeVariant(state)}>{copy.badge}</Badge>
-			<span className="text-muted-foreground text-xs">{copy.hint}</span>
-			{servable && value.trim() !== CLASSIFY_MODEL_ID ? (
-				<Button onClick={onUse} size="sm" type="button" variant="ghost">
-					Use it
-				</Button>
-			) : null}
-		</div>
-	);
-}
+import {
+	ClassifyTierNote,
+	useClassifyTier,
+} from "./AgentAutoRoutingEditor-classify-tier.tsx";
+import {
+	AgentAutoRoutingRulesSection,
+	type AutoRuleRow,
+} from "./AgentAutoRoutingEditor-rules-section.tsx";
 
 export function AgentAutoRoutingEditor() {
 	const open = useAgentAutoDialog((s) => s.open);
@@ -191,23 +77,26 @@ export function AgentAutoRoutingEditor() {
 	const [friendly] = useFriendlyMode();
 	const strategyCopy = routeStrategyCopy(friendly);
 
+	const tl = useLiteralMessages();
 	const [draft, setDraft] = useState<AgentAutoRoutingConfig>(
 		DEFAULT_AGENT_AUTO_ROUTING
 	);
 	const [rules, setRules] = useState<AutoRuleRow[]>([]);
 	const [loaded, setLoaded] = useState(false);
+	const [loadError, setLoadError] = useState<string | null>(null);
+	const [loadAttempt, setLoadAttempt] = useState(0);
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 	// Keyed on the node's OWN identity, not on a getter. `useActiveNodeGetter`
-	// closes over the store's `getActiveNode`, which is a stable reference — it
-	// does not change when the active node does — so memoising on `[getNode]`
+	// closes over the store's `getActiveNode`, which is a stable reference, it
+	// does not change when the active node does, so memoising on `[getNode]`
 	// froze `target` at whatever node was active when this first rendered, and a
 	// subsequent node switch left the probes, the load and the save addressing the
 	// old box. `useActiveNode` subscribes instead, and the deps are the two
 	// primitives `toTarget` actually reads.
 	const target = useMemo(
 		() => toTarget(node),
-		// biome-ignore lint/correctness/useExhaustiveDependencies: the two fields
+		// the two fields
 		// toTarget reads are the identity that matters; depending on `node` itself
 		// would re-run on every unrelated store write.
 		[node.url, node.token]
@@ -221,41 +110,53 @@ export function AgentAutoRoutingEditor() {
 			return;
 		}
 		let cancelled = false;
-		getAgentAutoRouting(target).then((cfg) => {
-			if (cancelled) {
-				return;
-			}
-			setDraft(cfg);
-			setRules(
-				cfg.rules.map((r) => ({
-					id: crypto.randomUUID(),
-					description: r.description,
-					agentId: r.agent_id,
-				}))
-			);
-			setSaveError(null);
-			setLoaded(true);
-		});
+		setLoaded(false);
+		setLoadError(null);
+		getAgentAutoRouting(target)
+			.then((cfg) => {
+				if (cancelled) {
+					return;
+				}
+				setDraft(cfg);
+				setRules(
+					cfg.rules.map((r) => ({
+						id: crypto.randomUUID(),
+						description: r.description,
+						agentId: r.agent_id,
+					}))
+				);
+				setSaveError(null);
+				setLoaded(true);
+			})
+			.catch((error) => {
+				if (!cancelled) {
+					setLoadError(
+						error instanceof Error
+							? error.message
+							: "Could not load auto routing settings."
+					);
+				}
+			});
 		return () => {
 			cancelled = true;
 		};
-	}, [open, target]);
+	}, [loadAttempt, open, target]);
 
 	// The two states in which auto routing is enabled and yet inert, both of which
 	// the resolver treats as a no-op WITHOUT saying so (`is_active` returns false
 	// for the LLM strategy without a classifier, and the turn quietly falls back to
 	// the default agent):
 	//
-	//  - the LLM strategy with a blank classifier model — the whole feature is off
+	//  - the LLM strategy with a blank classifier model, the whole feature is off
 	//    despite the switch reading on.
 	//  - a classifier model served only by the local classify tier on a node that
-	//    cannot serve it — either no such tier at all, or (the reachable case) the
+	//    cannot serve it, either no such tier at all, or (the reachable case) the
 	//    tier's weights were never downloaded so its sidecar can never start. The
 	//    classification call errors, and routing fails open by design.
 	const classifierModel = draft.classifier_model.trim();
 	const smartLlm = draft.enabled && draft.strategy === "llm";
 	const classifierDefaulted = smartLlm && classifierModel === "";
-	// Probe the id Core will RESOLVE to, not the raw box — an empty string never
+	// Probe the id Core will RESOLVE to, not the raw box, an empty string never
 	// matches the classify-tier prefix, so probing the raw value would skip the
 	// warning in exactly the cleared-box case that now lands on that tier.
 	const resolvedClassifier = classifierModel || CLASSIFY_MODEL_ID;
@@ -265,7 +166,25 @@ export function AgentAutoRoutingEditor() {
 		classifyTier === "absent" || classifyTier === "unweighted"
 			? CLASSIFY_TIER_COPY[classifyTier].reason
 			: null;
-	const classifierUnservedCopy = `Auto routing is on with the local classify tier as its classifier, but ${classifierUnservedReason}, so the classification call will fail and every turn will quietly fall back to the default agent. Pick a model this node can reach.`;
+	const classifierUnservedCopy = tl(
+		"Auto routing is on with the local classify tier as its classifier, but {classifierUnservedReason}, so the classification call will fail and every turn will quietly fall back to the default agent. Pick a model this node can reach.",
+		{ classifierUnservedReason }
+	);
+	/**
+	 * The one copy for "on, with no classifier picked". Informational, not a warning:
+	 * Core's `de_classifier_model` (`agent_routing/auto.rs`) resolves a blank to the
+	 * classify tier's id, so the feature runs on the local classifier rather than not
+	 * at all. Deliberately the gateway Smart routing card's sentence with the one
+	 * noun this plane changes.
+	 *
+	 * It previously read "…so it never runs, and every turn falls back to the default
+	 * agent", true of the old plain `#[serde(default)] String`, false once the field
+	 * gained its deserializer.
+	 */
+	const classifierDefaultedCopy = tl(
+		"No classifier model is picked, so auto routing uses this node's local classifier ({CLASSIFY_MODEL_ID}). Enter a model id to route with something else.",
+		{ CLASSIFY_MODEL_ID }
+	);
 
 	const patch = (p: Partial<AgentAutoRoutingConfig>) => {
 		setDraft((prev) => ({ ...prev, ...p }));
@@ -325,7 +244,7 @@ export function AgentAutoRoutingEditor() {
 				// moment the user needs them: the config persisted, the switch reads on,
 				// and nothing will ever route. So an inert save says so on the way out
 				// rather than looking like every other successful one.
-				// Only the UNSERVED case still warns — a blank classifier resolves to
+				// Only the UNSERVED case still warns, a blank classifier resolves to
 				// the local tier rather than switching the feature off.
 				if (classifierUnserved) {
 					sileo.warning({
@@ -346,7 +265,7 @@ export function AgentAutoRoutingEditor() {
 
 	return (
 		<Dialog onOpenChange={setOpen} open={open}>
-			<DialogContent className="max-h-[85vh] gap-0 overflow-y-auto sm:max-w-lg">
+			<DialogContent appearance="auto-routing">
 				<DialogHeader>
 					<DialogTitle>Auto agent routing</DialogTitle>
 					<DialogDescription>
@@ -377,30 +296,31 @@ export function AgentAutoRoutingEditor() {
 							<Label htmlFor="auto-strategy">
 								{friendly ? "How to choose a rule" : "Strategy"}
 							</Label>
-							<Select
+							<Select<RouteStrategy>
 								items={strategyCopy.labels}
-								onValueChange={(v) =>
-									v && patch({ strategy: v as RouteStrategy })
-								}
+								onValueChange={(v) => v && patch({ strategy: v })}
 								value={draft.strategy}
 							>
 								<SelectTrigger id="auto-strategy">
 									<SelectValue />
 								</SelectTrigger>
 								<SelectContent>
-									{(
-										Object.entries(strategyCopy.labels) as [
-											RouteStrategy,
-											string,
-										][]
-									).map(([val, label]) => (
-										<SelectItem key={val} value={val}>
-											<span className="font-medium">{label}</span>
-											<span className="ml-1 text-muted-foreground text-xs">
-												— {strategyCopy.descriptions[val]}
-											</span>
-										</SelectItem>
-									))}
+									{
+										/* SAFETY: routeStrategyCopy selects the checked authored technical or friendly labels map; both own exactly llm/embedding/keyword with string labels. Native Object.entries erases only that complete RouteStrategy key union. */
+										(
+											Object.entries(strategyCopy.labels) as [
+												RouteStrategy,
+												string,
+											][]
+										).map(([val, label]) => (
+											<SelectItem key={val} value={val}>
+												<span className="font-medium">{label}</span>
+												<span className="ms-1 text-muted-foreground text-xs">
+													— {strategyCopy.descriptions[val]}
+												</span>
+											</SelectItem>
+										))
+									}
 								</SelectContent>
 							</Select>
 						</div>
@@ -414,13 +334,12 @@ export function AgentAutoRoutingEditor() {
 									placeholder="e.g. gemma-local, or a cheap routable model"
 									value={draft.classifier_model}
 								/>
-								<p className="text-muted-foreground text-xs">
-									A cheap, fast model used only to sort requests. Any routable
-									model id works (including local models or openrouter/ slugs).
+								<p className="text-detail text-muted-foreground">
+									A cheap, fast model used only to sort requests.
 								</p>
 								{classifierDefaulted ? (
 									<p className="text-muted-foreground text-xs">
-										{CLASSIFIER_DEFAULTED_COPY}
+										{classifierDefaultedCopy}
 									</p>
 								) : null}
 								{classifierUnserved ? (
@@ -449,7 +368,7 @@ export function AgentAutoRoutingEditor() {
 								</div>
 								<div className="flex flex-col gap-1.5">
 									<FluidSlider
-										format={(v) => v.toFixed(2)}
+										format={(v) => formatFixedDecimals(v, 2)}
 										label="Similarity threshold"
 										max={1}
 										min={0}
@@ -463,72 +382,13 @@ export function AgentAutoRoutingEditor() {
 							</>
 						) : null}
 
-						<div className="flex flex-col gap-2">
-							<div className="flex items-center justify-between">
-								<Label>Rules</Label>
-								<Button onClick={addRule} size="sm" variant="ghost">
-									<HugeiconsIcon className="size-4" icon={Add01Icon} />
-									Add rule
-								</Button>
-							</div>
-							{rules.length === 0 ? (
-								<p className="text-muted-foreground text-sm">
-									No rules yet. Add one like “writing or debugging code” →
-									Claude Code.
-								</p>
-							) : (
-								<div className="flex flex-col gap-3">
-									{rules.map((rule, idx) => (
-										<div className="flex items-start gap-2" key={rule.id}>
-											<div className="flex flex-1 flex-col gap-1.5">
-												<Input
-													onChange={(e) =>
-														updateRule(rule.id, "description", e.target.value)
-													}
-													placeholder="When the request is about… (plain language)"
-													value={rule.description}
-												/>
-												<Select
-													items={routableAgents.map((a) => ({
-														value: a.id,
-														label: a.name,
-													}))}
-													onValueChange={(v) =>
-														v && updateRule(rule.id, "agentId", v)
-													}
-													value={rule.agentId}
-												>
-													<SelectTrigger>
-														<SelectValue placeholder="Route to agent" />
-													</SelectTrigger>
-													<SelectContent>
-														{routableAgents.map((a) => (
-															<SelectItem key={a.id} value={a.id}>
-																<span className="font-medium">{a.name}</span>
-																<span className="ml-1 text-muted-foreground text-xs">
-																	— {a.id}
-																</span>
-															</SelectItem>
-														))}
-													</SelectContent>
-												</Select>
-											</div>
-											<Button
-												onClick={() => removeRule(rule.id)}
-												size="icon"
-												variant="ghost"
-											>
-												<HugeiconsIcon
-													className="size-3.5 text-status-destructive"
-													icon={Delete01Icon}
-												/>
-												<span className="sr-only">Remove rule {idx + 1}</span>
-											</Button>
-										</div>
-									))}
-								</div>
-							)}
-						</div>
+						<AgentAutoRoutingRulesSection
+							addRule={addRule}
+							removeRule={removeRule}
+							routableAgents={routableAgents}
+							rules={rules}
+							updateRule={updateRule}
+						/>
 
 						<div className="flex flex-col gap-1.5">
 							<Label htmlFor="auto-default-agent">
@@ -549,7 +409,7 @@ export function AgentAutoRoutingEditor() {
 									{routableAgents.map((a) => (
 										<SelectItem key={a.id} value={a.id}>
 											<span className="font-medium">{a.name}</span>
-											<span className="ml-1 text-muted-foreground text-xs">
+											<span className="ms-1 text-muted-foreground text-xs">
 												— {a.id}
 											</span>
 										</SelectItem>
@@ -576,13 +436,28 @@ export function AgentAutoRoutingEditor() {
 						</div>
 
 						{saveError ? (
-							<p className="text-sm text-status-destructive">{saveError}</p>
+							<p className="text-sm text-status-destructive" role="alert">
+								{saveError}
+							</p>
 						) : null}
 					</div>
-				) : (
-					<div className="flex items-center justify-center py-10">
-						<Spinner className="size-5" />
+				) : loadError ? (
+					<div className="flex flex-col items-start gap-3 py-6" role="alert">
+						<p className="text-sm text-status-destructive">
+							{tl("Auto routing settings could not be loaded. {loadError}", {
+								loadError,
+							})}
+						</p>
+						<Button
+							onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+							size="sm"
+							variant="outline"
+						>
+							Retry
+						</Button>
 					</div>
+				) : (
+					<SkeletonRows spacing="expanded" />
 				)}
 
 				<DialogFooter>

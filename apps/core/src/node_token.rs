@@ -3,13 +3,13 @@
 //! Core's `require_auth` gate compares a caller's `Authorization: Bearer` against
 //! ONE shared secret. Historically that secret came from the `RYU_TOKEN`
 //! environment variable and nowhere else, which meant a default desktop install
-//! ran with **no token at all** — and `require_auth` treats "no token configured"
+//! ran with **no token at all**, and `require_auth` treats "no token configured"
 //! as "let everything through". Every process on the machine could therefore drive
 //! the full local API unauthenticated, and so could any page served from an
 //! allowlisted CORS origin.
 //!
 //! This module closes that by minting a strong token on first boot and persisting
-//! it at `<ryu_dir>/core.token` (0600), so a fresh install is authenticated by
+//! it at `<data dir>/secrets/node-auth.token` (0600), so a fresh install is authenticated by
 //! default with no operator action.
 //!
 //! ## Startup export and live rotation
@@ -85,7 +85,7 @@ fn resolved_state() -> &'static RwLock<Option<ResolvedToken>> {
 /// AUTH token into the same path would make `node_init` answer 409
 /// `already_initialized` forever and `ryu node init` refuse without `--force`.
 pub fn token_path() -> std::path::PathBuf {
-    crate::paths::ryu_dir().join("node-auth.token")
+    crate::paths::secret_path("node-auth.token")
 }
 
 /// Resolve the node token and export it to the process environment.
@@ -179,7 +179,7 @@ fn is_valid_minted_token(token: &str) -> bool {
         && token[4..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Atomically write the token 0600, creating `<ryu_dir>` 0700. A crash can leave
+/// Atomically write the token 0600, creating `<data dir>/secrets` 0700. A crash can leave
 /// either the old or the new complete token, never a truncated live credential.
 fn write_token_file(path: &std::path::Path, token: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -241,7 +241,7 @@ fn active_from(state: &RwLock<Option<ResolvedToken>>) -> Option<String> {
         .map(|resolved| resolved.token.clone())
 }
 
-/// The active token ONLY when it can serve as a shared fleet secret — i.e. an
+/// The active token ONLY when it can serve as a shared fleet secret, i.e. an
 /// operator deliberately provisioned it via `RYU_TOKEN`.
 ///
 /// A locally-minted token is unique to this machine, so handing it to a peer as
@@ -259,7 +259,7 @@ pub fn shared_fleet_token() -> Option<String> {
 /// and the returned bearer works immediately on every live Core auth surface.
 ///
 /// Errors when the active token came from the environment: `RYU_TOKEN` takes
-/// precedence over the file, so rotating the file would be invisible — the
+/// precedence over the file, so rotating the file would be invisible, the
 /// operator has to change their own env var.
 pub fn rotate() -> std::io::Result<String> {
     rotate_at(resolved_state(), &token_path())

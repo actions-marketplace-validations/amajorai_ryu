@@ -1,9 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
+	CHAT_INSTALLERS,
+	chatInstallerOsOrder,
+	chatReleases,
 	classifyDownloadArch,
 	type DownloadArch,
 	type DownloadOS,
 	findChannelRelease,
+	findChatInstaller,
 	findCoreReleaseAsset,
 	findCoreReleaseWithAsset,
 	findReleaseAsset,
@@ -35,7 +39,7 @@ describe("classifyDownloadArch", () => {
 	});
 });
 
-// Verbatim asset names from the real v0.1.1 release of amajorai/ryu, in the
+// Verbatim asset names from the real v0.1.1 release of ryuhq/ryu, in the
 // order the GitHub API returns them. The ordering matters to the regression:
 // `ryu-island-win-x64-setup.exe` sorts BEFORE `Ryu_0.1.1_x64-setup.exe`, so a
 // first-match-wins scan that does not exclude the companion apps hands Windows
@@ -86,7 +90,7 @@ function release(names: string[], overrides: Partial<Release> = {}): Release {
 		tag_name: "v0.1.1",
 		name: "v0.1.1",
 		published_at: "2026-08-01T00:00:00Z",
-		html_url: "https://github.com/amajorai/ryu/releases/tag/v0.1.1",
+		html_url: "https://github.com/ryuhq/ryu/releases/tag/v0.1.1",
 		assets: names.map((name) => ({
 			name,
 			browser_download_url: `https://example.invalid/${name}`,
@@ -110,6 +114,9 @@ describe("isDesktopAsset", () => {
 			"ryu-cli-windows-x86_64.exe",
 			"ryu-core-macos-aarch64",
 			"ryu-gateway-linux-x86_64",
+			"Ryu.Bot_0.3.0_aarch64.dmg",
+			"Ryu.Bot_0.3.0_x64-setup.exe",
+			"Ryu.Bot_0.3.0_amd64.AppImage",
 		]) {
 			expect(isDesktopAsset(name)).toBe(false);
 		}
@@ -122,6 +129,7 @@ describe("isDesktopAsset", () => {
 			"Ryu_0.1.1_aarch64.dmg",
 			"Ryu_0.1.1_amd64.AppImage",
 			"Ryu-0.1.1-1.x86_64.rpm",
+			"Ryu.Desktop.Research_Preview.0.1.7_aarch64.dmg",
 		]) {
 			expect(isDesktopAsset(name)).toBe(true);
 		}
@@ -351,14 +359,16 @@ describe("loadReleases", () => {
 		resetReleasesCache();
 		const original = globalThis.fetch;
 		let calls = 0;
-		globalThis.fetch = (() => {
-			calls++;
-			return Promise.resolve(
-				new Response(JSON.stringify([{ ...release(V011_ASSETS) }]), {
-					status: 200,
-				})
-			);
-		}) as typeof fetch;
+		globalThis.fetch = new Proxy(original, {
+			apply() {
+				calls++;
+				return Promise.resolve(
+					new Response(JSON.stringify([{ ...release(V011_ASSETS) }]), {
+						status: 200,
+					})
+				);
+			},
+		});
 		try {
 			const results = await Promise.all([
 				loadReleases(),
@@ -405,5 +415,51 @@ describe("prerelease channels", () => {
 
 	it("reports platforms the channel did not build as absent", () => {
 		expect(findReleaseAsset(nightly, "linux", "intel")).toBeNull();
+	});
+});
+
+describe("chat app releases", () => {
+	const CHAT_ASSETS = [
+		"Ryu_0.1.0_universal.dmg",
+		"Ryu_0.1.0_universal.dmg.sha256",
+		"Ryu_0.1.0_x64-setup.exe",
+		"Ryu_0.1.0_x64-setup.exe.sha256",
+		"Ryu_0.1.0_x64_en-US.msi",
+		"Ryu_0.1.0_x64_en-US.msi.sha256",
+	];
+	const chat = release(CHAT_ASSETS, { id: 5, tag_name: "chat-v0.1.0" });
+	const oldDesktop = release(V011_ASSETS, { id: 9, tag_name: "v0.5.2" });
+
+	it("keeps only stable chat-v releases", () => {
+		const draft = release([], { id: 7, tag_name: "chat-v0.2.0", draft: true });
+		expect(
+			chatReleases([oldDesktop, draft, chat]).map((r) => r.tag_name)
+		).toEqual(["chat-v0.1.0"]);
+	});
+
+	it("finds each installer, never a checksum file or an older desktop build", () => {
+		const names = CHAT_INSTALLERS.map(
+			(installer) =>
+				findChatInstaller([oldDesktop, chat], installer)?.asset.name ?? null
+		);
+		expect(names).toEqual([
+			"Ryu_0.1.0_x64-setup.exe",
+			"Ryu_0.1.0_x64_en-US.msi",
+			"Ryu_0.1.0_universal.dmg",
+		]);
+	});
+
+	it("gives every Mac the universal .dmg", () => {
+		for (const arch of ["arm", "intel"] as const) {
+			expect(
+				resolveDownloadState(chatReleases([chat]), "macos", arch)
+			).toMatchObject({ kind: "ready", servedVersion: "chat-v0.1.0" });
+		}
+	});
+
+	it("puts the visitor's OS first", () => {
+		expect(chatInstallerOsOrder("macos")).toEqual(["macos", "windows"]);
+		expect(chatInstallerOsOrder("windows")).toEqual(["windows", "macos"]);
+		expect(chatInstallerOsOrder(null)).toEqual(["windows", "macos"]);
 	});
 });

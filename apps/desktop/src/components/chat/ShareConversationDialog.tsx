@@ -1,13 +1,7 @@
-import {
-	Cancel01Icon,
-	Copy01Icon,
-	Globe02Icon,
-	InformationCircleIcon,
-	LockIcon,
-} from "@hugeicons/core-free-icons";
+import { Copy01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Avatar, AvatarFallback, AvatarImage } from "@ryu/ui/components/avatar";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -15,17 +9,11 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@ryu/ui/components/select";
+} from "@ryu/ui/components/dialog.tsx";
 import { toast } from "@ryu/ui/components/sileo.tsx";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+import { Spinner } from "@ryu/ui/components/spinner.tsx";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getActiveUserId, listAccounts } from "@/lib/auth-client.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
@@ -34,34 +22,17 @@ import {
 	getConversationAccess,
 	getPrincipalDirectory,
 	getPublicShare,
-	getPublicSnapshotMessages,
 	type PrincipalDirectory,
 	type PublicShareStatus,
 	publishPublicShare,
 	revokePublicShare,
 	setConversationAccess,
 } from "@/src/lib/api/conversation-sharing.ts";
-
-type GeneralAccess = ConversationAccess["visibility"] | "public";
-
-function initials(name: string): string {
-	return (
-		name
-			.trim()
-			.split(/\s+/)
-			.slice(0, 2)
-			.map((part) => part[0]?.toUpperCase() ?? "")
-			.join("") || "?"
-	);
-}
-
-function isGeneralAccess(value: unknown): value is GeneralAccess {
-	return ["private", "org", "team", "public"].includes(String(value));
-}
-
-function isAccessRole(value: unknown): value is ConversationAccessRole {
-	return value === "viewer" || value === "participant";
-}
+import type { GeneralAccess } from "./ShareConversationDialog-access.ts";
+import { ShareConversationGeneralSection } from "./ShareConversationDialog-general-section.tsx";
+import { ShareConversationHistorySection } from "./ShareConversationDialog-history-section.tsx";
+import { useShareConversationHistory } from "./ShareConversationDialog-history-state.ts";
+import { ShareConversationPeopleSection } from "./ShareConversationDialog-people-section.tsx";
 
 export function ShareConversationDialog({
 	conversationId,
@@ -76,6 +47,9 @@ export function ShareConversationDialog({
 	target: ApiTarget;
 	title: string;
 }) {
+	const tl = useLiteralMessages();
+	const tlRef = useRef(tl);
+	tlRef.current = tl;
 	const activeUserId = getActiveUserId();
 	const owner = useMemo(
 		() =>
@@ -92,6 +66,18 @@ export function ShareConversationDialog({
 	const [loading, setLoading] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const history = useShareConversationHistory({
+		conversationId,
+		setError,
+		target,
+	});
+	const {
+		customDirty,
+		historyPreview,
+		loadPrivacyPreview,
+		setAppliedTerms,
+		setCustomInput,
+	} = history;
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -99,16 +85,31 @@ export function ShareConversationDialog({
 		try {
 			const [nextAccess, nextDirectory] = await Promise.all([
 				getConversationAccess(target, conversationId),
+				// Core refuses the org directory without roles.manage; the picker then
+				// just has no names to offer, which is the right view for that caller.
 				getPrincipalDirectory(target).catch(() => ({ members: [], teams: [] })),
 			]);
-			const nextPublicShare =
-				owner && nextAccess.can_manage
-					? await getPublicShare(conversationId).catch(() => null)
-					: null;
+			let nextPublicShare: PublicShareStatus | null = null;
+			let publicShareError: string | null = null;
+			if (owner && nextAccess.can_manage) {
+				try {
+					nextPublicShare = await getPublicShare(conversationId, tlRef.current);
+				} catch (cause) {
+					// Keep loading, but say so: otherwise a live public link shows as
+					// not published, and Done would revoke it unseen.
+					publicShareError = tlRef.current(
+						"Couldn't check whether this chat has a public link: {reason}",
+						{ reason: cause instanceof Error ? cause.message : String(cause) }
+					);
+				}
+			}
 			setAccess(nextAccess);
 			setDirectory(nextDirectory);
 			setPublicShare(nextPublicShare);
 			setGeneralAccess(nextPublicShare ? "public" : nextAccess.visibility);
+			if (publicShareError) {
+				setError(publicShareError);
+			}
 		} catch (loadError) {
 			setError(
 				loadError instanceof Error
@@ -122,9 +123,12 @@ export function ShareConversationDialog({
 
 	useEffect(() => {
 		if (open) {
+			setCustomInput("");
+			setAppliedTerms([]);
 			void load();
+			void loadPrivacyPreview([]);
 		}
-	}, [load, open]);
+	}, [load, loadPrivacyPreview, open]);
 
 	const memberById = useMemo(
 		() =>
@@ -138,7 +142,7 @@ export function ShareConversationDialog({
 	const ownerName =
 		ownerMember?.name ||
 		(ownerIsCurrentUser ? owner?.name || owner?.email : ownerUserId) ||
-		"Local owner";
+		tl("Local owner");
 	const ownerEmail =
 		ownerMember?.email ||
 		(ownerIsCurrentUser ? owner?.email : ownerUserId) ||
@@ -166,9 +170,11 @@ export function ShareConversationDialog({
 			],
 		});
 		setPersonToAdd(null);
+		setError(null);
 	};
 
 	const updateRole = (userId: string, role: ConversationAccessRole) => {
+		setError(null);
 		setAccess((current) =>
 			current
 				? {
@@ -184,6 +190,7 @@ export function ShareConversationDialog({
 	};
 
 	const removePerson = (userId: string) => {
+		setError(null);
 		setAccess((current) =>
 			current
 				? {
@@ -197,8 +204,34 @@ export function ShareConversationDialog({
 	};
 
 	const publish = async (): Promise<PublicShareStatus> => {
-		const messages = await getPublicSnapshotMessages(target, conversationId);
-		const nextShare = await publishPublicShare(conversationId, title, messages);
+		if (!historyPreview || customDirty) {
+			throw new Error("Review the redacted copy before publishing.");
+		}
+		const messages = historyPreview.transcript.messages
+			.filter(
+				(message) => message.role === "user" || message.role === "assistant"
+			)
+			.slice(-500)
+			.map((message) => ({
+				content: message.content,
+				created_at: Date.parse(message.createdAt),
+				id: message.id,
+				// SAFETY: The filter immediately above admits only user and assistant roles; slice preserves each admitted message.
+				role: message.role as "assistant" | "user",
+			}));
+		const safeTitle = Array.from(historyPreview.transcript.title)
+			.map((character) => {
+				const codePoint = character.codePointAt(0) ?? 0;
+				return codePoint < 32 || codePoint === 127 ? " " : character;
+			})
+			.join("")
+			.slice(0, 200);
+		const nextShare = await publishPublicShare(
+			conversationId,
+			safeTitle,
+			messages,
+			tl
+		);
 		setPublicShare(nextShare);
 		return nextShare;
 	};
@@ -266,7 +299,8 @@ export function ShareConversationDialog({
 				await publish();
 			} else {
 				if (owner) {
-					await revokePublicShare(conversationId);
+					// Only the caller's own public link is being turned off here.
+					await revokePublicShare(conversationId, tl, owner.userId);
 				}
 				await setConversationAccess(target, conversationId, coreAccess);
 				setPublicShare(null);
@@ -287,11 +321,13 @@ export function ShareConversationDialog({
 	return (
 		<Dialog onOpenChange={onOpenChange} open={open}>
 			<DialogContent
-				className="max-h-[min(760px,calc(100vh-2rem))] max-w-xl overflow-hidden p-0"
+				appearance="conversation-share"
 				data-testid="share-conversation-dialog"
 			>
-				<DialogHeader className="border-b px-6 py-5">
-					<DialogTitle className="pr-8 text-lg">Share “{title}”</DialogTitle>
+				<DialogHeader purpose="records-panel">
+					<DialogTitle typography="conversation-share">
+						{tl("Share “{title}”", { title })}
+					</DialogTitle>
 					<DialogDescription>
 						Invite people to the live chat or publish a private, frozen copy.
 					</DialogDescription>
@@ -299,9 +335,10 @@ export function ShareConversationDialog({
 
 				<div className="min-h-0 overflow-y-auto px-6 py-5">
 					{loading ? (
-						<div className="flex min-h-56 items-center justify-center gap-2 text-muted-foreground text-sm">
-							<Spinner /> Loading sharing settings&hellip;
-						</div>
+						<SkeletonRows
+							label="Loading sharing settings…"
+							spacing="comfortable"
+						/>
 					) : error && !access ? (
 						<div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm">
 							<p className="font-medium">Sharing is unavailable</p>
@@ -317,257 +354,37 @@ export function ShareConversationDialog({
 						</div>
 					) : access ? (
 						<div className="space-y-6">
-							<section
-								aria-labelledby="share-people-heading"
-								className="space-y-3"
-							>
-								<div>
-									<h3 className="font-medium text-sm" id="share-people-heading">
-										People with access
-									</h3>
-									<p className="mt-0.5 text-muted-foreground text-xs">
-										Viewers can read. Participants can send new messages.
-									</p>
-								</div>
+							<ShareConversationPeopleSection
+								access={access}
+								addPerson={addPerson}
+								availableMembers={availableMembers}
+								canManage={canManage}
+								memberById={memberById}
+								owner={owner}
+								ownerEmail={ownerEmail}
+								ownerIsCurrentUser={ownerIsCurrentUser}
+								ownerName={ownerName}
+								ownerUserId={ownerUserId}
+								personToAdd={personToAdd}
+								removePerson={removePerson}
+								updateRole={updateRole}
+							/>
 
-								{availableMembers.length > 0 ? (
-									<Select
-										disabled={!canManage}
-										onValueChange={(value) =>
-											addPerson(typeof value === "string" ? value : null)
-										}
-										value={personToAdd}
-									>
-										<SelectTrigger aria-label="Add a person" className="w-full">
-											<SelectValue placeholder="Add people" />
-										</SelectTrigger>
-										<SelectContent>
-											{availableMembers.map((member) => (
-												<SelectItem key={member.id} value={member.id}>
-													<span className="flex min-w-0 flex-col">
-														<span className="truncate">{member.name}</span>
-														{member.email ? (
-															<span className="truncate text-muted-foreground text-xs">
-																{member.email}
-															</span>
-														) : null}
-													</span>
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-								) : null}
+							<ShareConversationGeneralSection
+								access={access}
+								canManage={canManage}
+								directory={directory}
+								generalAccess={generalAccess}
+								owner={owner}
+								setAccess={setAccess}
+								setError={setError}
+								setGeneralAccess={setGeneralAccess}
+							/>
 
-								<div className="divide-y rounded-xl border">
-									{ownerUserId || owner ? (
-										<div className="flex items-center gap-3 px-3 py-3">
-											<Avatar className="size-9">
-												{ownerIsCurrentUser && owner?.image ? (
-													<AvatarImage alt="" src={owner.image} />
-												) : null}
-												<AvatarFallback>{initials(ownerName)}</AvatarFallback>
-											</Avatar>
-											<div className="min-w-0 flex-1">
-												<p className="truncate font-medium text-sm">
-													{ownerName}
-													{ownerIsCurrentUser ? " (you)" : ""}
-												</p>
-												<p className="truncate text-muted-foreground text-xs">
-													{ownerEmail}
-												</p>
-											</div>
-											<span className="text-muted-foreground text-xs">
-												Owner
-											</span>
-										</div>
-									) : null}
-
-									{access.collaborators.map((collaborator) => {
-										const member = memberById.get(collaborator.user_id);
-										const name = member?.name || collaborator.user_id;
-										return (
-											<div
-												className="flex items-center gap-3 px-3 py-3"
-												key={collaborator.user_id}
-											>
-												<Avatar className="size-9">
-													<AvatarFallback>{initials(name)}</AvatarFallback>
-												</Avatar>
-												<div className="min-w-0 flex-1">
-													<p className="truncate font-medium text-sm">{name}</p>
-													<p className="truncate text-muted-foreground text-xs">
-														{member?.email || collaborator.user_id}
-													</p>
-												</div>
-												<Select
-													disabled={!canManage}
-													onValueChange={(value) => {
-														if (isAccessRole(value)) {
-															updateRole(collaborator.user_id, value);
-														}
-													}}
-													value={collaborator.role}
-												>
-													<SelectTrigger
-														aria-label={`Role for ${name}`}
-														className="w-32"
-													>
-														<SelectValue>
-															{(value) =>
-																value === "participant"
-																	? "Participant"
-																	: "Viewer"
-															}
-														</SelectValue>
-													</SelectTrigger>
-													<SelectContent>
-														<SelectItem value="viewer">Viewer</SelectItem>
-														<SelectItem value="participant">
-															Participant
-														</SelectItem>
-													</SelectContent>
-												</Select>
-												<Button
-													aria-label={`Remove ${name}`}
-													disabled={!canManage}
-													onClick={() => removePerson(collaborator.user_id)}
-													size="icon-sm"
-													variant="ghost"
-												>
-													<HugeiconsIcon
-														className="size-4"
-														icon={Cancel01Icon}
-													/>
-												</Button>
-											</div>
-										);
-									})}
-								</div>
-							</section>
-
-							<section
-								aria-labelledby="share-general-heading"
-								className="space-y-3"
-							>
-								<h3 className="font-medium text-sm" id="share-general-heading">
-									General access
-								</h3>
-								<div className="flex items-start gap-3 rounded-xl border p-3">
-									<div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted">
-										<HugeiconsIcon
-											className="size-4"
-											icon={generalAccess === "public" ? Globe02Icon : LockIcon}
-										/>
-									</div>
-									<div className="min-w-0 flex-1 space-y-2">
-										<Select
-											disabled={!canManage}
-											onValueChange={(value) => {
-												if (isGeneralAccess(value)) {
-													setGeneralAccess(value);
-												}
-											}}
-											value={generalAccess}
-										>
-											<SelectTrigger
-												aria-label="General access"
-												className="w-full"
-											>
-												<SelectValue>
-													{(value) => {
-														switch (value) {
-															case "org":
-																return "Anyone in the organization";
-															case "team":
-																return "A team";
-															case "public":
-																return "Anyone with the link";
-															default:
-																return "Restricted";
-														}
-													}}
-												</SelectValue>
-											</SelectTrigger>
-											<SelectContent>
-												<SelectItem value="private">Restricted</SelectItem>
-												{directory?.org_id ? (
-													<SelectItem value="org">
-														Anyone in the organization
-													</SelectItem>
-												) : null}
-												{directory?.teams.length ? (
-													<SelectItem value="team">A team</SelectItem>
-												) : null}
-												<SelectItem
-													disabled={!(owner && canManage)}
-													value="public"
-												>
-													Anyone with the link
-												</SelectItem>
-											</SelectContent>
-										</Select>
-
-										{generalAccess === "team" ? (
-											<Select
-												disabled={!canManage}
-												onValueChange={(value) =>
-													setAccess({
-														...access,
-														team_id: typeof value === "string" ? value : null,
-													})
-												}
-												value={access.team_id}
-											>
-												<SelectTrigger aria-label="Team" className="w-full">
-													<SelectValue placeholder="Choose a team">
-														{(value) =>
-															directory?.teams.find((team) => team.id === value)
-																?.name ?? "Choose a team"
-														}
-													</SelectValue>
-												</SelectTrigger>
-												<SelectContent>
-													{directory?.teams.map((team) => (
-														<SelectItem key={team.id} value={team.id}>
-															{team.name}
-														</SelectItem>
-													))}
-												</SelectContent>
-											</Select>
-										) : null}
-										<p className="text-muted-foreground text-xs">
-											{canManage
-												? generalAccess === "private"
-													? "Only invited people can open the live chat."
-													: null
-												: "Only the owner or an organization admin can change access."}
-											{generalAccess === "org"
-												? "Everyone in your organization can participate."
-												: null}
-											{generalAccess === "team"
-												? "Members of the selected team can participate."
-												: null}
-											{generalAccess === "public"
-												? "Anyone with the URL can view a frozen copy without signing in."
-												: null}
-										</p>
-									</div>
-								</div>
-
-								{generalAccess === "public" ? (
-									<div className="flex gap-2 rounded-lg bg-primary/8 p-3 text-xs">
-										<HugeiconsIcon
-											className="mt-0.5 size-4 shrink-0 text-primary"
-											icon={InformationCircleIcon}
-										/>
-										<p>
-											Your name, tool activity, files, and messages added later
-											are not included. Use Update copy to publish the current
-											transcript again.
-										</p>
-									</div>
-								) : null}
-							</section>
+							<ShareConversationHistorySection
+								canManage={canManage}
+								history={history}
+							/>
 
 							{error ? (
 								<p
@@ -582,21 +399,24 @@ export function ShareConversationDialog({
 					) : null}
 				</div>
 
-				<DialogFooter className="flex-row items-center justify-between border-t px-6 py-4 sm:justify-between">
+				<DialogFooter
+					className="flex-row items-center justify-between sm:justify-between"
+					purpose="panel-actions"
+				>
 					<div className="flex items-center gap-2">
 						{generalAccess === "public" && access ? (
 							<>
 								<Button
-									disabled={saving || !canManage}
+									disabled={saving || !canManage || customDirty}
 									onClick={() => void copyLink()}
 									variant="outline"
 								>
-									<HugeiconsIcon className="mr-2 size-4" icon={Copy01Icon} />{" "}
+									<HugeiconsIcon className="me-2 size-4" icon={Copy01Icon} />{" "}
 									Copy link
 								</Button>
 								{publicShare ? (
 									<Button
-										disabled={saving || !canManage}
+										disabled={saving || !canManage || customDirty}
 										onClick={() => void refreshPublicCopy()}
 										variant="ghost"
 									>
@@ -615,12 +435,17 @@ export function ShareConversationDialog({
 							Cancel
 						</Button>
 						<Button
-							disabled={loading || saving || !access}
+							disabled={
+								loading ||
+								saving ||
+								!access ||
+								(generalAccess === "public" && (!historyPreview || customDirty))
+							}
 							onClick={() => void save()}
 						>
 							{saving ? (
 								<>
-									<Spinner className="mr-2" /> Saving
+									<Spinner className="me-2" /> Saving
 								</>
 							) : (
 								"Done"

@@ -2,10 +2,33 @@ import { describe, expect, it } from "bun:test";
 import {
 	buildRyuDeepLink,
 	type DeepLinkIntent,
+	isRyuDeepLinkProfile,
 	parseRyuDeepLink,
+	RYU_DEEP_LINK_SCHEMES,
+	ryuDeepLinkProfile,
 } from "./deep-link.ts";
 
 describe("parseRyuDeepLink", () => {
+	it("keeps the grammar intact for each isolated profile scheme", () => {
+		for (const [profile, scheme] of Object.entries(RYU_DEEP_LINK_SCHEMES)) {
+			if (!isRyuDeepLinkProfile(profile)) {
+				throw new Error("Canonical scheme table contains an unknown profile");
+			}
+			const raw = `${scheme}://chat/new?prompt=hello&agent=a`;
+			expect(ryuDeepLinkProfile(raw)).toBe(profile);
+			expect(parseRyuDeepLink(raw)).toEqual(
+				parseRyuDeepLink("ryu://chat/new?prompt=hello&agent=a")
+			);
+		}
+		expect(ryuDeepLinkProfile("ryu-dev-other://open/settings")).toBeNull();
+		expect(parseRyuDeepLink("ryu-dev-other://open/settings")).toBeNull();
+		expect(buildRyuDeepLink({ kind: "page", page: "settings" }, "dev")).toBe(
+			"ryu-dev://open/settings"
+		);
+		expect(buildRyuDeepLink({ kind: "page", page: "settings" })).toBe(
+			"ryu://open/settings"
+		);
+	});
 	it("parses a Hugging Face model link, keeping the -GGUF suffix and case", () => {
 		expect(
 			parseRyuDeepLink(
@@ -142,6 +165,47 @@ describe("parseRyuDeepLink", () => {
 
 	it("rejects a node link without a url", () => {
 		expect(parseRyuDeepLink("ryu://nodes/connect?name=x")).toBeNull();
+	});
+
+	it("rejects a node link whose url carries userinfo", () => {
+		for (const url of [
+			"https://trusted@evil.tld",
+			"https%3A%2F%2Ftrusted.example.com%40evil.tld",
+			"https://user:pass@evil.tld:7980",
+			"https://trusted.example.com%5C@evil.tld",
+		]) {
+			expect(
+				parseRyuDeepLink(`ryu://nodes/connect?url=${url}&token=t&name=home`)
+			).toBeNull();
+		}
+	});
+
+	it("rejects a node link that is not a readable http(s) address", () => {
+		for (const url of [
+			"node.example.com",
+			"ftp://node.example.com",
+			"javascript://node.example.com",
+			"https://%D0%B0pple.com",
+			"https://node.example.com:99999",
+			"http://2130706433",
+		]) {
+			expect(
+				parseRyuDeepLink(`ryu://nodes/connect?url=${url}&token=t`)
+			).toBeNull();
+		}
+	});
+
+	it("lower-cases the scheme and host of a node link, keeps punycode", () => {
+		expect(
+			parseRyuDeepLink(
+				"RYU://nodes/connect?url=HTTPS://XN--pple-43d.COM:7980&token=t"
+			)
+		).toEqual({
+			kind: "node",
+			name: "node-xn--pple-43d-com",
+			url: "https://xn--pple-43d.com:7980",
+			token: "t",
+		});
 	});
 
 	it("parses a page-navigation link and lower-cases the page key", () => {

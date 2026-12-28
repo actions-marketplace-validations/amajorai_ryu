@@ -9,8 +9,8 @@
 //!
 //!   * A node is awake at the quiet hour, so "installs at 03:00" is true there.
 //!   * A laptop is asleep, or quit, or both. Nothing in this bundle registers a
-//!     calendar or wake launch — `tauri-plugin-autostart` is launch-at-LOGIN,
-//!     not launch-at-a-TIME — so the app cannot promise to be running then.
+//!     calendar or wake launch, `tauri-plugin-autostart` is launch-at-LOGIN,
+//!     not launch-at-a-TIME, so the app cannot promise to be running then.
 //!
 //! So the honest promise is "the next time you open Ryu after the window", with
 //! an immediate install if the app does happen to be running and awake at the
@@ -19,16 +19,16 @@
 //! stored instant against the current time survives a closed lid. Late is fine;
 //! never is not.
 //!
-//! WHERE THE RECORD LIVES, and the two directories it must not be in — the same
+//! WHERE THE RECORD LIVES, and the two directories it must not be in, the same
 //! reasoning as `midnight_wipe.rs`:
 //!
 //!   * NOT `profile::ryu_home_dir()` (`~/.ryu{suffix}`). That is Core's data
-//!     dir, and Core's own record is `ryu_dir().join("pending-update.json")`. A
-//!     desktop record there would collide with Core's on a local node — two
+//!     dir, and Core's own record is `state/pending-update.json` inside it. A
+//!     desktop record there would collide with Core's on a local node, two
 //!     different deferrals, one file, and whichever wrote last wins.
 //!   * NOT localStorage. Every channel ships the same bundle identifier
 //!     (`ai.amajor.ryu.desktop`), so a webview store is shared with the stable
-//!     install rather than scoped to canary — and it is also inside the folder
+//!     install rather than scoped to canary, and it is also inside the folder
 //!     the midnight wipe deletes.
 //!
 //! So: a small JSON file in the OS config dir, profile-suffixed, with a
@@ -36,13 +36,16 @@
 
 use std::path::PathBuf;
 
+#[path = "update_schedule_error.rs"]
+mod update_schedule_error;
+
 use serde::{Deserialize, Serialize};
 
-/// Deliberately NOT `pending-update.json` — that is Core's, in a directory the
+/// Deliberately NOT `pending-update.json`: that is Core's, in a directory the
 /// desktop can also resolve. The distinct basename is the collision guard.
 pub const STATE_FILE: &str = "pending-app-update.json";
 
-/// `<os-config>/ryu{suffix}/` — the mirror of Core's `paths::config_dir()`, and
+/// `<os-config>/ryu{suffix}/`: the mirror of Core's `paths::config_dir()`, and
 /// the same directory `midnight_wipe.rs` writes to.
 ///
 /// `None` when the OS config dir cannot be resolved. There is deliberately no
@@ -62,7 +65,7 @@ fn state_path() -> Option<PathBuf> {
 pub struct PendingAppUpdate {
     /// The whole update verdict the user was shown, PINNED verbatim.
     ///
-    /// Opaque here on purpose — this side stores it, the webview interprets it —
+    /// Opaque here on purpose, this side stores it, the webview interprets it,
     /// but storing the WHOLE verdict rather than just a version string is what
     /// makes the pin real. Re-checking at the window would resolve the static
     /// feed to whatever is newest THEN, which is a different build with different
@@ -83,7 +86,7 @@ pub struct PendingAppUpdate {
 }
 
 /// Wall-clock now, epoch milliseconds. Returns 0 if the system clock is before
-/// the Unix epoch, which reads as "nothing is due yet" — the safe direction.
+/// the Unix epoch, which reads as "nothing is due yet", the safe direction.
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -109,29 +112,33 @@ pub fn get_pending_app_update() -> Option<PendingAppUpdate> {
 /// actually made, and a stale record for a superseded version is not worth
 /// protecting. (Core's `set_pending` makes the same choice for the same reason.)
 #[tauri::command]
-pub fn set_pending_app_update(pending: PendingAppUpdate) -> Result<PendingAppUpdate, String> {
-    let path = state_path().ok_or_else(|| {
-		"could not resolve this machine's config directory, so a deferred update has nowhere to live"
-			.to_string()
-	})?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+pub fn set_pending_app_update(
+    window: tauri::Window,
+    pending: PendingAppUpdate,
+) -> Result<PendingAppUpdate, String> {
+    crate::app_update::require_update_window(window.label())?;
+    if pending.scheduled_for_ms <= 0
+        || pending.version.trim().is_empty()
+        || pending.time_zone.trim().is_empty()
+    {
+        return Err(update_schedule_error::invalid_request());
     }
-    let json = serde_json::to_vec_pretty(&pending).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    // No config dir is `no_config_dir`; an I/O failure is `write_failed:<os text>`.
+    update_schedule_error::write_record(state_path().as_deref(), &pending)?;
     Ok(pending)
 }
 
-/// Forget the booked update. Idempotent — a missing file is success, because
+/// Forget the booked update. Idempotent, a missing file is success, because
 /// the caller's intent ("there should be no pending update") already holds.
 ///
 /// CLEARED BEFORE THE INSTALL, NEVER AFTER. Installing replaces the running
 /// bundle and relaunches, so no "clear on success" line ever executes. A record
 /// that survived its own install would come due again on the next launch and
 /// reinstall forever. Clearing first costs a genuine failure one missed window
-/// instead of a restart loop — the same trade Core's scheduler makes.
+/// instead of a restart loop, the same trade Core's scheduler makes.
 #[tauri::command]
-pub fn clear_pending_app_update() -> Result<(), String> {
+pub fn clear_pending_app_update(window: tauri::Window) -> Result<(), String> {
+    crate::app_update::require_update_window(window.label())?;
     let Some(path) = state_path() else {
         return Ok(());
     };
@@ -167,8 +174,8 @@ mod tests {
     }
 
     /// The collision this basename exists to prevent. Core's record is
-    /// `paths::ryu_dir().join("pending-update.json")`, and the desktop can
-    /// resolve that same directory — so sharing the name would mean a local
+    /// `paths::state_path("pending-update.json")`, and the desktop can
+    /// resolve that same directory, so sharing the name would mean a local
     /// node's Core deferral and the app's own deferral overwriting each other.
     #[test]
     fn the_record_cannot_collide_with_cores() {
@@ -214,8 +221,8 @@ mod tests {
         assert_eq!(back.verdict["tag"], "v0.1.5");
     }
 
-    /// A record whose file is garbage must read as absent. The alternative — a
-    /// hard error at launch — would make a corrupt byte able to stop the app.
+    /// A record whose file is garbage must read as absent. The alternative, a
+    /// hard error at launch, would make a corrupt byte able to stop the app.
     #[test]
     fn a_corrupt_record_reads_as_absent() {
         let parsed: Result<PendingAppUpdate, _> = serde_json::from_slice(b"{ not json");

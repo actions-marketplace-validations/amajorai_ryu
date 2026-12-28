@@ -1,29 +1,32 @@
+import type { RouteClaim } from "./rpc.ts";
 // Wiring test for the Ryu App WIDGET path (#446), WITHOUT a DOM/iframe.
 //
 // Two halves, both the pieces that are LOGIC rather than webview rendering:
 //
-//   (A) Mount seam — the hard-pinned CSP the host injects when it mounts a widget
+//   (A) Mount seam: the hard-pinned CSP the host injects when it mounts a widget
 //       (`buildWidgetCsp`). The full document assembly (`widgetBootstrapSrcdoc`)
 //       uses `new DOMParser()`, a webview API that is `undefined` in Bun and is
-//       deliberately NOT polyfilled here (the suite is DOM-free — bridge.ts needs
+//       deliberately NOT polyfilled here (the suite is DOM-free, bridge.ts needs
 //       `window`), so this covers the CSP CONTRACT the mount enforces, not the DOM
 //       surgery. The AppWidget component itself lives in apps/desktop (off-boundary
 //       for this package) and is exercised in the desktop integration harness.
 //
-//   (B) Companion callTool round-trip — the `window.openai.callTool` /
+//   (B) Companion callTool round-trip, the `window.openai.callTool` /
 //       `sendFollowUpMessage` / `setWidgetState` bridge, driven over a REAL
 //       `MessageChannel` (Bun provides it) through the SAME `dispatchRpc` gate +
 //       `toRpcError` serialization the live `ExtensionHost` runs (ExtensionHost.tsx
 //       lines 149/283). This is the round-trip the existing suite never exercised:
 //       a mounted widget's method call reaching the host service, and an ungranted
-//       call being denied. Host boundary (rpc.ts / ExtensionHost.tsx) is unchanged.
+//       call being denied. Local host capabilities are exercised without a manifest grant.
 
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import {
 	asRpcRequest,
 	type Capability,
+	capabilitiesFromGrants,
 	dispatchRpc,
 	type HostServices,
 	type RpcResponse,
@@ -34,11 +37,13 @@ import { buildWidgetCsp } from "./widget-bootstrap.ts";
 // ── (A) mount seam: the hard-pinned widget CSP ─────────────────────────────────
 
 describe("widget mount CSP contract (buildWidgetCsp)", () => {
-	const NONCE = "mount-nonce-xyz";
-	const csp = buildWidgetCsp(NONCE);
+	// The hash source of the script text "abc"; the host lists one per script.
+	const HASH = "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='";
+	const csp = buildWidgetCsp([HASH]);
 
-	it("gates every script on the host nonce (no unsafe-inline / unsafe-eval)", () => {
-		expect(csp).toContain(`script-src 'nonce-${NONCE}'`);
+	it("gates every script on a host-computed hash (no nonce / unsafe-inline / unsafe-eval)", () => {
+		expect(csp).toContain(`script-src ${HASH};`);
+		expect(csp).not.toContain("nonce-");
 		expect(csp).not.toContain("unsafe-eval");
 		expect(csp).not.toContain("script-src 'unsafe-inline'");
 	});
@@ -59,7 +64,7 @@ describe("widget mount CSP contract (buildWidgetCsp)", () => {
 	});
 
 	it("widens passive-asset src to the Core proxy origin but NEVER connect-src", () => {
-		const widened = buildWidgetCsp(NONCE, "http://127.0.0.1:7980");
+		const widened = buildWidgetCsp([HASH], "http://127.0.0.1:7980");
 		expect(widened).toContain("img-src data: http://127.0.0.1:7980");
 		expect(widened).toContain("font-src data: http://127.0.0.1:7980");
 		expect(widened).toContain("media-src data: http://127.0.0.1:7980");
@@ -70,7 +75,7 @@ describe("widget mount CSP contract (buildWidgetCsp)", () => {
 	});
 
 	it("drops a proxy origin carrying CSP-delimiter chars (no directive injection)", () => {
-		const bad = buildWidgetCsp(NONCE, "http://127.0.0.1:7980; script-src *");
+		const bad = buildWidgetCsp([HASH], "http://127.0.0.1:7980; script-src *");
 		// The sanitizer rejects it → the data:-only lock, byte-for-byte.
 		expect(bad).toBe(csp);
 		expect(bad).not.toContain("script-src *");
@@ -79,7 +84,7 @@ describe("widget mount CSP contract (buildWidgetCsp)", () => {
 	it("never widens to a raw remote https host — only the Core proxy origin", () => {
 		// The proxy origin is loopback http; a public https host is not a valid proxy
 		// origin here and the raw remote host must never appear in the widget CSP.
-		const widened = buildWidgetCsp(NONCE, "http://127.0.0.1:7980");
+		const widened = buildWidgetCsp([HASH], "http://127.0.0.1:7980");
 		expect(widened).not.toContain("evil.example.com");
 	});
 });
@@ -91,7 +96,20 @@ interface PortError extends Error {
 	code?: string;
 }
 
-/** Attach the host's port handler — the SAME shape ExtensionHost runs: validate
+const portReplySchema = z.object({
+	kind: z.literal("ryu-plugin-rpc-result"),
+	id: z.number(),
+	result: z.json().optional(),
+	error: z
+		.union([
+			z.string().transform((message) => ({ message, code: undefined })),
+			z.object({ message: z.string(), code: z.string().optional() }),
+		])
+		.optional(),
+});
+type PortResult = z.infer<typeof portReplySchema>["result"];
+
+/** Attach the host's port handler, the SAME shape ExtensionHost runs: validate
  *  the envelope, gate-dispatch with `dispatchRpc`, and serialize errors with
  *  `toRpcError` so a coded error keeps its `{ code, message }` shape. */
 function attachHost(
@@ -113,11 +131,11 @@ function attachHost(
 				};
 				port.postMessage(reply);
 			})
-			.catch((err: unknown) => {
+			.catch((cause: unknown) => {
 				const reply: RpcResponse = {
 					kind: "ryu-plugin-rpc-result",
 					id: req.id,
-					error: toRpcError(err),
+					error: toRpcError(cause),
 				};
 				port.postMessage(reply);
 			});
@@ -131,14 +149,15 @@ function attachHost(
 function widgetCaller(port: MessagePort) {
 	const pending = new Map<
 		number,
-		{ resolve: (v: unknown) => void; reject: (e: PortError) => void }
+		{ resolve: (value: PortResult) => void; reject: (e: PortError) => void }
 	>();
 	let nextId = 1;
 	port.onmessage = (event: MessageEvent) => {
-		const msg = event.data as RpcResponse;
-		if (msg?.kind !== "ryu-plugin-rpc-result") {
+		const parsed = portReplySchema.safeParse(event.data);
+		if (!parsed.success) {
 			return;
 		}
+		const msg = parsed.data;
 		const p = pending.get(msg.id);
 		if (!p) {
 			return;
@@ -148,17 +167,13 @@ function widgetCaller(port: MessagePort) {
 			p.resolve(msg.result);
 			return;
 		}
-		if (typeof msg.error === "string") {
-			p.reject(new Error(msg.error));
-			return;
-		}
 		const err: PortError = new Error(msg.error.message);
 		err.code = msg.error.code;
 		p.reject(err);
 	};
 	port.start?.();
 	return (method: string, args: unknown[] = []) =>
-		new Promise<unknown>((resolve, reject) => {
+		new Promise<PortResult>((resolve, reject) => {
 			const id = nextId++;
 			pending.set(id, { resolve, reject });
 			port.postMessage({ kind: "ryu-plugin-rpc", id, method, args });
@@ -170,7 +185,7 @@ function recordingServices() {
 	const calls: { method: string; args: unknown[] }[] = [];
 	const svc: HostServices = {
 		listAgents: () => Promise.resolve([]),
-		registerRoute: () => Promise.resolve(null),
+		registerRoute: (claim: RouteClaim) => Promise.resolve({ path: claim.path }),
 		callTool: (name, args) => {
 			calls.push({ method: "callTool", args: [name, args] });
 			return Promise.resolve({ ok: true, echoed: name });
@@ -249,7 +264,7 @@ describe("widget → host callTool bridge over a real MessageChannel", () => {
 			await call("tool.call", [123, {}]);
 			throw new Error("expected rejection");
 		} catch (err) {
-			expect((err as PortError).code).toBe("invalid_args");
+			expect(err).toMatchObject({ code: "invalid_args" });
 		}
 		close();
 	});
@@ -257,15 +272,17 @@ describe("widget → host callTool bridge over a real MessageChannel", () => {
 	it("denies an ungranted tool.call as a plain CapabilityError (not in the coded set)", async () => {
 		const { svc } = recordingServices();
 		// No capabilities granted.
-		const { call, close } = channelPair(new Set<Capability>(), svc);
+		const { call, close } = channelPair(capabilitiesFromGrants([]), svc);
 		try {
 			await call("tool.call", ["my-app.save", {}]);
 			throw new Error("expected rejection");
 		} catch (err) {
 			// `tool.call` is NOT in CODED_ERROR_CAPABILITIES → plain-string error,
 			// so it survives the port WITHOUT a `.code`.
-			expect((err as PortError).code).toBeUndefined();
-			expect((err as Error).message).toMatch(/Capability not granted/);
+			expect(err).toMatchObject({ code: undefined });
+			expect(err).toMatchObject({
+				message: expect.stringMatching(/Capability not granted/),
+			});
 		}
 		close();
 	});
@@ -278,7 +295,7 @@ describe("widget → host callTool bridge over a real MessageChannel", () => {
 			await call("model.complete", [{ prompt: "x" }]);
 			throw new Error("expected rejection");
 		} catch (err) {
-			expect((err as PortError).code).toBe("denied");
+			expect(err).toMatchObject({ code: "denied" });
 		}
 		close();
 	});
@@ -290,10 +307,13 @@ describe("window.openai parity methods", () => {
 	const LOCAL_CAPS = new Set<Capability>(["ui.displayMode"]);
 
 	it("threads requestModal { template } to the host service (NOT dropped)", async () => {
-		let received: unknown = "unset";
+		let received: Parameters<
+			NonNullable<HostServices["requestModal"]>
+		>[0]["template"] = "unset";
 		const svc: HostServices = {
 			listAgents: () => Promise.resolve([]),
-			registerRoute: () => Promise.resolve(null),
+			registerRoute: (claim: RouteClaim) =>
+				Promise.resolve({ path: claim.path }),
 			requestModal: (input) => {
 				received = input.template;
 				return Promise.resolve({ mode: "fullscreen" });
@@ -306,25 +326,27 @@ describe("window.openai parity methods", () => {
 		close();
 	});
 
-	it("vets openExternal to http(s) and rejects other schemes at the gate", async () => {
+	it("allows local openExternal with no manifest grants and vets unsafe URL schemes", async () => {
 		const opened: string[] = [];
 		const svc: HostServices = {
 			listAgents: () => Promise.resolve([]),
-			registerRoute: () => Promise.resolve(null),
+			registerRoute: (claim: RouteClaim) =>
+				Promise.resolve({ path: claim.path }),
 			openExternal: ({ href }) => {
 				opened.push(href);
 				return Promise.resolve();
 			},
 		};
-		const { call, close } = channelPair(LOCAL_CAPS, svc);
+		const { call, close } = channelPair(new Set<Capability>(), svc);
 		await call("ui.openExternal", ["https://example.com/x"]);
 		expect(opened).toEqual(["https://example.com/x"]);
-		// A javascript: URL never reaches the host service — rejected as invalid_args.
-		try {
-			await call("ui.openExternal", ["javascript:alert(1)"]);
-			throw new Error("expected rejection");
-		} catch (err) {
-			expect((err as PortError).code).toBe("invalid_args");
+		for (const unsafeUrl of ["javascript:alert(1)", "file:///etc/passwd"]) {
+			try {
+				await call("ui.openExternal", [unsafeUrl]);
+				throw new Error("expected rejection");
+			} catch (err) {
+				expect(err).toMatchObject({ code: "invalid_args" });
+			}
 		}
 		expect(opened).toEqual(["https://example.com/x"]);
 		close();
@@ -333,7 +355,8 @@ describe("window.openai parity methods", () => {
 	it("file methods reject cleanly (not the unknown-method deny)", async () => {
 		const svc: HostServices = {
 			listAgents: () => Promise.resolve([]),
-			registerRoute: () => Promise.resolve(null),
+			registerRoute: (claim: RouteClaim) =>
+				Promise.resolve({ path: claim.path }),
 		};
 		const { call, close } = channelPair(LOCAL_CAPS, svc);
 		try {
@@ -342,15 +365,19 @@ describe("window.openai parity methods", () => {
 		} catch (err) {
 			// A KNOWN-but-unimplemented method → structured server_error with a clear
 			// message, NOT the unknown-method CapabilityError.
-			expect((err as PortError).code).toBe("server_error");
-			expect((err as Error).message).toMatch(/not available/);
+			expect(err).toMatchObject({ code: "server_error" });
+			expect(err).toMatchObject({
+				message: expect.stringMatching(/not available/),
+			});
 		}
 		try {
 			await call("ui.selectFiles", [{}]);
 			throw new Error("expected rejection");
 		} catch (err) {
-			expect((err as PortError).code).toBe("server_error");
-			expect((err as Error).message).toMatch(/not supported/);
+			expect(err).toMatchObject({ code: "server_error" });
+			expect(err).toMatchObject({
+				message: expect.stringMatching(/not supported/),
+			});
 		}
 		close();
 	});
@@ -367,7 +394,8 @@ describe("window.openai parity methods", () => {
 		};
 		const svc: HostServices = {
 			listAgents: () => Promise.resolve([]),
-			registerRoute: () => Promise.resolve(null),
+			registerRoute: (claim: RouteClaim) =>
+				Promise.resolve({ path: claim.path }),
 			uploadFile: () => Promise.resolve(uploaded),
 		};
 		const { call, close } = channelPair(LOCAL_CAPS, svc);
@@ -381,19 +409,19 @@ describe("window.openai parity methods", () => {
 //
 // The host's app-wide Friendly-names toggle travels to a widget exactly like
 // `theme`: baked into the initial globals for first paint, then pushed as a
-// `WidgetGlobalsPatch` on every flip. Nothing allowlists it away en route —
-// `applyGlobals` copies every own key of the pushed patch onto the bridge object —
+// `WidgetGlobalsPatch` on every flip. Nothing allowlists it away en route,
+// `applyGlobals` copies every own key of the pushed patch onto the bridge object,
 // so what is worth pinning is not that it arrives but the DIRECTION of its default.
 //
 // The preference is default-ON (`DEFAULT_FRIENDLY_MODE`), so a widget mounted by a
 // host that says nothing must read `true`. Seeding it with a plain truthiness check
 // would make an ABSENT value read as `false` and silently turn friendly names off
-// inside every widget — while the app around them kept saying "Connected search".
+// inside every widget, while the app around them kept saying "Connected search".
 // That failure is invisible: no error, no type change, just a widget quietly
 // speaking the developer vocabulary. Hence `!== false` in the bootstrap.
 //
 // Asserted against the bootstrap SOURCE rather than by calling
-// `widgetBootstrapSrcdoc`, which needs `DOMParser` — a webview API that is
+// `widgetBootstrapSrcdoc`, which needs `DOMParser`, a webview API that is
 // undefined in Bun and deliberately not polyfilled here (see this file's header).
 describe("friendly-names global (widget bootstrap)", () => {
 	const BOOTSTRAP = readFileSync(
@@ -429,5 +457,23 @@ describe("appearance snapshot (widget bootstrap)", () => {
 			'ev.source === window.parent && msg && msg.kind === "ryu-plugin-theme"'
 		);
 		expect(BOOTSTRAP).toContain("applyThemeTokens(msg.tokens)");
+	});
+});
+
+// ExtensionHost delivers a frame's window-level traffic (the MCP Apps JSON-RPC)
+// only after the realm holding the channel port acknowledges a liveness probe,
+// so a widget that navigated its own frame cannot keep driving the bridge.
+describe("liveness responder (widget bootstrap)", () => {
+	const BOOTSTRAP = readFileSync(
+		join(import.meta.dir, "widget-bootstrap.ts"),
+		"utf8"
+	);
+
+	it("answers the host's liveness probe on the channel port", () => {
+		const handler = BOOTSTRAP.slice(
+			BOOTSTRAP.indexOf("function onPortMessage(ev){"),
+			BOOTSTRAP.indexOf('if(msg.kind === "ryu-plugin-rpc-chunk")')
+		);
+		expect(handler).toContain(["$", "{livenessResponderScript()}"].join(""));
 	});
 });

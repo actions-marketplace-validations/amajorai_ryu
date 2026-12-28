@@ -1,18 +1,21 @@
 import { abortableDelay } from "@/src/lib/abortable-delay.ts";
+
 // apps/desktop/src/lib/api/channelStatus.ts
 //
 // Live connection status for channel bots (Telegram/Slack/…), consumed by the
 // sidebar to paint an online/offline dot next to the bound agent.
 //
 // Like channels.ts this targets the control plane (:3000, BACKEND_URL), not a
-// Core node — so it can't ride the shared node SSE mux (eventStream.ts). Instead
+// Core node, so it can't ride the shared node SSE mux (eventStream.ts). Instead
 // it opens ONE reconnecting socket to `/api/channels/status/stream` and fans the
 // latest per-channel state out to subscribers. The socket is reference-counted:
 // it opens on the first subscriber, closes when the last leaves, and reconnects
 // with backoff (re-fetching a snapshot on each reconnect so a missed heartbeat
 // while disconnected self-heals).
 
-import { BACKEND_URL, TOKEN_KEY } from "@/lib/auth-client.ts";
+import { activityJsonValueSchema } from "@ryuhq/core-client/activity.ts";
+import { z } from "zod";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
 
 /** Effective liveness state as computed by the control plane. */
 export type ChannelLiveState =
@@ -29,6 +32,21 @@ export interface ChannelStatus {
 	lastHeartbeatAt: string | null;
 	state: ChannelLiveState;
 }
+
+const channelStatusFieldsSchema = z.object({
+	detail: z.string().nullable(),
+	id: z.string(),
+	lastHeartbeatAt: z.string().nullable(),
+	state: z.enum(["online", "connecting", "error", "offline", "unknown"]),
+});
+export const channelStatusSchema = z.custom<ChannelStatus>(
+	(value) =>
+		activityJsonValueSchema.safeParse(value).success &&
+		channelStatusFieldsSchema.safeParse(value).success
+);
+const channelStatusesReplySchema = z.object({
+	statuses: z.array(channelStatusSchema).nullish(),
+});
 
 type StatusMap = Map<string, ChannelLiveState>;
 type Listener = (statuses: StatusMap) => void;
@@ -48,8 +66,9 @@ let running = false;
 
 function authToken(): string | null {
 	try {
-		return localStorage.getItem(TOKEN_KEY);
+		return getActiveToken();
 	} catch {
+		// No readable storage reads as signed out; the loop retries later.
 		return null;
 	}
 }
@@ -79,7 +98,7 @@ async function loadSnapshot(token: string, signal: AbortSignal): Promise<void> {
 	if (!resp.ok) {
 		throw new Error(`status snapshot failed: ${resp.status}`);
 	}
-	const body = (await resp.json()) as { statuses?: ChannelStatus[] };
+	const body = channelStatusesReplySchema.parse(await resp.json());
 	for (const status of body.statuses ?? []) {
 		if (signal.aborted) {
 			return;
@@ -100,11 +119,11 @@ function dispatchFrame(frame: string): void {
 		}
 	}
 	if (event !== "status" || dataLines.length === 0) {
-		// Pings and untagged frames carry no state — ignore them.
+		// Pings and untagged frames carry no state, ignore them.
 		return;
 	}
 	try {
-		applyStatus(JSON.parse(dataLines.join("\n")) as ChannelStatus);
+		applyStatus(channelStatusSchema.parse(JSON.parse(dataLines.join("\n"))));
 	} catch {
 		// Ignore malformed frames; the next heartbeat self-heals.
 	}
@@ -137,6 +156,7 @@ async function pump(token: string, signal: AbortSignal): Promise<void> {
 			}
 		}
 	} finally {
+		// Cleanup only: a stream that already ended or failed has nothing to cancel.
 		await reader.cancel().catch(() => undefined);
 		reader.releaseLock();
 	}
@@ -156,7 +176,7 @@ async function runConnection(signal: AbortSignal): Promise<void> {
 				await pump(token, signal);
 				backoff = INITIAL_BACKOFF_MS; // a clean end resets the backoff
 			} catch {
-				// Connect/read failed (sign-out, control-plane restart) — reconnect.
+				// Connect/read failed (sign-out, control-plane restart), reconnect.
 			}
 		}
 		if (!running || signal.aborted) {
@@ -185,7 +205,7 @@ export function subscribeChannelStatus(listener: Listener): () => void {
 		// runConnection swallows its own errors and loops until torn down; the
 		// catch keeps the promise non-floating without a disallowed `void`.
 		runConnection(controller.signal).catch(() => {
-			// Unreachable — runConnection never rejects.
+			// Unreachable: runConnection never rejects.
 		});
 	}
 

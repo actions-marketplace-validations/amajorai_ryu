@@ -1,5 +1,5 @@
 // Updates tab for the *desktop app itself* (the Tauri client), inside the App
-// Settings dialog. Its sibling — `UpdatesSettings.tsx` in the Gateway dialog —
+// Settings dialog. Its sibling, `UpdatesSettings.tsx` in the Gateway dialog,
 // covers the node's Core/Gateway binaries. The two are separate installs that
 // can sit at different versions (Core is downloaded and updated independently
 // of the shell), so this tab reads the running app's own version from Tauri
@@ -13,12 +13,14 @@
 // automatic-updates switch still governs the active node's Core binaries.
 
 import { UpdatesView } from "@ryu/blocks/desktop/updates.tsx";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { getVersion } from "@tauri-apps/api/app";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sileo } from "sileo";
 import {
 	canDeferAppUpdate,
 	installUpdate,
+	isEligibleForAppUpdate,
 	prepareUpdate,
 	showDownloadUpdatePrompt,
 	showPreparedUpdatePrompt,
@@ -53,6 +55,7 @@ import {
 } from "@/src/lib/app-update-schedule.ts";
 import { verdictAppliesToApp } from "@/src/lib/app-version.ts";
 import { appDisplayName } from "@/src/lib/channel-brand.ts";
+import { desktopCommandErrorLine } from "@/src/lib/desktop-command-error-messages.ts";
 import {
 	formatUpdatesCutoff,
 	getUpdatesWindowEnd,
@@ -62,6 +65,7 @@ import { useSettingsDialog } from "@/src/store/useSettingsDialog.ts";
 import { ReleaseChannelPicker } from "./UpdatesSettings.tsx";
 
 export function AppUpdatesSettings() {
+	const tl = useLiteralMessages();
 	const getNode = useActiveNodeGetter();
 	const [version, setVersion] = useState<string | null>(null);
 	const [automaticDownload, setAutomaticDownload] = useState(true);
@@ -71,6 +75,16 @@ export function AppUpdatesSettings() {
 	// book. Not derivable from the toast, which is fire-and-forget.
 	const [available, setAvailable] = useState<UpdateCheck | null>(null);
 	const [pending, setPending] = useState<PendingAppUpdate | null>(null);
+	// Native preference commands complete independently, so a slow older write
+	// could land after a newer one. Issue them in order, so the newest choice
+	// is always the one written last.
+	const preferenceWrites = useRef<Promise<void>>(Promise.resolve());
+	// The value the native store last confirmed (initial read or accepted write)
+	// and the id of the newest queued write. A refusal rolls back to the saved
+	// value, never to a stale optimistic one, and only when no newer choice is
+	// queued behind it (that choice decides what the switch shows).
+	const savedAutomaticDownload = useRef(true);
+	const latestPreferenceWrite = useRef(0);
 	const preparedSnapshot = useSyncExternalStore(
 		subscribePreparedAppUpdate,
 		getPreparedAppUpdateSnapshot,
@@ -83,7 +97,8 @@ export function AppUpdatesSettings() {
 		void (async () => {
 			// The app's own version comes from Tauri. Outside a Tauri shell (the
 			// browser dev server) that call rejects, so fall back to Core's
-			// reported version rather than showing nothing.
+			// reported version rather than showing nothing. With neither, the row
+			// shows no version, which is the truth.
 			const [appVersion, info, enabled, booked] = await Promise.all([
 				getVersion().catch(() => null),
 				getVersionInfo(target).catch(() => null),
@@ -94,8 +109,11 @@ export function AppUpdatesSettings() {
 				return;
 			}
 			setVersion(appVersion ?? info?.ryu_version ?? null);
+			savedAutomaticDownload.current = enabled;
 			setAutomaticDownload(enabled);
 			setPending(booked);
+			// Only refreshes the prepared-update notice; on failure it keeps its last
+			// value and installUpdate reads the prepared build again anyway.
 			await getPreparedAppUpdate().catch(() => null);
 		})();
 		return () => {
@@ -104,19 +122,27 @@ export function AppUpdatesSettings() {
 	}, [getNode]);
 
 	const onToggle = async (next: boolean) => {
-		const previous = automaticDownload;
 		setAutomaticDownload(next);
-		try {
-			const ok = await setAutomaticAppUpdateDownload(next);
-			if (ok) {
-				return;
-			}
-			setAutomaticDownload(previous);
-			sileo.error({ title: "Could not save the automatic-download setting" });
-		} catch {
-			setAutomaticDownload(previous);
-			sileo.error({ title: "Could not save the automatic-download setting" });
+		latestPreferenceWrite.current += 1;
+		const writeId = latestPreferenceWrite.current;
+		const write = preferenceWrites.current.then(() =>
+			setAutomaticAppUpdateDownload(next)
+		);
+		preferenceWrites.current = write.then(
+			() => undefined,
+			() => undefined
+		);
+		// A rejected write is a refusal: rolled back and toasted below.
+		const saved = await write.catch(() => false);
+		if (saved) {
+			savedAutomaticDownload.current = next;
+			return;
 		}
+		if (writeId !== latestPreferenceWrite.current) {
+			return;
+		}
+		setAutomaticDownload(savedAutomaticDownload.current);
+		sileo.error({ title: "Could not save the automatic-download setting" });
 	};
 
 	const onCheck = async () => {
@@ -125,7 +151,7 @@ export function AppUpdatesSettings() {
 			// Resolve the node ONCE: the clamp decision and the install must target
 			// the same node even if the active one changes mid-await.
 			const node = getNode();
-			// Clamp ONLY this app's own local node — a remote/cloud Core has no
+			// Clamp ONLY this app's own local node, a remote/cloud Core has no
 			// lifetime owner. See `CheckForUpdateOptions.clamp`.
 			const verdict = await checkForUpdate(toTarget(node), {
 				clamp: isLocalNode(node),
@@ -134,6 +160,9 @@ export function AppUpdatesSettings() {
 			// version strings, see update.ts) or Core's fail-open verdict with an
 			// `error` field. Both must never read as "you're up to date".
 			if (updateCheckFailed(verdict)) {
+				// Drop any earlier verdict so "Install later" cannot book a release
+				// this failed check could not confirm is still the newest.
+				setAvailable(null);
 				sileo.error({
 					title: "Couldn't check for updates",
 					description: verdict.error ?? "Check your connection and try again.",
@@ -141,34 +170,47 @@ export function AppUpdatesSettings() {
 				return;
 			}
 			setRestricted(verdict.restricted_by_cutoff === true);
-			// This tab is about the APP bundle — that is why the version above comes
+			// This tab is about the APP bundle, that is why the version above comes
 			// from Tauri rather than Core's `/api/version`. The verdict has to be
 			// held to the same standard: Core reports its OWN version as `current`,
 			// and a `~/.ryu/bin/ryu-core` left behind at an older version made this
-			// check answer "Update available — v0.1.3" to an app already on 0.1.3.
+			// check answer "Update available, v0.1.3" to an app already on 0.1.3.
 			const appIsBehind = await verdictAppliesToApp(verdict);
 			// Only hold a verdict that can actually be BOOKED. A deferral is
 			// replayed at the window without a re-check, so it needs a local node's
 			// verdict, a tag to pin to, and a non-rolling channel; without those the
 			// install would silently resolve to whatever is newest then. Hiding the
-			// offer is the honest failure — the alternative is a button that takes
+			// offer is the honest failure, the alternative is a button that takes
 			// the promise and breaks it eight hours later, unattended.
 			setAvailable(
 				appIsBehind && canDeferAppUpdate(verdict, node) ? verdict : null
 			);
 			if (!appIsBehind) {
 				// An explicit check asks a factual question and must get a factual
-				// answer — not a persistent purchase prompt. Finite duration, both
+				// answer, not a persistent purchase prompt. Finite duration, both
 				// versions named.
 				if (verdict.restricted_by_cutoff) {
 					sileo.info({
 						title: "Ryu is up to date for your updates window",
 						description: verdict.cutoff_unresolved
-							? `v${verdict.latest_unrestricted ?? verdict.latest} has been released, after your updates window ended.`
+							? tl(
+									"v{latestVersion} has been released, after your updates window ended.",
+									{
+										latestVersion:
+											verdict.latest_unrestricted ?? verdict.latest,
+									}
+								)
 							: // `version` (the app's own, from Tauri) not `verdict.current`
-								// (the answering Core's) — this sentence names the build the
+								// (the answering Core's): this sentence names the build the
 								// user is looking at in the row right above it.
-								`You're on v${version ?? verdict.current}. v${verdict.latest_unrestricted ?? verdict.latest} was released after your updates window ended.`,
+								tl(
+									"You're on v{currentVersion}. v{latestVersion} was released after your updates window ended.",
+									{
+										currentVersion: version ?? verdict.current,
+										latestVersion:
+											verdict.latest_unrestricted ?? verdict.latest,
+									}
+								),
 						duration: 8000,
 						button: {
 							title: "Extend updates",
@@ -183,15 +225,17 @@ export function AppUpdatesSettings() {
 				return;
 			}
 			if (!automaticDownload) {
-				showDownloadUpdatePrompt(verdict, { node });
+				showDownloadUpdatePrompt(verdict, tl, { node });
 				return;
 			}
 			try {
-				const prepared = await prepareUpdate(verdict, { node });
+				const prepared = await prepareUpdate(verdict, tl, { node });
 				if (prepared) {
-					showPreparedUpdatePrompt(verdict, { node });
-				} else {
-					showDownloadUpdatePrompt(verdict, { node });
+					showPreparedUpdatePrompt(verdict, tl, { node });
+				} else if (isEligibleForAppUpdate(verdict)) {
+					// Outside the updates window `prepareUpdate` already said so; a
+					// second "Download update" toast on top would only repeat it.
+					showDownloadUpdatePrompt(verdict, tl, { node });
 				}
 			} catch (error) {
 				sileo.error({
@@ -209,7 +253,7 @@ export function AppUpdatesSettings() {
 	// The WHOLE verdict is stored, not just its version: what installs at the
 	// window is then the build the user is looking at right now, notes and all.
 	// Re-checking then would resolve the static feed to whatever is newest at
-	// 03:00 — a different release, on a machine they deliberately chose not to
+	// 03:00, a different release, on a machine they deliberately chose not to
 	// touch during the day.
 	const onDefer = async () => {
 		if (!available) {
@@ -218,19 +262,28 @@ export function AppUpdatesSettings() {
 		try {
 			const booked = await scheduleAppUpdate(available);
 			setPending(booked);
-			sileo.info({ title: describePendingAppUpdate(booked), duration: 8000 });
+			sileo.info({
+				title: describePendingAppUpdate(booked, tl),
+				duration: 8000,
+			});
 		} catch (err) {
 			// A deferral that could not be written must never be reported as booked
-			// — that is the exact failure shape this whole feature exists to avoid.
+			// that is the exact failure shape this whole feature exists to avoid.
 			sileo.error({
 				title: "Couldn't schedule the update",
-				description: err instanceof Error ? err.message : String(err),
+				description: desktopCommandErrorLine(err, tl),
 			});
 		}
 	};
 
 	const onCancelDefer = async () => {
-		await clearPendingAppUpdate();
+		if (!(await clearPendingAppUpdate())) {
+			sileo.error({
+				title: "Couldn't cancel the scheduled update",
+				description: "The update is still scheduled. Try cancelling it again.",
+			});
+			return;
+		}
 		setPending(null);
 		sileo.info({ title: "Scheduled update cancelled", duration: 4000 });
 	};
@@ -243,6 +296,9 @@ export function AppUpdatesSettings() {
 				clamp: isLocalNode(node),
 			});
 			if (updateCheckFailed(verdict)) {
+				// Drop any earlier verdict so "Install later" cannot book a release
+				// this failed check could not confirm is still the newest.
+				setAvailable(null);
 				sileo.error({
 					title: "Couldn't verify the prepared update",
 					description: verdict.error ?? "Check your connection and try again.",
@@ -250,11 +306,12 @@ export function AppUpdatesSettings() {
 				return;
 			}
 			if (!(await verdictAppliesToApp(verdict))) {
+				// Best-effort refresh of the notice; the result shown is the toast.
 				await getPreparedAppUpdate().catch(() => null);
 				sileo.success({ title: "Ryu is up to date" });
 				return;
 			}
-			await installUpdate(verdict, { node });
+			await installUpdate(verdict, tl, { node });
 		} finally {
 			setChecking(false);
 		}
@@ -273,12 +330,23 @@ export function AppUpdatesSettings() {
 	let updatesWindowNotice: string | undefined;
 	if (windowEnd) {
 		updatesWindowNotice = restricted
-			? `Your lifetime updates ended on ${formatUpdatesCutoff(windowEnd)}. Ryu stays on the newest build they cover. Buy lifetime access again at the current price for another year, or post about Ryu at ryu.com/redeem to earn a free year.`
-			: `Updates included through ${formatUpdatesCutoff(windowEnd)}.`;
+			? tl(
+					"Your lifetime updates ended on {endDate}. Ryu stays on the newest build they cover. Buy lifetime access again at the current price for another year, or post about Ryu at ryu.com/redeem to earn a free year.",
+					{ endDate: formatUpdatesCutoff(windowEnd) }
+				)
+			: tl("Updates included through {endDate}.", {
+					endDate: formatUpdatesCutoff(windowEnd),
+				});
 	}
 
 	return (
 		<div className="space-y-6">
+			<p className="text-muted-foreground text-sm">
+				App updates can restart the local runtime. Ryu checks for updates every
+				4 hours and installs a downloaded update when you restart or quit Ryu,
+				never while local chats, tools, or workflows are running. Remote nodes
+				continue running.
+			</p>
 			<UpdatesView
 				automaticUpdateAriaLabel={APP_UPDATE_DOWNLOAD_ARIA_LABEL}
 				automaticUpdateDescription={APP_UPDATE_DOWNLOAD_DESCRIPTION}
@@ -286,10 +354,11 @@ export function AppUpdatesSettings() {
 				autoUpdate={automaticDownload}
 				checking={checking}
 				deferredInstallNotice={
-					pending ? describePendingAppUpdate(pending) : undefined
+					pending ? describePendingAppUpdate(pending, tl) : undefined
 				}
 				installPreparedDisabled={checking}
 				installPreparedLabel={APP_UPDATE_INSTALL_ACTION}
+				// Each handler below toasts its own failures, so the catches drop nothing.
 				onCancelDeferredInstall={
 					pending
 						? () => {
@@ -327,7 +396,10 @@ export function AppUpdatesSettings() {
 				}}
 				preparedUpdateNotice={
 					preparedSnapshot.kind === "ready"
-						? `v${preparedSnapshot.update.version} is downloaded and signature-verified. Install it when you're ready.`
+						? tl(
+								"v{version} is downloaded and signature-verified. Install it when you're ready.",
+								{ version: preparedSnapshot.update.version }
+							)
 						: undefined
 				}
 				productName={appDisplayName(version)}

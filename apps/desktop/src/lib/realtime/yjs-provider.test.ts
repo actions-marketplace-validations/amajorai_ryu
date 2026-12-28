@@ -1,4 +1,4 @@
-// Unit tests for RyuYjsProvider's reconnect behaviour — the half of multiplayer
+// Unit tests for RyuYjsProvider's reconnect behaviour, the half of multiplayer
 // durability that both CRDT surfaces (the notes editor and the database grid)
 // depend on, because each constructs a provider directly instead of going
 // through `useRealtimeRoom`.
@@ -14,7 +14,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { RyuYjsProvider, type RyuYjsStatus } from "./yjs-provider.ts";
 
-/** Core's CLOSE_POLICY — an ACL denial. */
+/** Core's CLOSE_POLICY: an ACL denial. */
 const CLOSE_POLICY = 1008;
 /** A normal abnormal-closure code (socket died). */
 const CLOSE_ABNORMAL = 1006;
@@ -24,9 +24,9 @@ class FakeSocket {
 
 	binaryType = "";
 	onopen: (() => void) | null = null;
-	onmessage: ((event: unknown) => void) | null = null;
+	onmessage: ((event: MessageEvent) => void) | null = null;
 	onclose: ((event: { code: number }) => void) | null = null;
-	onerror: ((event: unknown) => void) | null = null;
+	onerror: ((event: Event) => void) | null = null;
 	readyState = 0;
 	sent: unknown[] = [];
 
@@ -34,7 +34,7 @@ class FakeSocket {
 		FakeSocket.instances.push(this);
 	}
 
-	send(data: unknown): void {
+	send(data: Parameters<WebSocket["send"]>[0]): void {
 		this.sent.push(data);
 	}
 
@@ -93,11 +93,19 @@ async function waitFor(
 describe("RyuYjsProvider reconnect", () => {
 	beforeEach(() => {
 		FakeSocket.instances = [];
-		(globalThis as { WebSocket: unknown }).WebSocket = FakeSocket;
+		Object.defineProperty(globalThis, "WebSocket", {
+			configurable: true,
+			writable: true,
+			value: FakeSocket,
+		});
 	});
 
 	afterEach(() => {
-		(globalThis as { WebSocket: unknown }).WebSocket = originalWebSocket;
+		Object.defineProperty(globalThis, "WebSocket", {
+			configurable: true,
+			writable: true,
+			value: originalWebSocket,
+		});
 	});
 
 	test("re-opens after the socket dies", async () => {

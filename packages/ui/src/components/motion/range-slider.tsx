@@ -2,9 +2,26 @@
 
 // beui.dev/components/motion/range-slider
 
+import type { MotionStyle } from "motion/react";
+import type { CSSProperties } from "react";
+import css from "./range-slider.module.css";
+
+interface Inline1Style extends MotionStyle {
+	"--range-slider-1-background-color"?: MotionStyle["backgroundColor"];
+	"--range-slider-1-width"?: MotionStyle["width"];
+}
+interface Inline2Style extends CSSProperties {
+	"--range-slider-2-left"?: CSSProperties["left"];
+}
+interface Inline3Style extends MotionStyle {
+	"--range-slider-3-left"?: MotionStyle["left"];
+	"--range-slider-3-x"?: MotionStyle["x"];
+	"--range-slider-3-y"?: MotionStyle["y"];
+}
+
 import { type SliderOptions, useSlider } from "@ryu/ui/hooks/use-slider.ts";
-import { SPRING_GLIDE } from "@ryu/ui/lib/ease";
-import { cn } from "@ryu/ui/lib/utils";
+import { SPRING_GLIDE } from "@ryu/ui/lib/ease.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import {
 	motion,
 	useMotionTemplate,
@@ -41,7 +58,7 @@ export interface RangeSliderProps extends SliderOptions {
 
 /**
  * Stepped slider: a tick dot per step and a vertical-bar thumb that bounces as
- * it lands on each one. The discrete counterpart to `FluidSlider` — use it when
+ * it lands on each one. The discrete counterpart to `FluidSlider`; use it when
  * the value is one of a handful of named levels, not a continuous amount.
  */
 export function RangeSlider({
@@ -62,8 +79,9 @@ export function RangeSlider({
 	const smooth = useSpring(target, SPRING_GLIDE);
 	const pos = reduce ? target : smooth;
 	const left = useMotionTemplate`${pos}%`;
-	// Self-offset the thumb from 0% (flush left) to -100% (flush right) of its
-	// own width so it stays fully inside the track at both ends — no clip, no gap.
+	// Self-offset the thumb from 0% (flush start) to -100% (flush end) of its
+	// own width so it stays fully inside the track at both ends, with no clip and no gap.
+	// The module stylesheet negates it under RTL, where the end is on the left.
 	const thumbX = useTransform(pos, (p) => `${-p}%`);
 
 	// Floor rather than round, so a range the step does not divide (0 to 10 by 4)
@@ -78,6 +96,15 @@ export function RangeSlider({
 				)
 			: [];
 
+	const inline1Style: Inline1Style = {
+		"--range-slider-1-width": left,
+		"--range-slider-1-background-color": fillColor,
+	};
+	const inline3Style: Inline3Style = {
+		"--range-slider-3-left": left,
+		"--range-slider-3-x": thumbX,
+		"--range-slider-3-y": "-50%",
+	};
 	return (
 		<div
 			{...trackProps}
@@ -90,16 +117,22 @@ export function RangeSlider({
 			)}
 			data-slot="slider"
 		>
-			{/* fill — runs from the left edge to the thumb. Neutral by default; a
+			{/* The fill runs from the inline start to the thumb. Neutral by default; a
 			    `fillColor` tints it and cross-fades as the value lands elsewhere. */}
 			<motion.div
-				className={cn(
-					"absolute inset-y-0 left-0",
-					fillColor
-						? "transition-[background-color] duration-300 ease-out"
-						: "bg-foreground/15"
-				)}
-				style={{ width: left, backgroundColor: fillColor }}
+				className={[
+					css.inline1,
+					cn(
+						"absolute inset-y-0 start-0",
+						fillColor
+							? [
+									css.fillTint,
+									"transition-[background-color] duration-300 ease-out",
+								]
+							: "bg-foreground/15"
+					),
+				].join(" ")}
+				style={inline1Style}
 			/>
 
 			{/* Ticks, inset by half the thumb's width. That inset is the span the
@@ -107,23 +140,32 @@ export function RangeSlider({
 			<div className="pointer-events-none absolute inset-x-[3px] inset-y-0">
 				{ticks.map((t) => {
 					const tp = ((t - min) / (max - min)) * 100;
+					const inline2Style: Inline2Style = {
+						"--range-slider-2-left": `${tp}%`,
+					};
 					return (
 						<span
-							className="absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/25"
+							className={[
+								css.inline2,
+								"absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/25 rtl:translate-x-1/2",
+							].join(" ")}
 							key={t}
-							style={{ left: `${tp}%` }}
+							style={inline2Style}
 						/>
 					);
 				})}
 			</div>
 
-			{/* vertical bar thumb — contained at both ends via thumbX */}
+			{/* The thumbX offset keeps the bar thumb inside the track at both ends. */}
 			<motion.div
 				{...sliderProps}
 				animate={reduce ? undefined : { scaleY: dragging ? 1.35 : 1 }}
-				className="absolute top-1/2 h-5 w-1.5 rounded-sm bg-foreground shadow-sm outline-none ring-foreground/30 ring-inset focus-visible:ring-4"
+				className={[
+					css.inline3,
+					"absolute top-1/2 h-5 w-1.5 rounded-sm bg-foreground shadow-sm outline-none ring-foreground/30 ring-inset focus-visible:ring-4",
+				].join(" ")}
 				data-slot="slider-thumb"
-				style={{ left, x: thumbX, y: "-50%" }}
+				style={inline3Style}
 				transition={SPRING_BOUNCY}
 			/>
 		</div>

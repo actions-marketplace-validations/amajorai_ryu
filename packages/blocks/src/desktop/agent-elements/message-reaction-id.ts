@@ -1,3 +1,5 @@
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+
 /**
  * Core mints message ids as UUID v4 (`uuid::Uuid::new_v4()` in
  * `ConversationStore::append_message`). The AI SDK's client-side `generateId`
@@ -10,8 +12,8 @@ const SERVER_MESSAGE_ID =
 /**
  * Whether a message id came from Core and can therefore carry a reaction.
  *
- * The composer puts a message on screen — hoverable, with a client-generated id
- * — well before Core has persisted it and assigned the real one. Reacting in
+ * The composer puts a message on screen, hoverable, with a client-generated id
+ * well before Core has persisted it and assigned the real one. Reacting in
  * that window is a guaranteed 404: Core deliberately ships NO retarget fallback,
  * because silently re-pointing a reaction at whichever row the server created
  * later is how a reaction lands on the wrong message. So the affordance stays
@@ -28,5 +30,5 @@ const SERVER_MESSAGE_ID =
 export function isServerAssignedMessageId(
 	messageId: string | undefined
 ): messageId is string {
-	return typeof messageId === "string" && SERVER_MESSAGE_ID.test(messageId);
+	return isNativeText(messageId) && SERVER_MESSAGE_ID.test(messageId);
 }

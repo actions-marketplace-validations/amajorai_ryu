@@ -1,3 +1,6 @@
+import type { ViewSourceRow } from "@ryu/app-host/views";
+import { z } from "zod";
+
 // apps/desktop/src/lib/sidebar/date-buckets.ts
 //
 // The sidebar's ChatGPT-style date buckets, as a primitive ANY list can use.
@@ -38,34 +41,104 @@ export type DatedBucketKey =
  */
 export const UNDATED_BUCKET_KEY = "undated";
 
-export type DateBucketKey = DatedBucketKey | typeof UNDATED_BUCKET_KEY;
+export type DateBucketKey =
+	| DatedBucketKey
+	| MonthBucketKey
+	| typeof UNDATED_BUCKET_KEY;
 
-/** The dated buckets in their natural (chronological) order. */
+/** Whether a bucket key is one of the calendar-month buckets. */
+export function isMonthBucketKey(key: string): key is MonthBucketKey {
+	return key.startsWith("month:");
+}
+
+/** Resolves the calendar month a timestamp falls in: a stable id (unique per
+ *  month and year) and the label its header shows. */
+export type MonthOf = (ts: number) => { id: string; label: string };
+
+/**
+ * The default {@link MonthOf}: the runtime's local calendar and locale, with the
+ * year added only when it differs from `startOfToday`'s. The sidebar passes a
+ * display-zone aware one instead (see `DateGroupedRows`).
+ */
+export function localMonthOf(startOfToday: number): MonthOf {
+	const currentYear = new Date(startOfToday).getFullYear();
+	const monthOnly = new Intl.DateTimeFormat(undefined, { month: "long" });
+	const monthYear = new Intl.DateTimeFormat(undefined, {
+		month: "long",
+		year: "numeric",
+	});
+	return (ts) => {
+		const date = new Date(ts);
+		const year = date.getFullYear();
+		return {
+			id: `${year}-${String(date.getMonth() + 1).padStart(2, "0")}`,
+			label: (year === currentYear ? monthOnly : monthYear).format(date),
+		};
+	};
+}
+
+/**
+ * A calendar-month bucket (`month:<id>`), used for everything older than the
+ * "Previous 30 days" window so a long history reads "October", "September",
+ * "August 2025" the way ChatGPT and Grok list it, instead of one vague "Older".
+ */
+export type MonthBucketKey = `month:${string}`;
+
+/** The dated buckets in their natural (chronological) order. The last two only
+ *  surface from {@link dateBucketKey}; {@link bucketByDate} splits their rows
+ *  into calendar months. */
 export const DATE_BUCKETS: readonly { key: DatedBucketKey; label: string }[] = [
 	{ key: "today", label: "Today" },
 	{ key: "yesterday", label: "Yesterday" },
-	{ key: "last-week", label: "Last week" },
-	{ key: "last-month", label: "Last month" },
+	{ key: "last-week", label: "Previous 7 days" },
+	{ key: "last-month", label: "Previous 30 days" },
 	{ key: "last-year", label: "Last year" },
 	{ key: "older", label: "Older" },
 ];
 
-export const DATE_BUCKET_LABELS: Record<string, string> = {
-	...Object.fromEntries(DATE_BUCKETS.map((b) => [b.key, b.label])),
+const dateBucketLabelsSchema = z.object({
+	today: z.string(),
+	yesterday: z.string(),
+	"last-week": z.string(),
+	"last-month": z.string(),
+	"last-year": z.string(),
+	older: z.string(),
+	undated: z.string(),
+});
+export const DATE_BUCKET_LABELS = dateBucketLabelsSchema.parse({
+	...Object.fromEntries(
+		DATE_BUCKETS.map((bucket) => [bucket.key, bucket.label])
+	),
 	[UNDATED_BUCKET_KEY]: "Undated",
-};
+});
+const nativeEpochSchema = z.union([
+	z.number(),
+	z.nan(),
+	z.literal(Number.POSITIVE_INFINITY),
+	z.literal(Number.NEGATIVE_INFINITY),
+]);
+const timestampSchema = z.union([nativeEpochSchema, z.string()]);
 
 export const DAY_MS = 86_400_000;
+
+/** Display-zone civil starts; rolling windows count dates, not 24-hour spans. */
+export interface DateBucketCivilStarts {
+	lastMonth: number;
+	lastWeek: number;
+	lastYear: number;
+	yesterday: number;
+}
 
 /** Normalize a timestamp (epoch ms, ISO string, or absent) to a comparable epoch. */
 export function toEpoch(value: number | string | null | undefined): number {
 	if (value == null) {
 		return 0;
 	}
-	if (typeof value === "number") {
-		return value;
+	const text = z.string().safeParse(value);
+	if (!text.success) {
+		return nativeEpochSchema.parse(value);
 	}
-	const parsed = Date.parse(value);
+	const parsed = Date.parse(text.data);
 	return Number.isNaN(parsed) ? 0 : parsed;
 }
 
@@ -89,21 +162,22 @@ export function stampEpoch(
 /** Which dated bucket a timestamp falls into, relative to the start of today. */
 export function dateBucketKey(
 	ts: number,
-	startOfToday: number
+	startOfToday: number,
+	civilStarts?: DateBucketCivilStarts
 ): DatedBucketKey {
 	if (ts >= startOfToday) {
 		return "today";
 	}
-	if (ts >= startOfToday - DAY_MS) {
+	if (ts >= (civilStarts?.yesterday ?? startOfToday - DAY_MS)) {
 		return "yesterday";
 	}
-	if (ts >= startOfToday - 7 * DAY_MS) {
+	if (ts >= (civilStarts?.lastWeek ?? startOfToday - 7 * DAY_MS)) {
 		return "last-week";
 	}
-	if (ts >= startOfToday - 30 * DAY_MS) {
+	if (ts >= (civilStarts?.lastMonth ?? startOfToday - 30 * DAY_MS)) {
 		return "last-month";
 	}
-	if (ts >= startOfToday - 365 * DAY_MS) {
+	if (ts >= (civilStarts?.lastYear ?? startOfToday - 365 * DAY_MS)) {
 		return "last-year";
 	}
 	return "older";
@@ -119,8 +193,9 @@ export interface DateBucket<T> {
 /**
  * Bucket any rows by the timestamp `stampOf` reads off them.
  *
- * Returns only the NON-EMPTY buckets, in chronological (Today → Older → Undated)
- * order, each sorted most-recent-first. Rows `stampOf` cannot date keep their
+ * Returns only the NON-EMPTY buckets, in chronological order (Today, Yesterday,
+ * Previous 7 days, Previous 30 days, then one bucket per calendar month, newest
+ * first, then Undated), each sorted most-recent-first. Rows `stampOf` cannot date keep their
  * incoming order in the trailing {@link UNDATED_BUCKET_KEY} bucket.
  *
  * `startOfToday` is midnight in the *display* zone (`startOfTodayMs()`), not the
@@ -130,9 +205,15 @@ export interface DateBucket<T> {
 export function bucketByDate<T>(
 	items: readonly T[],
 	stampOf: (item: T) => number | string | null | undefined,
-	startOfToday: number
+	startOfToday: number,
+	civilStarts?: DateBucketCivilStarts,
+	monthOf: MonthOf = localMonthOf(startOfToday)
 ): DateBucket<T>[] {
 	const byKey = new Map<DateBucketKey, { epoch: number; item: T }[]>();
+	const months = new Map<
+		MonthBucketKey,
+		{ entries: { epoch: number; item: T }[]; label: string; newest: number }
+	>();
 	const undated: T[] = [];
 	for (const item of items) {
 		const epoch = stampEpoch(stampOf(item));
@@ -140,7 +221,23 @@ export function bucketByDate<T>(
 			undated.push(item);
 			continue;
 		}
-		const key = dateBucketKey(epoch, startOfToday);
+		const key = dateBucketKey(epoch, startOfToday, civilStarts);
+		if (key === "last-year" || key === "older") {
+			const month = monthOf(epoch);
+			const monthKey: MonthBucketKey = `month:${month.id}`;
+			const existing = months.get(monthKey);
+			if (existing) {
+				existing.entries.push({ epoch, item });
+				existing.newest = Math.max(existing.newest, epoch);
+			} else {
+				months.set(monthKey, {
+					entries: [{ epoch, item }],
+					label: month.label,
+					newest: epoch,
+				});
+			}
+			continue;
+		}
 		const existing = byKey.get(key);
 		if (existing) {
 			existing.push({ epoch, item });
@@ -156,11 +253,21 @@ export function bucketByDate<T>(
 			out.push({ items: bucket.map((entry) => entry.item), key, label });
 		}
 	}
+	for (const [key, month] of [...months.entries()].sort(
+		(a, b) => b[1].newest - a[1].newest
+	)) {
+		month.entries.sort((a, b) => b.epoch - a.epoch);
+		out.push({
+			items: month.entries.map((entry) => entry.item),
+			key,
+			label: month.label,
+		});
+	}
 	if (undated.length > 0) {
 		out.push({
 			items: undated,
 			key: UNDATED_BUCKET_KEY,
-			label: DATE_BUCKET_LABELS[UNDATED_BUCKET_KEY] as string,
+			label: DATE_BUCKET_LABELS[UNDATED_BUCKET_KEY],
 		});
 	}
 	return out;
@@ -193,15 +300,10 @@ export const CONTRIBUTED_DATE_KEYS: readonly string[] = [
  * has one, else the first {@link CONTRIBUTED_DATE_KEYS} member the row actually
  * carries. `null` = this row cannot be dated (see {@link UNDATED_BUCKET_KEY}).
  */
-export function rowStamp(
-	row: Record<string, unknown>,
-	dateKey?: string
-): number | null {
+export function rowStamp(row: ViewSourceRow, dateKey?: string): number | null {
 	const read = (key: string): number | null => {
-		const value = row[key];
-		return typeof value === "number" || typeof value === "string"
-			? stampEpoch(value)
-			: null;
+		const value = timestampSchema.safeParse(row[key]);
+		return value.success ? stampEpoch(value.data) : null;
 	};
 	if (dateKey) {
 		return read(dateKey);

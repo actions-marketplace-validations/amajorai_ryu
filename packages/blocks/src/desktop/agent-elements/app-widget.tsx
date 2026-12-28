@@ -1,3 +1,9 @@
+"use client";
+
+import { isNativeFunction } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
+import styles from "./elements-one.module.css";
+import type { AgentGeometryStyle } from "./elements-one-style.ts";
 // The WIDGET RENDERER (Ryu Apps). Mounted by the tool-renderer for a
 // `data-tool-widget-available` part, through the `WidgetHostContext` slot the
 // surface provides. It is the widget-specific sibling of `PluginHostPanel`:
@@ -23,20 +29,15 @@
 // renders the message list renders widgets: the desktop chat and the island
 // mini-chat both mount THIS component. The two shell-specific facts (how to open
 // a browser, which node origin proxies assets) arrive as `WidgetHostEnv` on the
-// context — see widget-host-context.tsx.
+// context, see widget-host-context.tsx.
 
-import {
-	COMPANION_THEME_MUTATION_ATTRIBUTES,
-	readCompanionThemeTokens,
-} from "@ryu/app-host/companion-theme";
+import { COMPANION_THEME_MUTATION_ATTRIBUTES } from "@ryu/app-host/companion-theme";
 import { ExtensionHost } from "@ryu/app-host/ExtensionHost";
+import { useModelContextStore } from "@ryu/app-host/model-context";
 import {
 	type Capability,
-	CodedRpcError,
 	capabilitiesFromGrants,
-	createI18nHostServices,
 	type HostPush,
-	type HostServices,
 	type WidgetGlobalsPatch,
 } from "@ryu/app-host/rpc";
 import {
@@ -49,101 +50,53 @@ import {
 	widgetBootstrapSrcdoc,
 } from "@ryu/app-host/widget-bootstrap";
 import { useWidgetStateStore } from "@ryu/app-host/widget-state-store";
-import { useOptionalI18n } from "@ryu/i18n/react";
+import { preferredOfficialLocale, systemLocales } from "@ryu/i18n/core";
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import { toast } from "@ryu/ui/components/sileo";
 import { useFriendlyMode } from "@ryu/ui/hooks/use-friendly-mode.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useWidgetHostServices } from "./app-widget-host-services.ts";
+import {
+	COMPACT_INLINE_HEIGHT,
+	DEFAULT_INLINE_HEIGHT,
+	detectTheme,
+	readHostThemeTokens,
+	toBase64Utf8,
+	type WidgetPartLike,
+	widgetData,
+} from "./app-widget-payload.ts";
 import { useChatDisplayPrefs } from "./chat-display-prefs.tsx";
+import { useOpenExternalAsk } from "./open-external-confirm.tsx";
 import { useWidgetHost } from "./widget-host-context.tsx";
 
 const WIDGET_TOAST_RENDERER = createSileoToastRenderer(toast);
 
-/** A widget CSP (mirrors the blocks `WidgetCsp`); `resource_domains` is ignored
- *  under D3, so only the optional shape matters here. */
-interface WidgetCsp {
-	connect_domains?: string[];
-	resource_domains?: string[];
+/**
+ * The widget's locale outside an i18n provider: the first of the system's
+ * preferred languages Ryu can show, else the first preference (so dates and
+ * numbers still follow it), else English.
+ */
+function widgetSystemLocale(): string {
+	const preferred = systemLocales();
+	return preferredOfficialLocale(preferred) ?? preferred[0] ?? "en";
 }
 
-/** The resolved payload of a `data-tool-widget-available` part. Per decisions doc
- *  D6 the fields live UNDER `data`; {@link widgetData} reads that (with a flat
- *  fallback) so this renderer is robust to either shape U6 lands. */
-interface WidgetAvailableData {
-	approvedGrants?: string[];
-	displayMode?: "inline" | "fullscreen" | "pip";
-	initialWidgetState?: unknown;
-	instanceId: string;
-	invoked?: string;
-	invoking?: string;
-	maxHeight?: number;
-	serverId: string;
-	templateUri?: string;
-	toolCallId: string;
-	toolInput: unknown;
-	toolName: string;
-	toolOutput: unknown;
-	toolResponseMetadata: unknown;
-	widget: { csp?: WidgetCsp; html: string; mimeType: string };
-	widgetAccessible: boolean;
-}
-
-/** The part as the tool-renderer hands it in: `{ type, data }` (D6). Typed loosely
- *  so this file does not hard-depend on U6's exact export shape. */
-interface WidgetPartLike {
-	data?: WidgetAvailableData;
-	type?: string;
-}
-
-/** Read the widget payload from a part. Per decisions doc D6 the fields live under
- *  `data`; returns null for a malformed part so the renderer degrades safely. */
-function widgetData(part: WidgetPartLike): WidgetAvailableData | null {
-	return part.data ?? null;
-}
-
-/** Base64-encode a UTF-8 string (btoa is Latin-1 only), so the widget document
- *  survives the srcdoc round-trip and a `</script>` in it cannot break the tag. */
-function toBase64Utf8(input: string): string {
-	const bytes = new TextEncoder().encode(input);
-	let binary = "";
-	for (const byte of bytes) {
-		binary += String.fromCharCode(byte);
-	}
-	return btoa(binary);
-}
-
-/** The viewer's current theme, read from the app root (kept in sync via observer). */
-function detectTheme(): "light" | "dark" {
-	if (typeof document === "undefined") {
-		return "dark";
-	}
-	const root = document.documentElement;
-	if (
-		root.classList.contains("dark") ||
-		root.dataset.theme === "dark" ||
-		root.dataset.ryuTheme === "dark"
-	) {
-		return "dark";
-	}
-	return "light";
-}
-
-function readHostThemeTokens(): Record<string, string> {
-	return readCompanionThemeTokens(undefined, {
-		includeStoredPreferences: true,
-	});
-}
-
-const DEFAULT_INLINE_HEIGHT = 360;
-/** A widget in a narrow surface (the island) gets a shorter default box — 360px
- *  would swallow the whole panel before the widget reports its own height. */
-const COMPACT_INLINE_HEIGHT = 220;
-
-export function AppWidget({ part }: { part: WidgetPartLike }) {
+export function AppWidget({
+	part,
+	fill = false,
+}: {
+	part: WidgetPartLike;
+	fill?: boolean;
+}) {
 	const host = useWidgetHost();
 	const i18n = useOptionalI18n();
+	const tl = useLiteralMessages();
 	const data = widgetData(part);
 	const stateStore = useWidgetStateStore();
+	const modelContext = useModelContextStore(
+		(store) => store.entries[data?.instanceId ?? ""]?.state ?? null
+	);
 	const { density } = useChatDisplayPrefs();
 	// `requestClose` from the widget dismisses this instance (renders inert).
 	const [closed, setClosed] = useState(false);
@@ -155,7 +108,7 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 	// One nonce per mount, host-generated (never widget/user input).
 	const nonce = useMemo(
 		() =>
-			typeof crypto?.randomUUID === "function"
+			isNativeFunction(crypto?.randomUUID)
 				? crypto.randomUUID()
 				: `nonce-${Date.now()}-${Math.round(Math.random() * 1e9)}`,
 		[grantsKey]
@@ -175,10 +128,22 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 		"inline" | "fullscreen" | "pip"
 	>(data?.displayMode ?? "inline");
 	const [height, setHeight] = useState<number | null>(null);
+	useEffect(() => {
+		if (displayMode === "inline") {
+			return;
+		}
+		const handleEscape = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setDisplayMode("inline");
+			}
+		};
+		window.addEventListener("keydown", handleEscape);
+		return () => window.removeEventListener("keydown", handleEscape);
+	}, [displayMode]);
 	const [theme, setTheme] = useState<"light" | "dark">(() => detectTheme());
 	const [themeTokens, setThemeTokens] = useState(readHostThemeTokens);
 	// The app-wide "Friendly names" toggle, read here so it can be baked into the
-	// widget's initial globals and pushed on change — see the effects below.
+	// widget's initial globals and pushed on change, see the effects below.
 	const [friendly] = useFriendlyMode();
 
 	// Keep the injected theme in sync with the app root so the widget re-themes.
@@ -205,8 +170,11 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 		}
 		base.add("widget.state");
 		base.add("ui.displayMode");
+		if (host?.services.fileAccess) {
+			base.add("file.access");
+		}
 		return base;
-	}, [grantsKey, data?.widgetAccessible]);
+	}, [grantsKey, data?.widgetAccessible, host?.services.fileAccess]);
 
 	// The globals baked into the srcdoc ONCE (captured on first mount so the srcdoc
 	// stays stable and the iframe never remounts). Subsequent changes go via push.
@@ -216,9 +184,7 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 			stateStore.get(data.toolCallId) ?? data.initialWidgetState ?? null;
 		initialGlobalsRef.current = {
 			displayMode: data.displayMode ?? "inline",
-			locale:
-				i18n?.locale ??
-				(typeof navigator === "undefined" ? "en" : navigator.language || "en"),
+			locale: i18n?.locale ?? widgetSystemLocale(),
 			maxHeight: data.maxHeight ?? null,
 			friendly,
 			safeArea: { bottom: 0, left: 0, right: 0, top: 0 },
@@ -234,7 +200,7 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 	// The Core asset-proxy plan, captured ONCE on first mount (like the globals) so
 	// the srcdoc stays stable and the iframe never remounts. `proxyOrigin` is the
 	// active node origin; `resourceDomains` is the widget's declared remote-asset
-	// allowlist (empty today until the emit path populates it — then this lights up).
+	// allowlist (empty today until the emit path populates it, then this lights up).
 	const assetProxyRef = useRef<WidgetAssetProxy | null>(null);
 	if (assetProxyRef.current === null && data) {
 		assetProxyRef.current = {
@@ -255,10 +221,25 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 			globalsRef.current = {
 				...globalsRef.current,
 				...patch,
-			} as WidgetInitialGlobals;
+			};
 		}
 		pushRef.current?.({ globals: patch, kind: "ryu-widget-set-globals" });
 	}, []);
+	useEffect(() => {
+		pushGlobals({ modelContext });
+	}, [modelContext, pushGlobals]);
+
+	useEffect(() => {
+		const url = host?.env.appPath ?? "/";
+		if (
+			url.startsWith("/") &&
+			!url.startsWith("//") &&
+			!/[\\#]/.test(url) &&
+			![...url].some((character) => character.charCodeAt(0) < 32)
+		) {
+			pushGlobals({ deepLink: { url } });
+		}
+	}, [host?.env.appPath, pushGlobals]);
 
 	// Seed the client state store from the part on first mount (D4 hydration).
 	useEffect(() => {
@@ -310,154 +291,77 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 	}, [i18n, pushGlobals]);
 
 	const services = host?.services;
+	const fileAccess = services?.fileAccess;
+	useEffect(() => {
+		if (!fileAccess) {
+			return;
+		}
+		let disposed = false;
+		let revision: string | undefined;
+		const refresh = async () => {
+			try {
+				const snapshot = await fileAccess.read();
+				if (!disposed && snapshot.revision !== revision) {
+					revision = snapshot.revision;
+					pushGlobals({
+						openedFile: {
+							uri: fileAccess.uri,
+							name: fileAccess.name,
+							editable: fileAccess.editable,
+							revision,
+						},
+					});
+				}
+			} catch {
+				/* A failed poll retains the last confirmed snapshot; reads still reject. */
+			}
+		};
+		void refresh();
+		const timer = setInterval(() => void refresh(), 1500);
+		return () => {
+			disposed = true;
+			clearInterval(timer);
+		};
+	}, [fileAccess, pushGlobals]);
+	const modelContextOwner = data?.instanceId;
+	const clearModelContextRef = useRef(services?.clearModelContext);
+	clearModelContextRef.current = services?.clearModelContext;
+	useEffect(
+		() => () => {
+			if (modelContextOwner) {
+				clearModelContextRef.current?.(modelContextOwner);
+			}
+		},
+		[modelContextOwner, grantsKey]
+	);
 	const openExternalShell = host?.env.openExternal;
+	// The shell's own prompt in front of `ui.openExternal`, one per widget frame.
+	const openExternalPrompt = useOpenExternalAsk(
+		host?.env.appTitle ?? data?.toolName ?? ""
+	);
 
 	// Per-instance HostServices: close over the part identifiers (never
 	// frame-supplied) and delegate to the node-scoped context services.
-	const hostServices = useMemo<HostServices>(() => {
-		// Capture the resolved payload once so the closures share one non-null `d`
-		// (the frame can never supply these identifiers).
-		const d = data;
-		const requireInstance = () => {
-			if (!d) {
-				throw new CodedRpcError("not_found", "widget instance unavailable");
-			}
-			return d;
-		};
-		const i18nServices = createI18nHostServices(
-			i18n ?? {
-				getSnapshot: () => ({
-					direction: "ltr" as const,
-					locale: "en",
-					packId: null,
-					packName: null,
-					packVersion: null,
-				}),
-				subscribe: () => () => undefined,
-				t: (_id, _values, fallback) => fallback ?? _id,
-			}
-		);
-		return {
-			...i18nServices,
-			uiToastDismiss: (input) => toastHost.dismiss(input),
-			uiToastShow: (input) => toastHost.show(input),
-			uiToastUpdate: (input) => toastHost.update(input),
-			callTool: async (name, args) => {
-				if (!services) {
-					throw new CodedRpcError("server_error", "widget host unavailable");
-				}
-				const inst = requireInstance();
-				const result = await services.callTool({
-					args,
-					instanceId: inst.instanceId,
-					name,
-					serverId: inst.serverId,
-					toolCallId: inst.toolCallId,
-				});
-				// Reflect the confirmed output back into the frame's globals.
-				pushGlobals({ toolOutput: result.output });
-				return result.output;
-			},
-			getGlobals: () => Promise.resolve(globalsRef.current),
-			// Plugin-only services the shared HostServices interface requires. A widget
-			// is never granted `core.listAgents`/`ui.render`, so these are unreachable
-			// through the gate; they reject to satisfy the type without leaking access.
-			listAgents: () =>
-				Promise.reject(
-					new CodedRpcError(
-						"denied",
-						"core.listAgents is not a widget capability"
-					)
-				),
-			registerRoute: () =>
-				Promise.reject(
-					new CodedRpcError(
-						"denied",
-						"ui.registerRoute is not a widget capability"
-					)
-				),
-			notifyHeight: (px) => {
-				const cap = d?.maxHeight;
-				const capped = typeof cap === "number" ? Math.min(px, cap) : px;
-				setHeight(capped > 0 ? capped : null);
-			},
-			requestDisplayMode: ({ mode }) => {
-				const next =
-					mode === "inline" || mode === "fullscreen" || mode === "pip"
-						? mode
-						: "inline";
-				setDisplayMode(next);
-				pushGlobals({ displayMode: next });
-				return Promise.resolve({ mode: next });
-			},
-			// Governed `window.openai.requestModal`: Ryu has no modal-template surface,
-			// so a modal maps to fullscreen — but the requested `template` is honored
-			// (recorded here + reflected into the widget's `view` global) rather than
-			// silently dropped.
-			requestModal: ({ template }) => {
-				modalTemplateRef.current = template;
-				setDisplayMode("fullscreen");
-				pushGlobals({
-					displayMode: "fullscreen",
-					view: { modalTemplate: template },
-				});
-				return Promise.resolve({ mode: "fullscreen" });
-			},
-			// Governed `window.openai.requestClose`: dismiss this widget instance.
-			requestClose: () => {
-				setClosed(true);
-				return Promise.resolve();
-			},
-			// Governed `window.openai.openExternal`: the arg is already vetted to an
-			// http(s) URL by the rpc gate; open it in the user's real browser via the
-			// desktop shell — NEVER inside the sandboxed frame.
-			openExternal: async ({ href }) => {
-				if (!openExternalShell) {
-					throw new CodedRpcError("server_error", "widget host unavailable");
-				}
-				await openExternalShell(href);
-			},
-			sendFollowUpMessage: async ({ prompt }) => {
-				if (!services) {
-					throw new CodedRpcError("server_error", "widget host unavailable");
-				}
-				const inst = requireInstance();
-				await services.sendFollowUpMessage({
-					instanceId: inst.instanceId,
-					prompt,
-					toolCallId: inst.toolCallId,
-				});
-			},
-			setWidgetState: (state) => {
-				const inst = requireInstance();
-				stateStore.set(inst.toolCallId, state);
-				pushGlobals({ widgetState: state });
-				// Best-effort server persistence (D4); never blocks the widget.
-				services
-					?.setWidgetState?.({
-						instanceId: inst.instanceId,
-						state,
-						toolCallId: inst.toolCallId,
-					})
-					.catch(() => {
-						// swallow — client store remains authoritative for the session
-					});
-				return Promise.resolve();
-			},
-		};
-	}, [
-		services,
-		openExternalShell,
+	const hostServices = useWidgetHostServices({
+		askOpenExternal: openExternalPrompt.ask,
 		data,
+		fileAccess,
+		globalsRef,
 		i18n,
-		stateStore,
+		modalTemplateRef,
+		openExternalShell,
 		pushGlobals,
+		services,
+		setClosed,
+		setDisplayMode,
+		setHeight,
+		stateStore,
 		toastHost,
-	]);
+	});
 
 	// Key the srcdoc on STABLE primitives only (the widget HTML + server), not the
 	// whole `data` object: a streaming update recreates `part.data` (new toolOutput)
-	// and must NOT rebuild the srcdoc — that would remount the iframe and reset the
+	// and must NOT rebuild the srcdoc, that would remount the iframe and reset the
 	// widget. Live prop changes flow through `pushGlobals` instead.
 	const widgetHtml = data?.widget.html;
 	const widgetServer = data?.serverId;
@@ -478,7 +382,7 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 	}, [nonce, widgetHtml, widgetServer]);
 
 	// The host context is missing, the part is malformed, or the widget asked to
-	// close: render a benign inert placeholder — never fetch or run widget code.
+	// close: render a benign inert placeholder, never fetch or run widget code.
 	if (!(host && data && srcdoc) || closed) {
 		return (
 			<div className="rounded-md border bg-muted/30 p-3 text-muted-foreground text-xs">
@@ -495,42 +399,69 @@ export function AppWidget({ part }: { part: WidgetPartLike }) {
 			services={hostServices}
 			srcdoc={srcdoc}
 			themeTokens={themeTokens}
-			title={`App widget: ${data.toolName}`}
+			title={tl("App widget: {name}", {
+				name: host.env.appTitle ?? data.toolName,
+			})}
 		/>
 	);
 
-	if (displayMode === "fullscreen") {
-		return createPortal(
-			<div className="fixed inset-0 z-[100] flex flex-col bg-background">
-				<div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2">
-					<span className="font-medium text-sm">App · {data.serverId}</span>
-					<button
-						className="ml-auto rounded-md border px-2 py-1 text-xs hover:bg-muted"
-						onClick={() => setDisplayMode("inline")}
-						type="button"
-					>
-						Exit fullscreen
-					</button>
-				</div>
-				<div className="min-h-0 flex-1">{frame}</div>
-			</div>,
-			document.body
-		);
-	}
-
 	return (
-		<div className="overflow-hidden rounded-md border bg-background">
+		<div
+			className={
+				displayMode === "fullscreen"
+					? "fixed inset-0 z-[100] flex flex-col bg-background"
+					: displayMode === "pip"
+						? "fixed end-4 bottom-4 z-[100] flex w-[min(420px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border bg-background shadow-xl"
+						: fill
+							? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border bg-background"
+							: "overflow-hidden rounded-md border bg-background"
+			}
+			data-display-mode={displayMode}
+			data-testid="app-widget"
+		>
+			{displayMode !== "inline" && (
+				<div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2">
+					<span className="min-w-0 flex-1 truncate font-medium text-sm">
+						{host.env.appTitle ?? data.toolName}
+					</span>
+					<Button
+						onClick={() => setDisplayMode("inline")}
+						size="sm"
+						variant="ghost"
+					>
+						{i18n?.t("common.back", {}, "Back") ?? "Back"}
+					</Button>
+					<Button
+						onClick={() => {
+							services?.clearModelContext?.(data.instanceId);
+							setClosed(true);
+						}}
+						size="sm"
+						variant="ghost"
+					>
+						{i18n?.t("common.close", {}, "Close") ?? "Close"}
+					</Button>
+				</div>
+			)}
 			<div
-				style={{
-					height:
-						height ??
-						(density === "compact"
-							? COMPACT_INLINE_HEIGHT
-							: DEFAULT_INLINE_HEIGHT),
-				}}
+				className={cn(styles.height, "min-h-0 flex-1")}
+				key="widget-frame"
+				style={
+					{
+						"--agent-height":
+							displayMode === "fullscreen"
+								? "100%"
+								: displayMode === "pip"
+									? "min(360px, calc(100dvh - 7rem))"
+									: fill
+										? "100%"
+										: `${height ?? (density === "compact" ? COMPACT_INLINE_HEIGHT : DEFAULT_INLINE_HEIGHT)}px`,
+					} satisfies AgentGeometryStyle as AgentGeometryStyle
+				}
 			>
 				{frame}
 			</div>
+			{openExternalPrompt.dialog}
 		</div>
 	);
 }

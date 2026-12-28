@@ -3,7 +3,7 @@
 // Required for this package for the same reason `packages/api` needs it, but a
 // different global: happy-dom. Nine suites call `GlobalRegistrator.register()`,
 // which replaces `window`, `localStorage`, `Response`, `ReadableStream` and
-// `TransformStream` on `globalThis` for the WHOLE process — and `bun test`
+// `TransformStream` on `globalThis` for the WHOLE process, and `bun test`
 // imports every file before running any test, so those swaps land before the
 // first assertion regardless of file order.
 //
@@ -21,12 +21,21 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { Glob } from "bun";
+import { parseIsolatedRunArgs, selectTestFiles } from "./test-isolated-args";
 
-const files = [
-	...new Glob("{src,components}/**/*.test.{ts,tsx}").scanSync("."),
-].sort();
+// `bun run test <filter…>` narrows the run like `bun test <filter…>`; with no
+// filter every discovered file runs.
+const { childFlags, filters } = parseIsolatedRunArgs(process.argv.slice(2));
+const files = selectTestFiles(
+	[...new Glob("{src,components,lib,e2e}/**/*.test.{ts,tsx}").scanSync(".")],
+	filters
+).sort();
 if (files.length === 0) {
-	console.error("no test files found");
+	console.error(
+		filters.length > 0
+			? `no test files match ${filters.join(", ")}`
+			: "no test files found"
+	);
 	process.exit(1);
 }
 
@@ -48,7 +57,7 @@ const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test" };
 // Setting NODE_ENV alone is NOT enough. `bun run` already loaded
 // `.env.development` into THIS process before any of this code ran, and bun does
 // not let a `.env` value override a variable that is already present in the
-// environment — so the dev port would be inherited by every child no matter what
+// environment, so the dev port would be inherited by every child no matter what
 // NODE_ENV says. Drop the keys that file defines and let each child resolve them
 // from the `.env` its own NODE_ENV selects.
 const devEnvPath = ".env.development";
@@ -61,15 +70,23 @@ if (existsSync(devEnvPath)) {
 	}
 }
 
+// A file that never settles (an awaited stream nobody closes) must fail the
+// gate, not hold it open forever with every later file unrun.
+const FILE_TIMEOUT_MS = 10 * 60 * 1000;
+
 let failed = 0;
 for (const file of files) {
-	const run = spawnSync("bun", ["test", file], {
+	const run = spawnSync("bun", ["test", ...childFlags, file], {
 		stdio: "inherit",
 		env: childEnv,
+		killSignal: "SIGKILL",
+		timeout: FILE_TIMEOUT_MS,
 	});
 	if (run.status !== 0) {
 		failed += 1;
-		console.error(`FAIL ${file}`);
+		const reason =
+			run.signal === "SIGKILL" ? ` (killed after ${FILE_TIMEOUT_MS} ms)` : "";
+		console.error(`FAIL ${file}${reason}`);
 	}
 }
 console.log(`\n${files.length - failed}/${files.length} test files green`);

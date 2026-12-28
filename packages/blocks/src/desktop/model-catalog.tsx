@@ -5,11 +5,11 @@
 // deeply hook-coupled master-detail surface (infinite scroll, HF catalog hooks,
 // app Markdown) so its orchestration stays in the app; this block extracts the
 // genuinely presentational pieces that BOTH the real section and the storyboard
-// render — chiefly the device-fit verdict indicator (the colored dot + label that
+// render, chiefly the device-fit verdict indicator (the colored dot + label that
 // tells a user whether a model fits their machine) and the quant-file row.
 //
 // One source of truth: the real section's `fitStyle` and the storyboard's
-// `FIT_DOT`/`FIT_TEXT` were parallel copies of the same thing — they now both
+// `FIT_DOT`/`FIT_TEXT` were parallel copies of the same thing, they now both
 // resolve through `fitStyle` here.
 
 import {
@@ -18,17 +18,27 @@ import {
 	Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge";
 import { Button } from "@ryu/ui/components/button";
 import { Input } from "@ryu/ui/components/input";
 import { Spinner } from "@ryu/ui/components/spinner";
+import { isBlockedFit, isSlowFit, SLOW_FIT_WARNING } from "./model-fit.ts";
 
-/** The five device-fit verdicts Core computes per model file. */
-export type ModelFit = "great" | "ok" | "partial" | "cpu" | "too_big" | string;
+/** The device-fit verdicts Core computes per model file (see `./model-fit.ts`). */
+export type ModelFit =
+	| "great"
+	| "ok"
+	| "partial"
+	| "cpu"
+	| "unknown"
+	| "too_big"
+	| "no_space"
+	| string;
 
 /** Tailwind classes + dot color for a device-fit verdict. Single source of truth
  *  for the fit color language across the real section and the storyboard. */
-export function fitStyle(fit: ModelFit): { className: string; dot: string } {
+export function fitStyle(fit: ModelFit) {
 	switch (fit) {
 		case "great":
 			return {
@@ -50,7 +60,9 @@ export function fitStyle(fit: ModelFit): { className: string; dot: string } {
 				className: "text-status-info",
 				dot: "bg-info",
 			};
+		// Both blocked verdicts share the destructive color: the install is refused.
 		case "too_big":
+		case "no_space":
 			return { className: "text-status-destructive", dot: "bg-destructive" };
 		default:
 			return {
@@ -94,15 +106,16 @@ export function ModelSearchHeader({
 	trailing?: React.ReactNode;
 }) {
 	return (
-		<div className="flex items-center gap-3 border-border border-b px-4 py-3">
+		<div className="flex items-center gap-3 px-4 py-3">
 			<div className="relative max-w-sm flex-1">
 				<HugeiconsIcon
-					className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+					className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
 					icon={Search01Icon}
 				/>
 				<Input
-					className="h-9 pl-9"
+					aria-label={placeholder}
 					defaultValue={onChange ? undefined : value}
+					leadingAdornment="default"
 					onChange={onChange ? (e) => onChange(e.target.value) : undefined}
 					placeholder={placeholder}
 					value={onChange ? value : undefined}
@@ -135,14 +148,16 @@ export function ModelListRow({
 }) {
 	return (
 		<button
-			className={`flex w-full flex-col gap-1 border-border border-b px-4 py-3 text-left transition-colors ${
-				selected ? "bg-muted" : "hover:bg-accent/50"
+			className={`flex w-full flex-col gap-1 rounded-lg px-4 py-3 text-start transition-colors ${
+				selected ? "bg-muted" : "hover:bg-muted/50"
 			}`}
 			onClick={onSelect}
 			type="button"
 		>
 			<div className="flex items-center justify-between gap-2">
-				<span className="truncate font-medium text-sm">{model.repo}</span>
+				<span className="truncate font-medium text-sm" title={model.repo}>
+					{model.repo}
+				</span>
 				{model.installed ? (
 					<Badge variant="secondary">Added</Badge>
 				) : model.gated ? (
@@ -179,7 +194,8 @@ export function QuantFileRow({
 	file: QuantFileData;
 	onInstall?: () => void;
 }) {
-	const tooBig = file.fit === "too_big";
+	const tl = useLiteralMessages();
+	const blocked = isBlockedFit(file.fit);
 	let action: React.ReactNode;
 	if (file.state === "installing") {
 		action = (
@@ -196,7 +212,17 @@ export function QuantFileRow({
 		);
 	} else {
 		action = (
-			<Button disabled={tooBig} onClick={onInstall} size="sm" variant="ghost">
+			<Button
+				aria-label={
+					blocked
+						? tl("Add — {fitLabel}", { fitLabel: file.fitLabel })
+						: undefined
+				}
+				disabled={blocked}
+				onClick={onInstall}
+				size="sm"
+				variant="ghost"
+			>
 				<HugeiconsIcon className="size-4" icon={Download01Icon} />
 				Add
 			</Button>
@@ -204,15 +230,18 @@ export function QuantFileRow({
 	}
 
 	return (
-		<div className="flex items-center gap-3 rounded-lg border border-border px-3 py-2 text-sm">
-			<span className="font-mono">{file.quant}</span>
+		<div className="flex items-center gap-3 rounded-lg bg-muted/50 px-3 py-2 text-sm">
+			<span className="font-medium tabular-nums">{file.quant}</span>
 			<span className="text-muted-foreground">{file.size}</span>
 			<ModelFitIndicator
-				className="ml-2"
+				className="ms-2"
 				fit={file.fit}
 				label={file.fitLabel}
 			/>
-			<div className="ml-auto">{action}</div>
+			{isSlowFit(file.fit) && file.state !== "installed" && (
+				<span className="text-status-warning text-xs">{SLOW_FIT_WARNING}</span>
+			)}
+			<div className="ms-auto">{action}</div>
 		</div>
 	);
 }

@@ -1,9 +1,10 @@
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
 // packages/marketplace/src/catalog/detail/channel-picker.tsx
 //
 // The release-train selector shown beside a listing's install control.
 //
-// A listing can publish more than one train — `stable` plus any of `beta`, `rc`,
-// `nightly`, `canary`, whatever its published versions spell — and the train is
+// A listing can publish more than one train, `stable` plus any of `beta`, `rc`,
+// `nightly`, `canary`, whatever its published versions spell, and the train is
 // read off the version itself (`1.4.0-beta.2` IS the beta channel), never
 // declared. This component only PRESENTS what the host resolved; it invents
 // nothing, which is why a listing with a single train renders no control at all
@@ -13,10 +14,11 @@
 //
 //   - a channel selects only its OWN builds, so a prerelease train can sit BEHIND
 //     stable (a beta cut before the last patch is genuinely older), and
-//   - a train that is browse-only — derived from a repository's git tags rather
-//     than served by the marketplace — can never be installed, so it is shown as
+//   - a train that is browse-only, derived from a repository's git tags rather
+//     than served by the marketplace, can never be installed, so it is shown as
 //     context and never as a choice.
 
+import { useLiteralMessages, useRichLiteralMessages } from "@ryu/i18n/react";
 import { Badge } from "@ryu/ui/components/badge.tsx";
 import {
 	Select,
@@ -46,7 +48,7 @@ export function channelLabel(channel: string): string {
 /** Load the trains a listing publishes.
  *
  *  Returns an empty list on any failure. That is deliberate and load-bearing: a
- *  failed read means "unknown", and the caller renders no picker — it must never
+ *  failed read means "unknown", and the caller renders no picker, it must never
  *  be allowed to collapse into "stable is the only option", because that is
  *  indistinguishable from a listing whose betas simply could not be fetched. */
 export function useListingChannels(
@@ -55,7 +57,7 @@ export function useListingChannels(
 	fetchChannels:
 		| ((id: string, repo?: string | null) => Promise<CatalogChannel[]>)
 		| undefined
-): { channels: CatalogChannel[]; loading: boolean } {
+) {
 	const [channels, setChannels] = useState<CatalogChannel[]>([]);
 	const [loading, setLoading] = useState(false);
 
@@ -67,7 +69,7 @@ export function useListingChannels(
 		// two ways: by a SCOPED marketplace id (`@scope/name`), or by a git repo URL.
 		// The git catalog publishes each listing under its DIRECTORY BASENAME
 		// (`tools/generate-marketplace.mjs` sets `name: dirName`, explicitly not the
-		// manifest id), and no alias table maps a basename onto a plugin id — so a
+		// manifest id), and no alias table maps a basename onto a plugin id, so a
 		// bare `hook-observers` with no repo can never match anything upstream. It
 		// cost one guaranteed-empty request per preview open, and against an older
 		// Core it was a 400 in the console.
@@ -107,7 +109,7 @@ export function useListingChannels(
 }
 
 /** Compare two versions the way semver precedence does, well enough to answer
- *  "is the target older?" — numeric release parts first, then the rule that
+ *  "is the target older?", numeric release parts first, then the rule that
  *  matters here: a version WITH a prerelease suffix ranks below the same release
  *  without one (`1.4.0-beta.1 < 1.4.0`). Returns `null` when either version
  *  cannot be read, so an unparseable one says nothing rather than guessing. */
@@ -152,7 +154,7 @@ function comparePrecedence(a: string, b: string): number | null {
 }
 
 /** The sentence a channel switch is confirmed against: what is installed, what
- *  the target train currently holds, and — when it applies — that the move goes
+ *  the target train currently holds, and (when it applies) that the move goes
  *  BACKWARDS. The last part is the reason this dialog exists at all. */
 export function ChannelSwitchSummary({
 	channels,
@@ -164,6 +166,8 @@ export function ChannelSwitchSummary({
 	/** The train being switched to. `null` is stable. */
 	target: string | null;
 }) {
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	const name = channelLabel(target ?? STABLE_CHANNEL);
 	const targetVersion =
 		channels.find((c) => c.channel === (target ?? STABLE_CHANNEL))?.version ??
@@ -171,27 +175,37 @@ export function ChannelSwitchSummary({
 
 	if (!targetVersion) {
 		// A train with nothing published on it. Following it is still a legitimate
-		// choice — it is how you subscribe to a channel before its first build — but
+		// choice (it is how you subscribe to a channel before its first build) but
 		// it must not read as "you will be updated to something".
-		return (
-			<>
-				Nothing is published on the {name} channel yet.{" "}
-				{installedVersion
-					? `You will stay on ${installedVersion}`
-					: "You will stay where you are"}{" "}
-				until a {name.toLowerCase()} build appears.
-			</>
-		);
+		const buildName = name.toLowerCase();
+		return installedVersion
+			? tl(
+					"Nothing is published on the {name} channel yet. You will stay on {installedVersion} until a {buildName} build appears.",
+					{ buildName, installedVersion, name }
+				)
+			: tl(
+					"Nothing is published on the {name} channel yet. You will stay where you are until a {buildName} build appears.",
+					{ buildName, name }
+				);
 	}
 
 	const delta =
 		installedVersion && comparePrecedence(targetVersion, installedVersion);
-	const goesBackwards = typeof delta === "number" && delta < 0;
+	const goesBackwards = isNativeNumber(delta) && delta < 0;
 
 	return (
 		<>
-			{name} currently holds <strong>{targetVersion}</strong>
-			{installedVersion ? <> — you have {installedVersion}</> : null}.{" "}
+			{installedVersion
+				? tlRich(
+						"{name} currently holds <strong>{targetVersion}</strong> — you have {installedVersion}.",
+						{ installedVersion, name, targetVersion },
+						{ strong: (content) => <strong>{content}</strong> }
+					)
+				: tlRich(
+						"{name} currently holds <strong>{targetVersion}</strong>.",
+						{ name, targetVersion },
+						{ strong: (content) => <strong>{content}</strong> }
+					)}{" "}
 			{goesBackwards
 				? "That is OLDER than what you are running: every prerelease ranks below its stable release, so this moves the app backwards. Switching back later installs whatever that channel holds then, not the build you have now."
 				: "Later updates will follow this channel instead of the one you are on now."}
@@ -209,6 +223,7 @@ export function ChannelPicker({
 	value: string | null;
 	onChange: (channel: string | null) => void;
 }) {
+	const tl = useLiteralMessages();
 	const installable = channels.filter(
 		(c) => c.installable !== false || c.channel === STABLE_CHANNEL
 	);
@@ -222,16 +237,24 @@ export function ChannelPicker({
 	const selectedVersion = installable.find(
 		(c) => c.channel === selected
 	)?.version;
+	// The closed trigger renders the selected item's label from `items`; without
+	// it Base UI prints the raw channel token ("beta") in every language.
+	// An author's own train name is not catalog copy: keep it out of ICU parsing.
+	const items = installable.map((c) => {
+		const label = channelLabel(c.channel);
+		return { label: /[{}]/.test(label) ? label : tl(label), value: c.channel };
+	});
 
 	return (
 		<div className="flex items-center gap-2">
 			<Select
+				items={items}
 				onValueChange={(next) =>
 					onChange(next === STABLE_CHANNEL ? null : next)
 				}
 				value={selected}
 			>
-				<SelectTrigger className="h-8 w-[9.5rem] text-sm" size="sm">
+				<SelectTrigger className="h-8 w-[9.5rem]" size="sm">
 					<SelectValue placeholder="Stable" />
 				</SelectTrigger>
 				<SelectContent>
@@ -239,7 +262,7 @@ export function ChannelPicker({
 						<SelectItem key={channel.channel} value={channel.channel}>
 							{channelLabel(channel.channel)}
 							{channel.version ? (
-								<span className="ml-2 font-mono text-muted-foreground text-xs">
+								<span className="ms-2 font-mono text-muted-foreground text-xs">
 									{channel.version}
 								</span>
 							) : null}
@@ -251,8 +274,10 @@ export function ChannelPicker({
 				// Said plainly, because it is the one thing about prerelease trains
 				// people get wrong: a build here is not "the newest version", it is the
 				// newest version ON THIS TRAIN, and it may be older and less tested.
-				<Badge className="text-xs" variant="outline">
-					Pre-release{selectedVersion ? ` · ${selectedVersion}` : ""}
+				<Badge variant="outline">
+					{selectedVersion
+						? tl("Pre-release · {version}", { version: selectedVersion })
+						: "Pre-release"}
 				</Badge>
 			)}
 		</div>

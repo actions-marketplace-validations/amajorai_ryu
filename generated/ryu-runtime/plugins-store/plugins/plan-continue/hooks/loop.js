@@ -3,9 +3,9 @@
 // host.storage / host.log / …).
 //
 // This file is a FRAGMENT, not an ES module: Core splices it into an async IIFE
-// (apps/core/src/plugin_host/mod.rs `build_hook_program`) and it `return`s a hook
+// (apps/core/src/plugin_host/hook_program.rs `build_hook_program`) and it `return`s a hook
 // directive. That is why a top-level `return` is correct here, and why
-// plugins-store/*/*/hooks is excluded from Biome — a module parser rejects it.
+// plugins-store/*/*/hooks is excluded from Biome, a module parser rejects it.
 //
 // WHAT DECIDES "STILL IN PLAN MODE, PLAN NOT DONE"
 // -----------------------------------------------
@@ -17,9 +17,9 @@
 //
 // WHY THE MARKER PREFIX, AND WHY IT DOUBLES AS THE LEDGER
 // ------------------------------------------------------
-// A `continue` directive is injected as a real USER row — `continue_turn_request`
+// A `continue` directive is injected as a real USER row, `continue_turn_request`
 // pushes it with `persist: true` and `route_chat_stream` is the only writer of the
-// user row — so on reload it is indistinguishable from something the user typed.
+// user row, so on reload it is indistinguishable from something the user typed.
 // The marker line is what tells them apart; there is no client-side rendering for
 // an auto-continuation yet, so it has to live in the text.
 //
@@ -30,7 +30,7 @@
 // have to be cleared when plan mode ends, and one missed clear caps the NEXT plan
 // in the same conversation at zero.
 //
-// THE TWO BOUNDS — both hard stops, not heuristics. A self-prompt loop with no
+// THE TWO BOUNDS: both hard stops, not heuristics. A self-prompt loop with no
 // exit spends the user's tokens while they are not even watching:
 //
 //   1. CAP: at most MAX_CONSECUTIVE (3) auto-continuations per user message. Past
@@ -39,7 +39,7 @@
 //      whole request, not this plugin's budget.
 //   2. NO PROGRESS: if the last two non-empty assistant replies are byte
 //      identical, the model is restating itself and another nudge will not move
-//      it. Only NON-EMPTY replies are compared — a plan-mode turn that only ran
+//      it. Only NON-EMPTY replies are compared, a plan-mode turn that only ran
 //      tools persists empty `content` (tool rows live in the sealed `parts`
 //      column), and two empty strings compare equal, which would kill the loop at
 //      the exact point where continuing is most useful.
@@ -48,13 +48,19 @@
 // didn't" marker AND the streak marker the count below scans for.
 const MARKER = "[auto-continue]";
 const MAX_CONSECUTIVE = 3;
+// `host.t` renders a sentence in the user's language through Core's catalog; a
+// host without it (an older Core, a test stub) gets the English source back.
+if (typeof host.t !== "function") {
+	host.t = async (source, values = {}) =>
+		String(source).replace(/\{(\w+)\}/g, (match, name) => (name in values ? String(values[name]) : match));
+}
 
 const convId = ctx.conversation_id;
 if (!convId) {
 	return { kind: "none" };
 }
 
-// `/plan-continue off|on` — the per-conversation escape hatch, checked before the
+// `/plan-continue off|on`: the per-conversation escape hatch, checked before the
 // flag so it works from inside a plan mode already running away.
 const lastUser = ctx.transcript
 	.slice()
@@ -67,20 +73,21 @@ if (typed.indexOf("/plan-continue") === 0) {
 		await host.storage.set(convId, { auto: "off" });
 		return {
 			kind: "note",
-			text: "Auto-continue is off for this chat. Turn it back on with '/plan-continue on'.",
+			text: await host.t("Auto-continue is off for this chat. Turn it back on with '/plan-continue on'."),
 		};
 	}
 	if (arg === "on" || arg === "start") {
 		await host.storage.delete(convId);
-		return { kind: "note", text: "Auto-continue is on for this chat." };
+		return { kind: "note", text: await host.t("Auto-continue is on for this chat.") };
 	}
 }
 
-// The KV record exists ONLY to say "off" for this conversation — `/plan-continue
+// The KV record exists ONLY to say "off" for this conversation, `/plan-continue
 // on` deletes it rather than writing "on". So a present record, whatever it
 // holds, means stop; a garbled one stops too, because failing quiet is the right
 // direction for a feature that otherwise spends tokens on its own.
-if (await host.storage.get(convId)) {
+const storedOptOut = await host.storage.get(convId);
+if (storedOptOut !== null && storedOptOut !== undefined) {
 	return { kind: "none" };
 }
 
@@ -107,10 +114,10 @@ for (let i = ctx.transcript.length - 1; i >= 0; i--) {
 if (consecutive >= MAX_CONSECUTIVE) {
 	return {
 		kind: "note",
-		text:
-			"Auto-continue stopped after " +
-			MAX_CONSECUTIVE +
-			" nudges. Plan mode is still on — send a message to keep going.",
+		text: await host.t(
+			"Auto-continue stopped after {count} nudges. Plan mode is still on — send a message to keep going.",
+			{ count: MAX_CONSECUTIVE }
+		),
 	};
 }
 
@@ -135,7 +142,7 @@ if (stalled) {
 	}
 	return {
 		kind: "note",
-		text: "Auto-continue stopped: the last two replies were identical, so the plan is not moving.",
+		text: await host.t("Auto-continue stopped: the last two replies were identical, so the plan is not moving."),
 	};
 }
 

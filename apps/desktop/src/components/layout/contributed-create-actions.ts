@@ -1,3 +1,6 @@
+import { viewSourceRowSchema } from "@ryu/app-host/views";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { pluginSidebarSpec } from "@/src/lib/api/plugin-contribution-specs.ts";
 // apps/desktop/src/components/layout/contributed-create-actions.ts
 //
 // The app half of the sidebar "+" create menu. Built-in rows (New chat, New
@@ -7,17 +10,17 @@
 //
 // There are TWO seams, because they answer different questions:
 //
-//   1. `contributes.create_actions` — the general one. A standalone "New X" row:
+//   1. `contributes.create_actions`: the general one. A standalone "New X" row:
 //      open a route, or invoke a granted capability. Use this for an app whose
 //      create is a destination (Workflows: "New workflow" → `/workflows/new`).
 //
-//   2. `contributes.sidebar_sections[].spec.create` — the section-scoped one, the
+//   2. `contributes.sidebar_sections[].spec.create`: the section-scoped one, the
 //      same declaration `DynamicSidebarSection` renders as that section's own "+"
 //      button. POST, then open the created row through the section's `itemTarget`.
 //      An app that owns a sidebar section gets its menu row from this for free.
 //
 // Seam 1 exists because seam 2 could not serve an app that contributes no sidebar
-// section — which is why "New workflow" and "Build with AI" were hardcoded into
+// section, which is why "New workflow" and "Build with AI" were hardcoded into
 // CreateMenu, and therefore stayed in the menu with Workflows uninstalled and
 // navigated to an error page. Both seams are served by `usePluginContributions`,
 // which only ever returns ENABLED plugins, so a row now appears and disappears
@@ -34,6 +37,7 @@ import {
 	renderContributionActionHttp,
 	renderTemplate,
 } from "@ryu/app-host/views";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { useCallback, useMemo, useState } from "react";
 import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
@@ -45,7 +49,7 @@ import {
 	pluginHostInvoke,
 } from "@/src/lib/api/plugins.ts";
 
-/** One row of the create menu. Label only — the menu renders no icons and no
+/** One row of the create menu. Label only, the menu renders no icons and no
  *  descriptions, so a contribution's `create.icon` is read but never drawn. */
 export interface CreateMenuAction {
 	id: string;
@@ -62,6 +66,7 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 	const { create_actions, sidebar_sections } = usePluginContributions();
 	const node = useActiveNode();
 	const { openTab } = useTabsContext();
+	const tl = useLiteralMessages();
 	const [pendingSection, setPendingSection] = useState<string | null>(null);
 
 	// Seam 1: a standalone create row. `target` navigates; `capability` dispatches
@@ -88,15 +93,15 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 
 	const run = useCallback(
 		async (section: PluginSidebarSection) => {
-			const create = section.spec?.create;
+			const create = pluginSidebarSpec(section)?.create;
 			const sectionKey = `${section.plugin}:${section.id}`;
 			if (pendingSection === sectionKey) {
 				return;
 			}
 			const http = create && "http" in create ? create.http : undefined;
-			if (create && "target" in create && typeof create.target === "string") {
+			if (create && "target" in create && isNativeText(create.target)) {
 				openTab(create.target, {
-					title: create.label ?? `New ${section.title}`,
+					title: create.label ?? tl("New {title}", { title: section.title }),
 				});
 				return;
 			}
@@ -128,8 +133,8 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 				if (!resp.ok) {
 					return;
 				}
-				const created = (await resp.json()) as Record<string, unknown>;
-				const itemTarget = section.spec?.itemTarget;
+				const created = viewSourceRowSchema.parse(await resp.json());
+				const itemTarget = pluginSidebarSpec(section)?.itemTarget;
 				// `targetFrom` names the response key holding the new row's id; without
 				// it (or without an `itemTarget`) the app only wanted the row created,
 				// and the owning section picks it up on its next fetch.
@@ -152,7 +157,7 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 				);
 			}
 		},
-		[node, openTab, pendingSection]
+		[node, openTab, pendingSection, tl]
 	);
 
 	// Standalone rows first, then the section-scoped ones. Both families sort by
@@ -179,11 +184,11 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 		const seen = new Set<string>();
 		return sidebar_sections
 			.filter((section) => {
-				const create = section.spec?.create;
+				const create = pluginSidebarSpec(section)?.create;
 				if (!create) {
 					return false;
 				}
-				if ("target" in create && typeof create.target === "string") {
+				if ("target" in create && isNativeText(create.target)) {
 					return true;
 				}
 				const http = "http" in create ? create.http : undefined;
@@ -211,12 +216,14 @@ export function useContributedCreateActions(): CreateMenuAction[] {
 			)
 			.map((section) => ({
 				id: `contrib:${section.plugin}:${section.id}`,
-				label: section.spec?.create?.label ?? `New ${section.title}`,
+				label:
+					pluginSidebarSpec(section)?.create?.label ??
+					tl("New {title}", { title: section.title }),
 				onSelect: () => {
 					void run(section);
 				},
 			}));
-	}, [sidebar_sections, run]);
+	}, [sidebar_sections, run, tl]);
 
 	return useMemo(
 		() => [...standaloneRows, ...sectionRows],

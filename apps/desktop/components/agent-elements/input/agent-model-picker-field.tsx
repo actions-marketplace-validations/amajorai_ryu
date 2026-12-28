@@ -1,5 +1,7 @@
 "use client";
 
+import { useProviderCatalog } from "@/src/hooks/provider-query-scope.ts";
+
 // A settings-FIELD wrapper around the exact same universal picker the chat
 // composer uses (`UniversalPickerBody`) — so a plugin/gateway field that names a
 // model or an agent gets the full "Providers · Agents · External Agents" picker
@@ -17,14 +19,13 @@
 //     approval submenus (picks persist as that agent's defaults, exactly like
 //     the composer), and custom agents. Emits the agent id.
 //
-// The trigger mimics the surrounding settings inputs (a full-width bordered
+// The trigger matches the surrounding settings inputs (a full-width filled
 // button) rather than the composer's ghost pill, so it blends into settings cards.
 
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Input } from "@ryu/ui/components/input.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { modelMenuItem } from "@/components/agent-elements/input/model-router.ts";
 import { ProviderCommandDialog } from "@/components/agent-elements/input/provider-command-dialog.tsx";
@@ -41,10 +42,7 @@ import {
 } from "@/src/lib/agent-logos.tsx";
 import type { AgentSummary } from "@/src/lib/api/agents.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
-import {
-	fetchPiCatalog,
-	filterEnabledModels,
-} from "@/src/lib/api/pi-config.ts";
+import { filterEnabledModels } from "@/src/lib/api/pi-config.ts";
 import {
 	ProviderBrandLogo,
 	svglForProvider,
@@ -57,12 +55,12 @@ const NOOP = () => {
 };
 
 /** Map a Pi provider id to its brand-logo key (mirrors `useUniversalPicker`). */
-const PROVIDER_ENGINE_KEY: Record<string, string> = {
-	google: "gemini",
-	"claude-pro-max": "claude",
-	"openai-codex": "codex",
-	chatgpt: "chatgpt",
-};
+const PROVIDER_ENGINE_KEY = new Map<string, string>([
+	["google", "gemini"],
+	["claude-pro-max", "claude"],
+	["openai-codex", "codex"],
+	["chatgpt", "chatgpt"],
+]);
 
 export interface AgentModelPickerFieldProps {
 	/** Accessible label for the trigger. */
@@ -110,13 +108,12 @@ function CustomModelRow({
 	};
 	return (
 		<div>
-			<span className="px-1.5 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wide">
+			<span className="px-1.5 pb-1 font-medium text-muted-foreground text-xs uppercase tracking-wide">
 				Custom model
 			</span>
 			<div className="flex items-center gap-1">
 				<Input
 					aria-label="Custom model id"
-					className="h-7 text-[13px]"
 					onChange={(e) => setDraft(e.target.value)}
 					onKeyDown={(e) => {
 						e.stopPropagation();
@@ -126,6 +123,7 @@ function CustomModelRow({
 						}
 					}}
 					placeholder="Any model id (e.g. a local or pinned model)"
+					purpose="model-identifier"
 					value={draft}
 				/>
 				<button
@@ -135,7 +133,7 @@ function CustomModelRow({
 					onClick={commit}
 					type="button"
 				>
-					<HugeiconsIcon icon={ArrowDown01Icon} size={14} />
+					<HugeiconsIcon className="size-4" icon={ArrowDown01Icon} />
 				</button>
 			</div>
 		</div>
@@ -161,7 +159,7 @@ function ValueMark({
 		if (agent?.avatarGlyph) {
 			return (
 				<AgentAvatar
-					className="size-4 shrink-0 rounded-full object-contain"
+					className="size-4 shrink-0 object-contain"
 					engine={engineForAgent(agent)}
 					glyph={agent.avatarGlyph}
 					size="16px"
@@ -198,9 +196,7 @@ export function AgentModelPickerField({
 }: AgentModelPickerFieldProps) {
 	// The Pi catalog for THIS target (read-only — never activated). Only fetched
 	// for model mode; agent mode reads the live agent registry instead.
-	const catalogQuery = useQuery({
-		queryKey: ["pi-config-catalog", target.url],
-		queryFn: () => fetchPiCatalog(target),
+	const catalogQuery = useProviderCatalog(target, {
 		enabled: mode === "model",
 		staleTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
@@ -245,7 +241,7 @@ export function AgentModelPickerField({
 					return {
 						id: p.id,
 						label: p.label,
-						engineKey: PROVIDER_ENGINE_KEY[p.id] ?? p.id,
+						engineKey: PROVIDER_ENGINE_KEY.get(p.id) ?? p.id,
 						authKind: p.authKind,
 						managed: false,
 						// The managed OpenRouter provider exposes its catalog through the
@@ -287,6 +283,10 @@ export function AgentModelPickerField({
 				availableExternal: [],
 				installedExternal: [],
 				installPendingId: null,
+				// This is a Settings field, not the compact chat bar. The selected
+				// interface density must never hide the model control the field exists
+				// to expose.
+				forceModelPicker: true,
 				hideAuto: true,
 				ryuAgent: null,
 				ryuActive: false,
@@ -394,7 +394,7 @@ export function AgentModelPickerField({
 				<button
 					aria-label={ariaLabel}
 					className={cn(
-						"flex h-8 w-full items-center gap-2 rounded-md border border-input bg-transparent px-2.5 text-sm shadow-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+						"flex h-9 w-full items-center gap-2 rounded-lg bg-input/50 px-3 text-sm outline-none transition-colors duration-150 ease-out hover:bg-input/80 hover:duration-0 focus-visible:ring-3 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-expanded:bg-input/80",
 						className
 					)}
 					disabled={disabled}
@@ -408,16 +408,15 @@ export function AgentModelPickerField({
 					/>
 					<span
 						className={cn(
-							"min-w-0 flex-1 truncate text-left",
+							"min-w-0 flex-1 truncate text-start",
 							value ? "text-foreground" : "text-muted-foreground"
 						)}
 					>
 						{label}
 					</span>
 					<HugeiconsIcon
-						className="shrink-0 text-muted-foreground"
+						className="shrink-0 text-muted-foreground size-4"
 						icon={ArrowDown01Icon}
-						size={14}
 					/>
 				</button>
 			}

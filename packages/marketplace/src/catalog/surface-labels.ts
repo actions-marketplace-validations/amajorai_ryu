@@ -8,18 +8,24 @@
 // beside grant-labels.ts / plugin-id.ts / safe-url.ts, the other small shared
 // presentation helpers.
 
+import { translate as tl } from "@ryu/i18n/core";
 import type { CompatibilityVerdict, Surface } from "./types.ts";
 import { blockingUnmet } from "./types.ts";
+
+/** Known host labels are complete; newer manifest surface names may be absent. */
+type SurfaceLabelLookup = Record<Surface, string> & {
+	[surface: string]: string | undefined;
+};
 
 /** Display name per surface.
  *
  *  Pinned to {@link Surface} with `satisfies`, which is the whole point: this map
- *  had silently drifted from the contract, defining `browser` and `tui` — neither
- *  of which is a real surface, so neither could ever be rendered — while omitting
+ *  had silently drifted from the contract, defining `browser` and `tui`, neither
+ *  of which is a real surface, so neither could ever be rendered, while omitting
  *  `gateway`, `core`, and the actual `extension`. A manifest targeting the browser
  *  extension therefore displayed the raw token. The satisfies clause turns that
  *  class of drift into a build error. */
-export const SURFACE_LABELS = {
+export const SURFACE_LABELS: SurfaceLabelLookup = {
 	gateway: "Gateway",
 	core: "Headless node",
 	desktop: "Desktop",
@@ -38,10 +44,10 @@ export const SURFACE_LABELS = {
  *
  *  The fallback is deliberate: a listing written against a newer Ryu should show
  *  its new surface the day it declares it, not the day this map is updated. Core
- *  mirrors that tolerance — an unrecognised surface deserializes rather than
+ *  mirrors that tolerance, an unrecognised surface deserializes rather than
  *  failing the whole manifest. */
 export function surfaceLabel(surface: string): string {
-	return SURFACE_LABELS[surface as Surface] ?? surface;
+	return SURFACE_LABELS[surface] ?? surface;
 }
 
 /** A one-line, user-facing reason a listing cannot be installed here, or `null`
@@ -52,7 +58,7 @@ export function surfaceLabel(surface: string): string {
  *  the app itself, not a node they have never heard of. Every other surface uses
  *  its normal label.
  *
- *  Returns `null` — not an empty string — when only advisory `unknown` entries are
+ *  Returns `null` (not an empty string) when only advisory `unknown` entries are
  *  present, so a caller cannot accidentally render "Requires " with nothing after
  *  it, or grey a card over a surface Core simply could not observe. */
 export function describeIncompatibility(
@@ -63,10 +69,23 @@ export function describeIncompatibility(
 		return null;
 	}
 	const parts = blocking.map((u) => {
+		if (u.code === "host_api_too_old") {
+			return tl("Ryu plugin host API {required} (you have {present})", {
+				required: u.required,
+				present: u.present,
+			});
+		}
 		const label = u.surface === "core" ? "Ryu" : surfaceLabel(u.surface);
 		return u.code === "too_old"
-			? `${label} ${u.required} (you have ${u.present})`
-			: `${label} ${u.required} (unreadable requirement)`;
+			? tl("{label} {required} (you have {present})", {
+					label,
+					required: u.required,
+					present: u.present,
+				})
+			: tl("{label} {required} (unreadable requirement)", {
+					label,
+					required: u.required,
+				});
 	});
-	return `Requires ${parts.join(", ")}`;
+	return tl("Requires {requirements}", { requirements: parts.join(", ") });
 }

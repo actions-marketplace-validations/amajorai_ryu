@@ -1,0 +1,128 @@
+/*
+ * Ryu SDK card motion, one 9s loop that starts and ends on the still (the
+ * whole `defineAgent` call written and the agent wired to its parts). The
+ * call erases at 12-16%, then each line is rewritten 8% after the one above
+ * (36-72%), the part it defines appearing with it (`.l0` to `.l4`). Work
+ * rides the wires on the shared flow loop. Base rules are the still;
+ * keyframes animate opacity only.
+ */
+
+.panel {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.rule {
+	stroke: currentColor;
+	stroke-opacity: 0.22;
+	stroke-width: 1;
+}
+
+.agent {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-width: 1.2;
+}
+
+.dot {
+	fill: var(--scene-accent);
+}
+
+@keyframes write-0 {
+	0%,
+	12%,
+	40%,
+	100% {
+		opacity: 1;
+	}
+	16%,
+	36% {
+		opacity: 0;
+	}
+}
+
+@keyframes write-1 {
+	0%,
+	12%,
+	48%,
+	100% {
+		opacity: 1;
+	}
+	16%,
+	44% {
+		opacity: 0;
+	}
+}
+
+@keyframes write-2 {
+	0%,
+	12%,
+	56%,
+	100% {
+		opacity: 1;
+	}
+	16%,
+	52% {
+		opacity: 0;
+	}
+}
+
+@keyframes write-3 {
+	0%,
+	12%,
+	64%,
+	100% {
+		opacity: 1;
+	}
+	16%,
+	60% {
+		opacity: 0;
+	}
+}
+
+@keyframes write-4 {
+	0%,
+	12%,
+	72%,
+	100% {
+		opacity: 1;
+	}
+	16%,
+	68% {
+		opacity: 0;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] .l0,
+	.root[data-inview] .l1,
+	.root[data-inview] .l2,
+	.root[data-inview] .l3,
+	.root[data-inview] .l4 {
+		animation-duration: 9s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .l0 {
+		animation-name: write-0;
+	}
+
+	.root[data-inview] .l1 {
+		animation-name: write-1;
+	}
+
+	.root[data-inview] .l2 {
+		animation-name: write-2;
+	}
+
+	.root[data-inview] .l3 {
+		animation-name: write-3;
+	}
+
+	.root[data-inview] .l4 {
+		animation-name: write-4;
+	}
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { formatCodeBlock, isLangSupported } from "@platejs/code-block";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/editor/ui/button.tsx";
 import {
 	Command,
@@ -14,7 +15,7 @@ import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
-} from "@ryu/ui/components/editor/ui/popover.tsx";
+} from "@ryu/ui/components/popover.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { BracesIcon, Check, CheckIcon, CopyIcon } from "lucide-react";
 import { NodeApi, type TCodeBlockElement, type TCodeSyntaxLeaf } from "platejs";
@@ -28,121 +29,23 @@ import {
 	useReadOnly,
 } from "platejs/react";
 import { type ComponentProps, useEffect, useMemo, useState } from "react";
+import { isNativeFunction } from "../../../lib/native-primitive-observation.ts";
+import {
+	codeBlockLanguages,
+	codeBlockLanguageText,
+	getCodeBlockLanguageLabel,
+} from "./code-block-languages.tsx";
 
 type CodeBlockElementProps = PlateElementProps<TCodeBlockElement> & {
 	showLanguageLabel?: boolean;
 };
-
-const codeBlockLanguages: { label: string; value: string }[] = [
-	{ label: "Auto", value: "auto" },
-	{ label: "Plain Text", value: "plaintext" },
-	{ label: "ABAP", value: "abap" },
-	{ label: "Agda", value: "agda" },
-	{ label: "Arduino", value: "arduino" },
-	{ label: "ASCII Art", value: "ascii" },
-	{ label: "Assembly", value: "x86asm" },
-	{ label: "Bash", value: "bash" },
-	{ label: "BASIC", value: "basic" },
-	{ label: "BNF", value: "bnf" },
-	{ label: "C", value: "c" },
-	{ label: "C#", value: "csharp" },
-	{ label: "C++", value: "cpp" },
-	{ label: "Clojure", value: "clojure" },
-	{ label: "CoffeeScript", value: "coffeescript" },
-	{ label: "Coq", value: "coq" },
-	{ label: "CSS", value: "css" },
-	{ label: "Dart", value: "dart" },
-	{ label: "Dhall", value: "dhall" },
-	{ label: "Diff", value: "diff" },
-	{ label: "Docker", value: "dockerfile" },
-	{ label: "EBNF", value: "ebnf" },
-	{ label: "Elixir", value: "elixir" },
-	{ label: "Elm", value: "elm" },
-	{ label: "Erlang", value: "erlang" },
-	{ label: "F#", value: "fsharp" },
-	{ label: "Flow", value: "flow" },
-	{ label: "Fortran", value: "fortran" },
-	{ label: "Gherkin", value: "gherkin" },
-	{ label: "GLSL", value: "glsl" },
-	{ label: "Go", value: "go" },
-	{ label: "GraphQL", value: "graphql" },
-	{ label: "Groovy", value: "groovy" },
-	{ label: "Haskell", value: "haskell" },
-	{ label: "HCL", value: "hcl" },
-	{ label: "HTML", value: "html" },
-	{ label: "Idris", value: "idris" },
-	{ label: "Java", value: "java" },
-	{ label: "JavaScript", value: "javascript" },
-	{ label: "JSON", value: "json" },
-	{ label: "Julia", value: "julia" },
-	{ label: "Kotlin", value: "kotlin" },
-	{ label: "LaTeX", value: "latex" },
-	{ label: "Less", value: "less" },
-	{ label: "Lisp", value: "lisp" },
-	{ label: "LiveScript", value: "livescript" },
-	{ label: "LLVM IR", value: "llvm" },
-	{ label: "Lua", value: "lua" },
-	{ label: "Makefile", value: "makefile" },
-	{ label: "Markdown", value: "markdown" },
-	{ label: "Markup", value: "markup" },
-	{ label: "MATLAB", value: "matlab" },
-	{ label: "Mathematica", value: "mathematica" },
-	{ label: "Mermaid", value: "mermaid" },
-	{ label: "Nix", value: "nix" },
-	{ label: "Notion Formula", value: "notion" },
-	{ label: "Objective-C", value: "objectivec" },
-	{ label: "OCaml", value: "ocaml" },
-	{ label: "Pascal", value: "pascal" },
-	{ label: "Perl", value: "perl" },
-	{ label: "PHP", value: "php" },
-	{ label: "PowerShell", value: "powershell" },
-	{ label: "Prolog", value: "prolog" },
-	{ label: "Protocol Buffers", value: "protobuf" },
-	{ label: "PureScript", value: "purescript" },
-	{ label: "Python", value: "python" },
-	{ label: "R", value: "r" },
-	{ label: "Racket", value: "racket" },
-	{ label: "Reason", value: "reasonml" },
-	{ label: "Ruby", value: "ruby" },
-	{ label: "Rust", value: "rust" },
-	{ label: "Sass", value: "scss" },
-	{ label: "Scala", value: "scala" },
-	{ label: "Scheme", value: "scheme" },
-	{ label: "SCSS", value: "scss" },
-	{ label: "Shell", value: "shell" },
-	{ label: "Smalltalk", value: "smalltalk" },
-	{ label: "Solidity", value: "solidity" },
-	{ label: "SQL", value: "sql" },
-	{ label: "Swift", value: "swift" },
-	{ label: "TOML", value: "toml" },
-	{ label: "TypeScript", value: "typescript" },
-	{ label: "VB.Net", value: "vbnet" },
-	{ label: "Verilog", value: "verilog" },
-	{ label: "VHDL", value: "vhdl" },
-	{ label: "Visual Basic", value: "vbnet" },
-	{ label: "WebAssembly", value: "wasm" },
-	{ label: "XML", value: "xml" },
-	{ label: "YAML", value: "yaml" },
-];
-
-function getCodeBlockLanguageLabel(lang?: string | null) {
-	const value = lang?.trim();
-
-	if (!value) {
-		return null;
-	}
-
-	return (
-		codeBlockLanguages.find((language) => language.value === value)?.label ??
-		value
-	);
-}
 
 export function CodeBlockElement({
 	showLanguageLabel = true,
 	...props
 }: CodeBlockElementProps) {
 	const { editor, element } = props;
+	const tl = useLiteralMessages();
 
 	return (
 		<PlateElement
@@ -150,7 +53,10 @@ export function CodeBlockElement({
 			{...props}
 		>
 			<div className="relative rounded-md bg-muted/50">
-				<pre className="overflow-x-auto p-8 pe-4 font-mono text-sm leading-[normal] [tab-size:2] print:break-inside-avoid">
+				<pre
+					className="overflow-x-auto p-8 pe-4 text-start font-mono text-sm leading-[normal] [tab-size:2] print:break-inside-avoid"
+					dir="ltr"
+				>
 					<code>{props.children}</code>
 				</pre>
 
@@ -163,7 +69,7 @@ export function CodeBlockElement({
 							className="size-6 text-xs"
 							onClick={() => formatCodeBlock(editor, { element })}
 							size="icon"
-							title="Format code"
+							title={tl("Format code")}
 							variant="ghost"
 						>
 							<BracesIcon className="!size-3.5 text-muted-foreground" />
@@ -189,6 +95,7 @@ function CodeBlockCombobox({
 }: {
 	showLanguageLabel: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const [open, setOpen] = useState(false);
 	const readOnly = useReadOnly();
 	const editor = useEditorRef();
@@ -227,7 +134,7 @@ function CodeBlockCombobox({
 					/>
 				}
 			>
-				{getCodeBlockLanguageLabel(value) ?? "Plain Text"}
+				{localizedLanguageLabel(value, tl)}
 			</PopoverTrigger>
 			<PopoverContent
 				className="w-[200px] p-0"
@@ -237,7 +144,7 @@ function CodeBlockCombobox({
 					<CommandInput
 						className="h-9"
 						onValueChange={(value) => setSearchValue(value)}
-						placeholder="Search language..."
+						placeholder="Search language…"
 						value={searchValue}
 					/>
 					<CommandEmpty>No language found.</CommandEmpty>
@@ -263,7 +170,7 @@ function CodeBlockCombobox({
 											value === language.value ? "opacity-100" : "opacity-0"
 										)}
 									/>
-									{language.label}
+									{codeBlockLanguageText(language, tl)}
 								</CommandItem>
 							))}
 						</CommandGroup>
@@ -274,16 +181,39 @@ function CodeBlockCombobox({
 	);
 }
 
+/**
+ * The language trigger's text. The trigger stays inside the editable, which
+ * the DOM localizer skips, so the two worded choices are literal tl() calls;
+ * language names stay as written.
+ */
+function localizedLanguageLabel(lang: string, tl: LiteralMessage) {
+	switch (lang.trim()) {
+		case "auto":
+			return tl("Auto");
+		case "plaintext":
+			return tl("Plain Text");
+		default: {
+			const label = getCodeBlockLanguageLabel(lang);
+			return label ? (
+				<span data-ryu-i18n="off">{label}</span>
+			) : (
+				tl("Plain Text")
+			);
+		}
+	}
+}
+
 function CodeBlockLanguageLabel({ lang }: { lang?: string | null }) {
+	const tl = useLiteralMessages();
 	const label = getCodeBlockLanguageLabel(lang);
 
-	if (!label) {
+	if (!(lang && label)) {
 		return null;
 	}
 
 	return (
 		<span className="flex h-6 select-none items-center px-2 text-muted-foreground text-xs">
-			{label}
+			{codeBlockLanguageText({ label, value: lang }, tl)}
 		</span>
 	);
 }
@@ -296,6 +226,7 @@ function CopyButton({
 	"value"
 >) {
 	const [hasCopied, setHasCopied] = useState(false);
+	const tl = useLiteralMessages();
 
 	useEffect(() => {
 		setTimeout(() => {
@@ -308,14 +239,19 @@ function CopyButton({
 			onClick={() => {
 				Promise.resolve(
 					navigator.clipboard.writeText(
-						typeof value === "function" ? value() : value
+						isNativeFunction(value) ? value() : value
 					)
-				).catch(() => undefined);
-				setHasCopied(true);
+				)
+					.then(() => {
+						setHasCopied(true);
+					})
+					// Clipboard refused (no permission or no secure context): the icon
+					// stays on copy instead of claiming the code was copied.
+					.catch(() => undefined);
 			}}
 			{...props}
 		>
-			<span className="sr-only">Copy</span>
+			<span className="sr-only">{tl("Copy")}</span>
 			{hasCopied ? (
 				<CheckIcon className="!size-3" />
 			) : (
@@ -330,7 +266,7 @@ export function CodeLineElement(props: PlateElementProps) {
 }
 
 export function CodeSyntaxLeaf(props: PlateLeafProps<TCodeSyntaxLeaf>) {
-	const tokenClassName = props.leaf.className as string;
+	const tokenClassName = props.leaf.className;
 
 	return <PlateLeaf className={tokenClassName} {...props} />;
 }

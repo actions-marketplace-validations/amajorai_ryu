@@ -25,13 +25,18 @@ function FieldLegend({
 	className,
 	children,
 	variant = "legend",
+	appearance = "default",
 	...props
-}: React.ComponentProps<"legend"> & { variant?: "legend" | "label" }) {
+}: React.ComponentProps<"legend"> & {
+	variant?: "legend" | "label";
+	appearance?: "default" | "muted-caption";
+}) {
 	const localizedChildren = useLocalizedText(children, { literal: true });
 	return (
 		<legend
 			className={cn(
 				"mb-3 font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base",
+				appearance === "muted-caption" && "text-muted-foreground text-xs",
 				className
 			)}
 			data-slot="field-legend"
@@ -149,7 +154,7 @@ function FieldDescription({
 	return (
 		<p
 			className={cn(
-				"text-left font-normal text-muted-foreground text-sm leading-normal group-has-data-horizontal/field:text-balance [[data-variant=legend]+&]:-mt-1.5",
+				"text-start font-normal text-muted-foreground text-sm leading-normal group-has-data-horizontal/field:text-balance [[data-variant=legend]+&]:-mt-1.5",
 				"nth-last-2:-mt-1 last:mt-0",
 				"[&>a:hover]:text-primary [&>a]:underline [&>a]:underline-offset-4",
 				className
@@ -219,7 +224,7 @@ function FieldError({
 		}
 
 		return (
-			<ul className="ml-4 flex list-disc flex-col gap-1">
+			<ul className="ms-4 flex list-disc flex-col gap-1">
 				{uniqueErrors.map(
 					(error, index) =>
 						error?.message && <li key={index}>{error.message}</li>

@@ -6,7 +6,7 @@
 // (which refuses to build a request URL from one) rely on. It mirrors Core's
 // `validate_cli_command_path` (`crates/ryu-kernel-contracts`). A command path is
 // concatenated onto `/api/ext/<appId>` and fetched, and the URL parser normalizes
-// `..` (incl. `%2e` / backslash forms) BEFORE the request is sent — a traversal
+// `..` (incl. `%2e` / backslash forms) BEFORE the request is sent, a traversal
 // path would escape the plugin's proxy scope and hit an arbitrary internal route
 // with the full node bearer. These vectors keep that closed.
 
@@ -107,7 +107,10 @@ test("lifecycle routes encode a scoped plugin id exactly once", async () => {
 });
 
 test("catalog install forwards the plugin id without a purchase gate", async () => {
-	const request: { current: { body: string; url: string } | null } = {
+	interface CapturedPluginInstall {
+		current: { body: string; url: string } | null;
+	}
+	const request: CapturedPluginInstall = {
 		current: null,
 	};
 	globalThis.fetch = Object.assign(
@@ -174,4 +177,52 @@ test("lifecycle previews use the dry-run body/query without mutating verbs", asy
 			url: "http://127.0.0.1:7980/api/plugins/%40ryu%2Fmail/disable?dryRun=true&cascade=true&force=true",
 		},
 	]);
+});
+
+test("a 403 without denied_grants keeps Core's reason instead of the Gateway sentence", async () => {
+	const bodies = [
+		{
+			code: "mandatory",
+			error:
+				"app '@ryu/core' is required for Ryu to run and cannot be disabled",
+			success: false,
+		},
+		{
+			error: "app_lifecycle_permission_denied",
+			required_permission: "apps:manage",
+		},
+		{
+			denied_grants: ["fs:write"],
+			error: "Gateway denied one or more grants",
+		},
+	];
+	let index = 0;
+	globalThis.fetch = Object.assign(
+		() => Promise.resolve(Response.json(bodies[index++], { status: 403 })),
+		{ preconnect: realFetch.preconnect }
+	);
+	const target: ApiTarget = {
+		token: "node-token",
+		url: "http://127.0.0.1:7980",
+		userJwt: null,
+	};
+	const errors: unknown[] = [];
+	for (const _ of bodies) {
+		errors.push(await disableApp(target, "@ryu/core").catch((e) => e));
+	}
+
+	expect(errors[0]).toMatchObject({
+		grantsDenied: false,
+		message:
+			"app '@ryu/core' is required for Ryu to run and cannot be disabled",
+	});
+	expect(errors[1]).toMatchObject({
+		grantsDenied: false,
+		message:
+			"You don't have permission (apps:manage) to change apps on this node.",
+	});
+	expect(errors[2]).toMatchObject({
+		grantsDenied: true,
+		message: "Gateway denied grants: fs:write",
+	});
 });

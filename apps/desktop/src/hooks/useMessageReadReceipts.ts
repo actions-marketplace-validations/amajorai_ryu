@@ -7,6 +7,7 @@ import {
 import type {
 	MessageReadReceipt,
 	MessageReadReceiptUser,
+	ReadReceiptFrameInput,
 } from "@/src/lib/read-receipts.ts";
 import {
 	mergeReadReceipts,
@@ -16,7 +17,7 @@ import { useActiveNode } from "./useActiveNode.ts";
 
 export interface UseMessageReadReceiptsResult {
 	/** Apply a `conversation.readReceipt` realtime frame. */
-	applyRealtimeFrame: (data: unknown) => void;
+	applyRealtimeFrame: (data: ReadReceiptFrameInput) => void;
 	/** Read markers grouped by message id, in durable read order. */
 	byMessage: ReadonlyMap<string, MessageReadReceipt[]>;
 	/** Queue one visible message for a debounced, idempotent acknowledgement. */
@@ -120,6 +121,8 @@ export function useMessageReadReceipts(
 					merge(next);
 				}
 			})
+			// Receipts are a best-effort decoration: on failure the transcript shows
+			// none, and the next conversation switch loads them again.
 			.catch(() => undefined);
 		return () => {
 			cancelled = true;
@@ -162,7 +165,7 @@ export function useMessageReadReceipts(
 	);
 
 	const applyRealtimeFrame = useCallback(
-		(data: unknown) => {
+		(data: ReadReceiptFrameInput) => {
 			const receipt = readReceiptFromFrame(data, conversationIdRef.current);
 			if (receipt) {
 				merge([receipt]);

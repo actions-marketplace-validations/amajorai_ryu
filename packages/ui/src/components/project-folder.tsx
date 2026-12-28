@@ -1,8 +1,10 @@
 "use client";
 
-import { useHoverCapable } from "@ryu/ui/hooks/use-hover-capable";
-import { SPRING_LAYOUT, SPRING_PRESS } from "@ryu/ui/lib/ease";
-import { cn } from "@ryu/ui/lib/utils";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { useHoverCapable } from "@ryu/ui/hooks/use-hover-capable.ts";
+import { SPRING_LAYOUT, SPRING_PRESS } from "@ryu/ui/lib/ease.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
+import type { MotionStyle } from "motion/react";
 import {
 	AnimatePresence,
 	LayoutGroup,
@@ -19,6 +21,32 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { isNativeFunction } from "../lib/native-primitive-observation.ts";
+import drawingStyles from "./project-folder.drawing.module.css";
+
+/** "3 documents": a whole ICU plural per known noun, so every locale can inflect it. */
+function folderItemCount(
+	tl: LiteralMessage,
+	count: number,
+	itemLabel: string
+): string {
+	if (itemLabel === "item") {
+		return tl("{count, plural, one {# item} other {# items}}", { count });
+	}
+	if (itemLabel === "document") {
+		return tl("{count, plural, one {# document} other {# documents}}", {
+			count,
+		});
+	}
+	return tl("{count, plural, one {# {itemLabel}} other {# {itemLabel}s}}", {
+		count,
+		itemLabel,
+	});
+}
+
+interface FolderLayerStyle extends MotionStyle {
+	"--project-folder-1-z-index"?: MotionStyle["zIndex"];
+}
 
 const MAX_PREVIEWS = 5;
 
@@ -49,6 +77,7 @@ export interface ProjectFolderProps {
 	disabled?: boolean;
 	emptyContent?: ReactNode | ((closeBeforeNavigation: () => void) => ReactNode);
 	expanded?: boolean;
+	/** Singular noun for the count line ("3 documents"); "item" and "document" are translated. */
 	itemLabel?: string;
 	onClick?: () => void;
 	onExpandedChange?: (expanded: boolean) => void;
@@ -100,7 +129,7 @@ function renderPreviewContent(
 	preview: ProjectFolderPreview,
 	expanded: boolean
 ) {
-	return typeof preview.content === "function"
+	return isNativeFunction(preview.content)
 		? preview.content(expanded)
 		: preview.content;
 }
@@ -145,7 +174,8 @@ export function ProjectFolder({
 		() => previews.slice(0, MAX_PREVIEWS),
 		[previews]
 	);
-	const itemText = `${count} ${itemLabel}${count === 1 ? "" : "s"}`;
+	const tl = useLiteralMessages();
+	const itemText = folderItemCount(tl, count, itemLabel);
 	const transition = reduceMotion ? { duration: 0 } : SPRING_LAYOUT;
 
 	const close = useCallback(() => {
@@ -160,7 +190,7 @@ export function ProjectFolder({
 	}, [setExpanded, setOpen]);
 
 	useEffect(() => {
-		if (!expanded || typeof document === "undefined") {
+		if (!expanded || globalThis.document === undefined) {
 			return;
 		}
 
@@ -246,7 +276,7 @@ export function ProjectFolder({
 	};
 
 	const folderContent = (
-		<div className="relative flex min-h-28 min-w-48 flex-col justify-between p-4 text-left">
+		<div className="relative flex min-h-28 min-w-48 flex-col justify-between p-4 text-start">
 			<div>
 				<p className="font-medium text-sm">{title}</p>
 				{description ? (
@@ -258,7 +288,7 @@ export function ProjectFolder({
 	);
 
 	const overlay =
-		typeof document === "undefined"
+		globalThis.document === undefined
 			? null
 			: createPortal(
 					<AnimatePresence
@@ -346,7 +376,7 @@ export function ProjectFolder({
 												{preview.onClick ? (
 													<button
 														aria-label={preview.label}
-														className="absolute inset-0 rounded-2xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+														className="absolute inset-0 rounded-2xl text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 														onClick={() => {
 															closeBeforeNavigation();
 															preview.onClick?.();
@@ -361,7 +391,7 @@ export function ProjectFolder({
 											</motion.div>
 										))}
 										{cappedPreviews.length === 0
-											? typeof emptyContent === "function"
+											? isNativeFunction(emptyContent)
 												? emptyContent(closeBeforeNavigation)
 												: emptyContent
 											: null}
@@ -409,12 +439,18 @@ export function ProjectFolder({
 									cappedPreviews.length
 								);
 								const { zIndex, ...motionTransform } = transform;
+								const folderLayerStyle: FolderLayerStyle = {
+									"--project-folder-1-z-index": zIndex,
+								};
 								return (
 									<motion.div
 										animate={motionTransform}
 										className={cn(
-											"absolute inset-0 overflow-hidden rounded-2xl border bg-muted",
-											preview.className
+											cn(
+												"absolute inset-0 overflow-hidden rounded-2xl border bg-muted",
+												preview.className
+											),
+											drawingStyles.folderLayer
 										)}
 										inert
 										initial={
@@ -424,7 +460,7 @@ export function ProjectFolder({
 										}
 										key={preview.id}
 										layoutId={`project-folder-preview-${preview.id}`}
-										style={{ zIndex: transform.zIndex }}
+										style={folderLayerStyle}
 										transition={transition}
 									>
 										{renderPreviewContent(preview, false)}

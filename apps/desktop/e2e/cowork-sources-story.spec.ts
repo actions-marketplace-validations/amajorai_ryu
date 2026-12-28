@@ -4,7 +4,7 @@
 //
 // The contract under test:
 //   • each connector row states HOW MANY things it touched and expands to the
-//     list — the old section rendered the connector name and nothing else;
+//     list, the old section rendered the connector name and nothing else;
 //   • the items are the concrete things: file basenames, the shell command, the
 //     search pattern, and the web LINKS a search returned (which live in the tool
 //     OUTPUT, not the input, so a query-only implementation fails here);
@@ -13,7 +13,7 @@
 //   • app-qualified and Composio-qualified tool calls are visible in both the
 //     pinned summary and the complete workspace inventory;
 //   • expanding a group grows the enclosing accordion section instead of
-//     clipping — the reason this is a browser spec at all.
+//     clipping, the reason this is a browser spec at all.
 
 import { expect, type Page, test } from "@playwright/test";
 
@@ -64,7 +64,7 @@ test("summary headers keep counts beside the title and actions on the right", as
 	await expect(action).toBeVisible();
 	await expect(
 		page.locator(
-			'[data-testid="pinned-summary"] [data-slot="bouncy-accordion-item-icon"]'
+			'[data-testid="pinned-summary"] [data-slot="context-section-icon"]'
 		)
 	).toHaveCount(0);
 	await expect(
@@ -203,7 +203,9 @@ test("MCP, app, and Composio calls appear in both source surfaces", async ({
 
 	await page.screenshot({
 		fullPage: true,
-		path: "/Users/jiawei/.codex/visualizations/2026/08/31/01a05665-d52a-72a0-8ad4-c4e4d69d2277/cowork-sources-mcp-app-integrations-proof.png",
+		path: test
+			.info()
+			.outputPath("cowork-sources-mcp-app-integrations-proof.png"),
 	});
 });
 

@@ -1,34 +1,61 @@
-export const TRANSCRIPT_LIMITS = {
-	markdownChars: 12_000,
-	markdownLines: 240,
-	thinkingChars: 8000,
-	thinkingLines: 120,
-	toolArgumentChars: 4000,
-	toolArgumentLines: 80,
-	toolOutputChars: 6000,
-	toolOutputLines: 80,
-	todoChars: 240,
-	todoLines: 4,
-} as const;
+import { tf, tr } from "../i18n/translate.ts";
+import {
+	asRecord,
+	type ChatTodo,
+	type ChatToolArguments,
+	type ChatToolResult,
+} from "./chatTranscript.ts";
+import {
+	type BoundedTerminalText,
+	boundTerminalText,
+	clampTerminalLine,
+	sanitizeTerminalText,
+} from "./transcriptTerminalText.ts";
+import {
+	findDiffText,
+	isDiffTool,
+	TRANSCRIPT_LIMITS,
+	type TranscriptJsonValue,
+	transcriptEntries,
+	transcriptScalarSchema,
+	transcriptTextSchema,
+} from "./transcriptValues.ts";
 
-const ANSI_ESCAPE_SEQUENCE =
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: These escapes are the control characters being sanitized.
-	/\u001B(?:\][^\u0007]*(?:\u0007|\u001B\\)|\[[0-?]*[ -/]*[@-~])/g;
-const UNSAFE_CONTROL_CHARACTER =
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: These escapes are the control characters being sanitized.
-	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+export {
+	type BoundedTerminalText,
+	type BoundTerminalTextOptions,
+	boundTerminalText,
+	sanitizeTerminalText,
+} from "./transcriptTerminalText.ts";
+export {
+	formatReasoningDuration,
+	formatToolDuration,
+	toolActivityLabel,
+	toolDiffStat,
+	toolDurationMs,
+	toolPendingLabel,
+	toolSummary,
+} from "./transcriptToolPresentation.ts";
+export { isDiffTool, TRANSCRIPT_LIMITS } from "./transcriptValues.ts";
+/** Plain-text lines a user turn shows before it collapses behind a hint. */
+export const USER_TURN_COLLAPSED_LINES = 6;
 
-export interface BoundedTerminalText {
-	omittedChars: number;
-	omittedLines: number;
-	text: string;
-	truncated: boolean;
-}
-
-export interface BoundTerminalTextOptions {
-	label?: string;
-	maxChars: number;
-	maxLines?: number;
+/**
+ * Collapse a long user prompt to its first `maxLines` plain-text lines. The
+ * caller renders `hiddenLines` as a "… N more lines" hint when it is non-zero.
+ */
+export function collapseUserTurnText(
+	text: string,
+	maxLines: number = USER_TURN_COLLAPSED_LINES
+): { hiddenLines: number; text: string } {
+	const lines = text.split("\n");
+	if (lines.length <= maxLines) {
+		return { hiddenLines: 0, text };
+	}
+	return {
+		hiddenLines: lines.length - maxLines,
+		text: lines.slice(0, maxLines).join("\n"),
+	};
 }
 
 export type TodoStatusKind = "pending" | "in_progress" | "completed" | "error";
@@ -42,89 +69,10 @@ export interface TodoStatusPresentation {
 	tone: TodoStatusTone;
 }
 
-/** Remove terminal control sequences before external text reaches an OpenTUI node. */
-export const sanitizeTerminalText = (value: string): string =>
-	value
-		.replace(/\r\n?/g, "\n")
-		.replace(ANSI_ESCAPE_SEQUENCE, "")
-		.replace(/\t/g, "  ")
-		.replace(UNSAFE_CONTROL_CHARACTER, "");
-
-const normalizedLimit = (value: number): number =>
-	Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 1;
-
-const truncationMarker = (
-	label: string,
-	omittedChars: number,
-	omittedLines: number
-): string => {
-	if (omittedLines > 0) {
-		return `[${label} truncated: ${omittedLines} more ${omittedLines === 1 ? "line" : "lines"}]`;
-	}
-	return `[${label} truncated: ${omittedChars} more ${omittedChars === 1 ? "character" : "characters"}]`;
-};
-
-/** Bound both row count and character count while keeping a visible marker. */
-export const boundTerminalText = (
-	value: string,
-	options: BoundTerminalTextOptions
-): BoundedTerminalText => {
-	const sanitized = sanitizeTerminalText(value);
-	const maxChars = normalizedLimit(options.maxChars);
-	const maxLines =
-		options.maxLines === undefined
-			? undefined
-			: normalizedLimit(options.maxLines);
-	const sourceLines = sanitized.split("\n");
-	const lineLimited = maxLines !== undefined && sourceLines.length > maxLines;
-	const initialLines = lineLimited
-		? sourceLines.slice(0, maxLines)
-		: sourceLines;
-	const initialText = initialLines.join("\n");
-	const charLimited = initialText.length > maxChars;
-
-	if (!(lineLimited || charLimited)) {
-		return {
-			text: initialText,
-			truncated: false,
-			omittedChars: 0,
-			omittedLines: 0,
-		};
-	}
-
-	const omittedLines = lineLimited
-		? sourceLines.length - initialLines.length
-		: 0;
-	const omittedChars = Math.max(0, sanitized.length - initialText.length);
-	const label = sanitizeTerminalText(options.label ?? "text") || "text";
-	const marker = truncationMarker(label, omittedChars, omittedLines);
-
-	// Reserve the final line for the marker so maxLines remains a real terminal
-	// bound rather than an approximate payload-only limit.
-	const contentLines =
-		maxLines === undefined
-			? initialLines
-			: initialLines.slice(0, Math.max(0, maxLines - 1));
-	let content = contentLines.join("\n");
-	const separatorLength = content.length > 0 ? 1 : 0;
-	const markerText = marker.slice(0, maxChars);
-	const contentBudget = Math.max(
-		0,
-		maxChars - separatorLength - markerText.length
-	);
-	content = content.slice(0, contentBudget);
-
-	return {
-		text: `${content}${content.length > 0 ? "\n" : ""}${markerText}`,
-		truncated: true,
-		omittedChars: Math.max(0, sanitized.length - content.length),
-		omittedLines,
-	};
-};
-
-const stringifyTerminalValue = (value: unknown): string => {
-	if (typeof value === "string") {
-		return value;
+const stringifyTerminalValue = (value: ChatToolResult): string => {
+	const text = transcriptTextSchema.safeParse(value);
+	if (text.success) {
+		return text.data;
 	}
 	if (value === undefined) {
 		return "";
@@ -140,36 +88,43 @@ const stringifyTerminalValue = (value: unknown): string => {
 const MAX_OUTPUT_DEPTH = 4;
 const MAX_OUTPUT_ENTRIES = 32;
 
-const presentOutputValue = (value: unknown, depth: number): unknown => {
-	if (typeof value === "string") {
-		return boundTerminalText(value, {
+const moreItems = (count: number): string =>
+	tf("[{count, plural, one {# more item} other {# more items}}]", { count });
+
+const moreFields = (count: number): string =>
+	tf("[{count, plural, one {# more field} other {# more fields}}]", { count });
+
+const presentOutputValue = (
+	value: ChatToolResult,
+	depth: number
+): TranscriptJsonValue => {
+	const text = transcriptTextSchema.safeParse(value);
+	if (text.success) {
+		return boundTerminalText(text.data, {
 			label: "tool output",
 			maxChars: TRANSCRIPT_LIMITS.toolOutputChars,
 			maxLines: TRANSCRIPT_LIMITS.toolOutputLines,
 		}).text;
 	}
-	if (
-		value === null ||
-		typeof value === "boolean" ||
-		typeof value === "number"
-	) {
-		return value;
+	const scalar = transcriptScalarSchema.safeParse(value);
+	if (scalar.success) {
+		return scalar.data;
 	}
 	if (depth >= MAX_OUTPUT_DEPTH) {
-		return "[tool output depth truncated]";
+		return tr("[tool output depth truncated]");
 	}
 	if (Array.isArray(value)) {
 		const values = value
 			.slice(0, MAX_OUTPUT_ENTRIES)
 			.map((item) => presentOutputValue(item, depth + 1));
 		if (value.length > MAX_OUTPUT_ENTRIES) {
-			values.push(`[${value.length - MAX_OUTPUT_ENTRIES} more items]`);
+			values.push(moreItems(value.length - MAX_OUTPUT_ENTRIES));
 		}
 		return values;
 	}
-	if (isRecord(value)) {
-		const entries = Object.entries(value);
-		const output: Record<string, unknown> = {};
+	if (value !== undefined) {
+		const entries = transcriptEntries(value);
+		const output: ChatToolArguments = {};
 		for (const [key, item] of entries.slice(0, MAX_OUTPUT_ENTRIES)) {
 			output[sanitizeTerminalText(key).slice(0, 120)] = presentOutputValue(
 				item,
@@ -177,7 +132,7 @@ const presentOutputValue = (value: unknown, depth: number): unknown => {
 			);
 		}
 		if (entries.length > MAX_OUTPUT_ENTRIES) {
-			output.__truncated__ = `[${entries.length - MAX_OUTPUT_ENTRIES} more fields]`;
+			output.__truncated__ = moreFields(entries.length - MAX_OUTPUT_ENTRIES);
 		}
 		return output;
 	}
@@ -185,7 +140,7 @@ const presentOutputValue = (value: unknown, depth: number): unknown => {
 };
 
 export const presentToolOutput = (
-	value: unknown
+	value: ChatToolResult
 ): BoundedTerminalText | undefined => {
 	if (value === undefined) {
 		return undefined;
@@ -200,51 +155,49 @@ export const presentToolOutput = (
 	);
 };
 
-export const formatToolOutput = (value: unknown): string | undefined =>
+export const formatToolOutput = (value: ChatToolResult): string | undefined =>
 	presentToolOutput(value)?.text;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === "object" && !Array.isArray(value);
 
 const MAX_ARGUMENT_DEPTH = 4;
 const MAX_ARGUMENT_ENTRIES = 32;
 
-const presentArgumentValue = (value: unknown, depth: number): unknown => {
-	if (typeof value === "string") {
-		return boundTerminalText(value, {
+const presentArgumentValue = (
+	value: ChatToolResult,
+	depth: number
+): TranscriptJsonValue => {
+	const text = transcriptTextSchema.safeParse(value);
+	if (text.success) {
+		return boundTerminalText(text.data, {
 			label: "argument",
 			maxChars: TRANSCRIPT_LIMITS.toolArgumentChars,
 			maxLines: TRANSCRIPT_LIMITS.toolArgumentLines,
 		}).text;
 	}
-	if (
-		value === null ||
-		typeof value === "boolean" ||
-		typeof value === "number"
-	) {
-		return value;
+	const scalar = transcriptScalarSchema.safeParse(value);
+	if (scalar.success) {
+		return scalar.data;
 	}
 	if (depth >= MAX_ARGUMENT_DEPTH) {
-		return "[argument depth truncated]";
+		return tr("[argument depth truncated]");
 	}
 	if (Array.isArray(value)) {
 		const values = value
 			.slice(0, MAX_ARGUMENT_ENTRIES)
 			.map((item) => presentArgumentValue(item, depth + 1));
 		if (value.length > MAX_ARGUMENT_ENTRIES) {
-			values.push(`[${value.length - MAX_ARGUMENT_ENTRIES} more items]`);
+			values.push(moreItems(value.length - MAX_ARGUMENT_ENTRIES));
 		}
 		return values;
 	}
-	if (isRecord(value)) {
-		const entries = Object.entries(value);
-		const output: Record<string, unknown> = {};
+	if (value !== undefined) {
+		const entries = transcriptEntries(value);
+		const output: ChatToolArguments = {};
 		for (const [key, item] of entries.slice(0, MAX_ARGUMENT_ENTRIES)) {
 			const safeKey = sanitizeTerminalText(key).slice(0, 120);
 			output[safeKey] = presentArgumentValue(item, depth + 1);
 		}
 		if (entries.length > MAX_ARGUMENT_ENTRIES) {
-			output.__truncated__ = `[${entries.length - MAX_ARGUMENT_ENTRIES} more fields]`;
+			output.__truncated__ = moreFields(entries.length - MAX_ARGUMENT_ENTRIES);
 		}
 		return output;
 	}
@@ -252,85 +205,41 @@ const presentArgumentValue = (value: unknown, depth: number): unknown => {
 };
 
 export const boundToolArguments = (
-	args: Record<string, unknown> | undefined
-): Record<string, unknown> | undefined => {
+	args: ChatToolArguments | undefined
+): ChatToolArguments | undefined => {
 	if (!args) {
 		return undefined;
 	}
 	const bounded = presentArgumentValue(args, 0);
-	return isRecord(bounded) ? bounded : undefined;
-};
-
-const DIFF_TOOL_NAMES = new Set(["Edit", "ApplyPatch", "edit", "apply_patch"]);
-
-export const isDiffTool = (name: string): boolean => DIFF_TOOL_NAMES.has(name);
-
-const looksLikeDiff = (value: string): boolean => {
-	const lines = value.split("\n");
-	const hasHeader = lines.some(
-		(line) =>
-			line.startsWith("diff ") ||
-			line.startsWith("--- ") ||
-			line.startsWith("+++ ") ||
-			line.startsWith("@@ ")
-	);
-	const hasChangePair =
-		lines.some((line) => line.startsWith("+")) &&
-		lines.some((line) => line.startsWith("-"));
-	return hasHeader || hasChangePair;
-};
-
-const findDiffText = (value: unknown, depth = 0): string | undefined => {
-	if (depth > 3) {
-		return undefined;
-	}
-	if (typeof value === "string") {
-		return looksLikeDiff(value) ? value : undefined;
-	}
-	if (!isRecord(value)) {
-		return undefined;
-	}
-	for (const key of ["patch", "diff", "unified_diff", "unifiedDiff"]) {
-		const candidate = value[key];
-		if (typeof candidate === "string" && looksLikeDiff(candidate)) {
-			return candidate;
-		}
-	}
-	for (const key of ["output", "result", "content", "text"]) {
-		const nested = findDiffText(value[key], depth + 1);
-		if (nested) {
-			return nested;
-		}
-	}
-	return undefined;
+	return asRecord(bounded);
 };
 
 /** Add a result-supplied patch to the args shape consumed by the existing Diff primitive. */
 export const toolArgumentsForPresentation = (
 	name: string,
-	args: Record<string, unknown> | undefined,
-	result: unknown
-): Record<string, unknown> | undefined => {
+	args: ChatToolArguments | undefined,
+	result: ChatToolResult
+): ChatToolArguments | undefined => {
 	const boundedArgs = boundToolArguments(args);
 	if (!isDiffTool(name)) {
 		return boundedArgs;
 	}
 	const diffText = findDiffText(result);
-	const nestedArgs = boundedArgs?.rawInput;
+	const nestedArgs = asRecord(boundedArgs?.rawInput);
 	const hasDiffInput =
 		boundedArgs?.patch ||
 		boundedArgs?.diff ||
-		(isRecord(nestedArgs) && (nestedArgs.patch || nestedArgs.diff));
+		(nestedArgs && (nestedArgs.patch || nestedArgs.diff));
 	if (!diffText || hasDiffInput) {
 		return boundedArgs;
 	}
-	if (boundedArgs && isRecord(nestedArgs)) {
+	if (boundedArgs && nestedArgs) {
 		return boundToolArguments({
 			...boundedArgs,
 			rawInput: { ...nestedArgs, patch: diffText },
 		});
 	}
-	return boundToolArguments({ ...(boundedArgs ?? {}), patch: diffText });
+	return boundToolArguments({ ...boundedArgs, patch: diffText });
 };
 
 export const todoStatusPresentation = (
@@ -373,7 +282,27 @@ export const todoStatusPresentation = (
 	};
 };
 
-export const completedTodoCount = (todos: { status: string }[]): number =>
+export const completedTodoCount = (todos: Pick<ChatTodo, "status">[]): number =>
 	todos.filter(
 		(todo) => todoStatusPresentation(todo.status).kind === "completed"
 	).length;
+
+/** Character budget for a collapsed reasoning row's title. */
+export const REASONING_TITLE_CHARS = 60;
+
+const leadingBoldTitle = /^\*\*([^*\n]+?)\*\*/;
+
+/**
+ * Title for a collapsed reasoning row: the leading `**bold**` heading many
+ * reasoning models emit, else the first non-empty line, kept to one row.
+ */
+export const reasoningTitle = (
+	text: string,
+	maxChars: number = REASONING_TITLE_CHARS
+): string => {
+	const sanitized = sanitizeTerminalText(text).trimStart();
+	const bold = leadingBoldTitle.exec(sanitized)?.[1];
+	const firstLine =
+		bold ?? sanitized.split("\n").find((line) => line.trim().length > 0) ?? "";
+	return clampTerminalLine(firstLine, maxChars);
+};

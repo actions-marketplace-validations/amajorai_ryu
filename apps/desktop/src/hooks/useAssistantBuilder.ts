@@ -1,9 +1,10 @@
+import { z } from "zod";
 // Hand the global "Ask Ryu" panel over to a page's builder while that page is
 // the focused tab. A builder page (agent edit, workflows) calls this with the
 // target it's building + the wiring to resolve/refresh it; the panel then acts
 // as that builder (preamble, `*_builder.*` tools, live refresh) docked as a
 // sidebar. Mirrors `useAssistantPageContext`: only the ACTIVE tab registers, so
-// a background builder tab can't steal the panel (every tab stays mounted — see
+// a background builder tab can't steal the panel (every tab stays mounted, see
 // Layout), and the takeover is cleared when the page unmounts or loses focus.
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
@@ -42,14 +43,17 @@ export interface AssistantBuilderInput {
 	targetId: string | null;
 	/** Human name of the target, for the header + empty-state copy. */
 	targetName: string;
-	/** Tool ids to name in the preamble. Advisory — see the store's doc comment. */
+	/** What an app-defined surface's conversation is about; a new value starts a
+	 *  separate thread. See the store's `thread` doc. */
+	thread?: string;
+	/** Tool ids to name in the preamble. Advisory, see the store's doc comment. */
 	tools?: string[];
 }
 
 /**
  * Register the calling page as the assistant's builder while it is focused.
  * Pass `null` to opt out (e.g. a non-builder view of the same page, or while
- * still loading) — that also tears down any takeover this page had registered.
+ * still loading), that also tears down any takeover this page had registered.
  */
 export function useAssistantBuilder(input: AssistantBuilderInput | null): void {
 	const isActive = useIsActiveTab();
@@ -80,7 +84,7 @@ export function useAssistantBuilder(input: AssistantBuilderInput | null): void {
 	}, []);
 
 	// Live field values effect 1 reads at register time (without depending on them
-	// — field changes flow through effect 2 so registering never re-docks).
+	// field changes flow through effect 2 so registering never re-docks).
 	const kind = input?.kind;
 	const targetId = input?.targetId ?? null;
 	const targetName = input?.targetName ?? "";
@@ -92,6 +96,7 @@ export function useAssistantBuilder(input: AssistantBuilderInput | null): void {
 	const description = input?.description;
 	const dock = input?.dock;
 	const preamble = input?.preamble;
+	const thread = input?.thread;
 	const toolsKey = JSON.stringify(input?.tools ?? []);
 	const promptsKey = JSON.stringify(input?.prompts ?? []);
 	const descriptor = useMemo(
@@ -100,10 +105,11 @@ export function useAssistantBuilder(input: AssistantBuilderInput | null): void {
 			description,
 			dock,
 			preamble,
-			tools: JSON.parse(toolsKey) as string[],
-			prompts: JSON.parse(promptsKey) as string[],
+			thread,
+			tools: z.array(z.string()).parse(JSON.parse(toolsKey)),
+			prompts: z.array(z.string()).parse(JSON.parse(promptsKey)),
 		}),
-		[label, description, dock, preamble, toolsKey, promptsKey]
+		[label, description, dock, preamble, thread, toolsKey, promptsKey]
 	);
 	const fieldsRef = useRef({ targetId, targetName, snapshot, descriptor });
 	fieldsRef.current = { targetId, targetName, snapshot, descriptor };
@@ -153,7 +159,7 @@ export function useAssistantBuilder(input: AssistantBuilderInput | null): void {
 
 /**
  * The generalized name for {@link useAssistantBuilder}: an app-defined takeover
- * is a *surface*, not a builder. Same hook — `kind` is an open string and an
+ * is a *surface*, not a builder. Same hook, `kind` is an open string and an
  * app-defined kind must bring its own `preamble`.
  */
 export const useAssistantSurface = useAssistantBuilder;

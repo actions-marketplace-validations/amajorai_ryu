@@ -1,7 +1,7 @@
 /**
  * Pure, dependency-free helpers for chat message quoting. Kept separate from
- * `quote.tsx` (which pulls in React / UI deps) so the encode/decode logic — the
- * load-bearing persistence contract — is unit-testable in isolation.
+ * `quote.tsx` (which pulls in React / UI deps) so the encode/decode logic, the
+ * load-bearing persistence contract, is unit-testable in isolation.
  */
 
 /** Elements whose text can be quoted carry this attribute; the selection
@@ -29,10 +29,12 @@ export function formatQuotePrefix(quote: string): string {
  * returning the un-prefixed quote text and the remaining body. Used to render a
  * styled quote block above a user bubble that was sent with a quote.
  */
-export function splitLeadingQuote(text: string): {
-	quote: string | null;
+export interface SplitQuote {
 	body: string;
-} {
+	quote: string | null;
+}
+
+export function splitLeadingQuote(text: string): SplitQuote {
 	const lines = text.split("\n");
 	const quoteLines: string[] = [];
 	let i = 0;

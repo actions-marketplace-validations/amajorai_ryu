@@ -1,11 +1,12 @@
 // apps/desktop/src/components/memory/MemoryEditor.tsx
 //
-// Create/edit dialog for a long-term memory. Exposes every editable field —
+// Create/edit dialog for a long-term memory. Exposes every editable field,
 // content, scope level (+ scope id for project scope), category, importance
-// (1–5), when-to-use, and tags — and persists via the memory client. Shared by
+// (1–5), when-to-use, and tags, and persists via the memory client. Shared by
 // the Memory library for both "New memory" and "Edit" so the form lives once.
 
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
 	DialogContent,
@@ -13,18 +14,18 @@ import {
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
-} from "@ryu/ui/components/dialog";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
+} from "@ryu/ui/components/dialog.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
-import { Textarea } from "@ryu/ui/components/textarea";
-import { type ChangeEvent, type FormEvent, useMemo, useState } from "react";
+} from "@ryu/ui/components/select.tsx";
+import { Textarea } from "@ryu/ui/components/textarea.tsx";
+import { type ChangeEvent, type SubmitEvent, useMemo, useState } from "react";
 import { useFriendlyMode } from "@/src/hooks/useFriendlyMode.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
@@ -39,6 +40,7 @@ import {
 	memoryScopeLabels,
 	updateMemory,
 } from "@/src/lib/api/memory.ts";
+import { memoryErrorText } from "./memory-error-text.ts";
 
 /** Importance levels (1..5), highest first, with a plain-language label. */
 const IMPORTANCE_LEVELS: { value: number; label: string }[] = [
@@ -93,6 +95,7 @@ export function MemoryEditor({
 	open: boolean;
 	target: ApiTarget;
 }) {
+	const tl = useLiteralMessages();
 	const [friendly] = useFriendlyMode();
 	const scopeLabels = memoryScopeLabels(friendly);
 	const categoryLabels = memoryCategoryLabels(friendly);
@@ -100,12 +103,20 @@ export function MemoryEditor({
 
 	// Seed the form from the memory (edit) or sensible defaults (create). Keyed on
 	// the memory id + open so reopening the dialog for a different row re-seeds.
-	const seed = useMemo(
+	const seed = useMemo<{
+		content: string;
+		scope: MemoryScope;
+		scopeId: string;
+		category: MemoryCategory;
+		importance: number;
+		whenToUse: string;
+		tags: string;
+	}>(
 		() => ({
 			content: memory?.content ?? "",
-			scope: memory?.scope ?? ("user" as MemoryScope),
+			scope: memory?.scope ?? "user",
 			scopeId: memory?.scopeId ?? "",
-			category: memory?.category ?? ("other" as MemoryCategory),
+			category: memory?.category ?? "other",
 			importance: memory?.importance ?? 3,
 			whenToUse: memory?.whenToUse ?? "",
 			tags: (memory?.tags ?? []).join(", "),
@@ -124,7 +135,7 @@ export function MemoryEditor({
 	const [error, setError] = useState<string | null>(null);
 
 	// Re-seed the fields whenever the dialog opens for a memory. The signature
-	// folds in open/closed so closing always advances it — that way reopening the
+	// folds in open/closed so closing always advances it, that way reopening the
 	// SAME memory after a cancelled edit still re-seeds from the stored values
 	// rather than showing the abandoned draft. "adjust state during render" (no
 	// effect), matching the codebase's usePaged pattern.
@@ -142,7 +153,7 @@ export function MemoryEditor({
 		setError(null);
 	}
 
-	const handleSubmit = async (e: FormEvent) => {
+	const handleSubmit = async (e: SubmitEvent) => {
 		e.preventDefault();
 		const trimmedContent = content.trim();
 		if (!trimmedContent) {
@@ -156,7 +167,7 @@ export function MemoryEditor({
 		try {
 			let saved: Memory;
 			if (isEditing) {
-				// Build a full patch — send null (not omit) for cleared optional fields
+				// Build a full patch, send null (not omit) for cleared optional fields
 				// so an edit that removes a scope id / when-to-use actually clears it.
 				const patch: MemoryUpdate = {
 					content: trimmedContent,
@@ -184,9 +195,7 @@ export function MemoryEditor({
 			onSaved(saved);
 			onClose();
 		} catch (err) {
-			setError(
-				err instanceof Error ? err.message : "Failed to save this memory."
-			);
+			setError(memoryErrorText(err, tl("Failed to save this memory.")));
 		} finally {
 			setBusy(false);
 		}
@@ -231,7 +240,7 @@ export function MemoryEditor({
 								<Label htmlFor="memory-scope">Scope</Label>
 								<Select
 									items={scopeItems(scopeLabels)}
-									onValueChange={(v) => setScope(v as MemoryScope)}
+									onValueChange={(v) => setScope(v)}
 									value={scope}
 								>
 									<SelectTrigger className="w-full" id="memory-scope">
@@ -251,7 +260,7 @@ export function MemoryEditor({
 								<Label htmlFor="memory-category">Category</Label>
 								<Select
 									items={categoryItems(categoryLabels)}
-									onValueChange={(v) => setCategory(v as MemoryCategory)}
+									onValueChange={(v) => setCategory(v)}
 									value={category}
 								>
 									<SelectTrigger className="w-full" id="memory-category">

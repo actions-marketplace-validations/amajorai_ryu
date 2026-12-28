@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 test("Spaces retains rows during refresh and restores a recently used node", async ({
 	page,
@@ -23,6 +24,7 @@ test("Spaces retains rows during refresh and restores a recently used node", asy
 		}
 		const match = p.match(/^\/(alpha|beta)\/api\/spaces$/);
 		if (match) {
+			// SAFETY: the successful native RegExp match immediately above restricts capture 1 to the literal alternatives alpha or beta.
 			const node = match[1] as "alpha" | "beta";
 			calls[node]++;
 			if (held && node === "alpha") {
@@ -84,10 +86,7 @@ test("Spaces retains rows during refresh and restores a recently used node", asy
 	expect(calls.alpha).toBe(2);
 	expect(calls.beta).toBe(1);
 	expect(errors).toEqual([]);
-	const dir = path.resolve(
-		import.meta.dirname,
-		"../../../docs/proof/performance-sweep"
-	);
+	const dir = proofEvidencePath("performance-sweep");
 	await mkdir(dir, { recursive: true });
 	await page.screenshot({
 		path: path.join(dir, "spaces-completed.png"),
@@ -110,6 +109,7 @@ test("folder preview content is never reused across nodes with identical documen
 		const path = new URL(route.request().url()).pathname;
 		const match = path.match(/^\/(alpha|beta)\/api\/spaces(.*)$/);
 		if (match) {
+			// SAFETY: the successful native RegExp match immediately above restricts capture 1 to the literal alternatives alpha or beta.
 			const node = match[1] as "alpha" | "beta";
 			const tail = match[2];
 			const document = {
@@ -171,10 +171,7 @@ test("folder preview content is never reused across nodes with identical documen
 		page.getByText("Only alpha content", { exact: true })
 	).toHaveCount(0);
 	expect(errors).toEqual([]);
-	const dir = path.resolve(
-		import.meta.dirname,
-		"../../../docs/proof/performance-sweep"
-	);
+	const dir = proofEvidencePath("performance-sweep");
 	await mkdir(dir, { recursive: true });
 	await page.screenshot({
 		path: path.join(dir, "space-preview-cache-completed.png"),
@@ -304,10 +301,7 @@ test("backup reads do not overlap or leak across target switches", async ({
 		).toHaveCount(0);
 		await expect(page.getByRole("alert")).toHaveCount(0);
 		await expect(page.getByText("Completed", { exact: true })).toBeVisible();
-		const dir = path.resolve(
-			import.meta.dirname,
-			"../../../docs/proof/performance-sweep"
-		);
+		const dir = proofEvidencePath("performance-sweep");
 		await page.screenshot({
 			path: path.join(dir, "backup-scope-completed.png"),
 			fullPage: true,
@@ -331,6 +325,7 @@ test("offscreen folders defer document reads until approached", async ({
 		const path = new URL(route.request().url()).pathname;
 		const match = path.match(/^\/(alpha|beta)\/api\/spaces(.*)$/);
 		if (match) {
+			// SAFETY: the successful native RegExp match immediately above restricts capture 1 to the literal alternatives alpha or beta.
 			const node = match[1] as "alpha" | "beta";
 			const tail = match[2];
 			const document = {
@@ -402,10 +397,7 @@ test("offscreen folders defer document reads until approached", async ({
 	expect(lists).toBe(1);
 	expect(reads.alpha).toBe(1);
 	expect(errors).toEqual([]);
-	const dir = path.resolve(
-		import.meta.dirname,
-		"../../../docs/proof/performance-sweep"
-	);
+	const dir = proofEvidencePath("performance-sweep");
 	await mkdir(dir, { recursive: true });
 	await expect(page.getByRole("dialog")).toHaveCSS("transform", "none");
 	await expect
@@ -437,6 +429,7 @@ test("folder and chat mentions share an in-flight document list", async ({
 		const path = new URL(route.request().url()).pathname;
 		const match = path.match(/^\/(alpha|beta)\/api\/spaces(.*)$/);
 		if (match) {
+			// SAFETY: the successful native RegExp match immediately above restricts capture 1 to the literal alternatives alpha or beta.
 			const node = match[1] as "alpha" | "beta";
 			const tail = match[2];
 			const document = {
@@ -517,10 +510,7 @@ test("folder and chat mentions share an in-flight document list", async ({
 			.toBe("1");
 		expect(lists).toBe(1);
 		expect(errors).toEqual([]);
-		const dir = path.resolve(
-			import.meta.dirname,
-			"../../../docs/proof/performance-sweep"
-		);
+		const dir = proofEvidencePath("performance-sweep");
 		await mkdir(dir, { recursive: true });
 		await page.screenshot({
 			path: path.join(dir, "space-document-list-shared-completed.png"),

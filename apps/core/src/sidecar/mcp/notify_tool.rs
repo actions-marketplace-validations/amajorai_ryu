@@ -9,7 +9,7 @@
 //! Registered as a reserved registry server (`notify`) like spider/exa, so the
 //! `<server>.<tool>` id scheme, per-agent allowlist, and single `call_tool`
 //! entry all work for free. Runs on the ACP tool loop today (the openai-compat
-//! default route has no Core-side MCP loop yet — tracked follow-up).
+//! default route has no Core-side MCP loop yet, tracked follow-up).
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -78,6 +78,7 @@ pub async fn dispatch(tool: &str, arguments: Value) -> Result<Value> {
                 target_user_id: None,
                 notification_id: None,
                 source_app_id: None,
+                link: None,
             });
             Ok(json!({ "ok": true, "delivered": true, "title": title }))
         }

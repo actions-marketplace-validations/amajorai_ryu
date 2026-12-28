@@ -1,21 +1,22 @@
+import proofStyles from "./chat-start-page-story.module.css";
 // Standalone browser story for the EMPTY chat start page carrying the app
-// launchpad in its `emptyStateFooter` slot — the real `AgentChat`, mounted the way
+// launchpad in its `emptyStateFooter` slot, the real `AgentChat`, mounted the way
 // `ChatPage` mounts it (`emptyStatePosition="center"`, no messages).
 //
 // What this exists to catch: the start page is a CENTRED column, and adding a
 // footer to a centred column is exactly the change that silently pushes the
 // composer off-centre or clips the greeting off the top of a short pane. Neither
-// is visible to a type-check — both are rendered-geometry facts — so the story
+// is visible to a type-check (both are rendered-geometry facts) so the story
 // mounts two pane heights side by side:
 //
-//   • `tall`  — the ordinary window. Everything fits; the column is centred.
-//   • `short` — a squeezed split pane. The launchpad is the one child allowed to
+//   • `tall`: the ordinary window. Everything fits; the column is centred.
+//   • `short`: a squeezed split pane. The launchpad is the one child allowed to
 //     give way (it carries `min-h-0`, its rows are `minmax(0, 1fr)`), so the
 //     composer must still be fully visible and the greeting must not be cut off.
 //
 // The launchpad is mounted as `AppLaunchpadGrid` with canned items rather than the
 // hook-driven `AppLaunchpad`, because the hooks need the app's node/provider tree.
-// The slot, the centring and the shrink behaviour — the things under test — are
+// The slot, the centring and the shrink behaviour (the things under test) are
 // identical either way.
 
 import { createRoot } from "react-dom/client";
@@ -91,16 +92,21 @@ const ITEMS: LaunchpadItem[] = [
 ];
 
 /** Stand-in for the real `EmptyStateHeader` (logo + greeting + folder picker +
- *  the Agent · Model · Thinking dropdown), which cannot be mounted here — it needs
+ *  the Agent · Model · Thinking dropdown), which cannot be mounted here, it needs
  *  the composer factory's provider tree. Only its HEIGHT matters to what this story
  *  tests, and 170px is what the real one occupies. Without it the column never
  *  overflows a short pane, which is precisely the case under test. */
+declare module "react" {
+	interface CSSProperties {
+		"--chat-pane-height"?: string;
+	}
+}
+
 function HeaderStandIn() {
 	return (
 		<div
-			className="flex flex-col items-center justify-end gap-2 pb-4"
+			className={`${proofStyles.headerStandIn} flex flex-col items-center justify-end gap-2 pb-4`}
 			data-testid="header-standin"
-			style={{ height: 170 }}
 		>
 			<div className="size-12 rounded-full bg-muted" />
 			<div className="font-medium text-lg">What are we doing?</div>
@@ -121,21 +127,14 @@ function Pane({
 	withLaunchpad: boolean;
 }) {
 	return (
-		<section style={{ marginBottom: 32 }}>
-			<h2
-				style={{
-					fontSize: 12,
-					marginBottom: 8,
-					opacity: 0.6,
-					fontFamily: "system-ui, sans-serif",
-				}}
-			>
+		<section className={proofStyles.fixture1}>
+			<h2 className={proofStyles.fixture2}>
 				{label} — {height}px
 			</h2>
 			<div
-				className="flex min-h-0 flex-col overflow-hidden rounded-lg border"
+				className={`${proofStyles.paneHeight} flex min-h-0 flex-col overflow-hidden rounded-lg border`}
 				data-testid={testId}
-				style={{ height }}
+				style={{ "--chat-pane-height": `${height}px` }}
 			>
 				<ChatDisplayPrefs>
 					<AgentChat
@@ -167,7 +166,7 @@ function Pane({
 
 function Story() {
 	return (
-		<div style={{ padding: 24 }}>
+		<div className={proofStyles.fixture3}>
 			<Pane
 				height={640}
 				label="Tall pane, with launchpad"

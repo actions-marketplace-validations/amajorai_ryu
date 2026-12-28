@@ -2,25 +2,30 @@
 //
 // The double-tap-Shift keep gesture. This row is unusual among settings toggles
 // because turning it ON is what triggers a macOS permission prompt, and because
-// it can be "on" while still not working — so the row reports the three things
+// it can be "on" while still not working, so the row reports the three things
 // that can independently be wrong instead of a single switch that lies:
 //
-//   1. Input Monitoring — gates the keyboard event tap. Without it the gesture
+//   1. Input Monitoring gates the keyboard event tap. Without it the gesture
 //      never fires at all.
-//   2. Accessibility — gates reading the selected text and the source window.
+//   2. Accessibility gates reading the selected text and the source window.
 //      Without it capture still works (via the clipboard fallback) and still names
 //      the app (NSWorkspace is ungated); it loses the window title and page URL.
-//   3. The Quests app being enabled — it ships OFF, and captures have nowhere to
+//   3. The Quests app must be enabled: it ships OFF, and captures have nowhere to
 //      go until the user turns it on from the Store.
 //
 // All three are surfaced as their own line with its own fix, because "it doesn't
 // work" with no explanation is the failure mode this feature is most prone to.
 
-import { Button } from "@ryu/ui/components/button";
-import { toast } from "@ryu/ui/components/sileo";
-import { Switch } from "@ryu/ui/components/switch";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import {
+	formatNativeCaptureError,
+	type NativeCaptureError,
+} from "@/src/lib/native-capture-error.ts";
 import {
 	openAccessibilitySettings,
 	openInputMonitoringSettings,
@@ -39,12 +44,14 @@ interface QuickCaptureStatus {
 	accessibility: boolean;
 	binding: Binding;
 	enabled: boolean;
-	error: string | null;
+	error: NativeCaptureError | null;
 	input_monitoring: boolean;
 	listening: boolean;
 	quests_enabled: boolean;
 	supported: boolean;
 }
+
+const GESTURE_TITLE = "Keep The Selection With A Double-Tap Of Shift";
 
 const BINDINGS: { id: Binding; label: string }[] = [
 	{ id: "either", label: "Either Shift" },
@@ -53,6 +60,7 @@ const BINDINGS: { id: Binding; label: string }[] = [
 ];
 
 export function QuickCaptureSettings() {
+	const tl = useLiteralMessages();
 	const [status, setStatus] = useState<QuickCaptureStatus | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -67,7 +75,9 @@ export function QuickCaptureSettings() {
 	}, []);
 
 	useEffect(() => {
-		refresh();
+		void refresh();
+		window.addEventListener("focus", refresh);
+		return () => window.removeEventListener("focus", refresh);
 	}, [refresh]);
 
 	const toggle = async (next: boolean) => {
@@ -80,15 +90,22 @@ export function QuickCaptureSettings() {
 			setStatus(updated);
 			if (next && !updated.listening) {
 				toast.error({
-					title: "Quick Capture couldn't start",
-					description:
-						updated.error ?? "Grant Input Monitoring to Ryu, then try again.",
+					title: tl("Quick Capture couldn't start"),
+					description: formatNativeCaptureError(
+						updated.error,
+						tl,
+						tl("Grant Input Monitoring to Ryu, then try again.")
+					),
 				});
 			}
 		} catch (e) {
 			toast.error({
-				title: "Quick Capture couldn't start",
-				description: e instanceof Error ? e.message : String(e),
+				title: tl("Quick Capture couldn't start"),
+				description: formatNativeCaptureError(
+					e,
+					tl,
+					tl("Quick Capture couldn't start")
+				),
 			});
 			await refresh();
 		} finally {
@@ -120,8 +137,10 @@ export function QuickCaptureSettings() {
 			>
 				<SettingsGroup>
 					<SettingsItem
-						actions={<Switch checked={false} disabled />}
-						title="Keep The Selection With A Double-Tap Of Shift"
+						actions={
+							<Switch aria-label={GESTURE_TITLE} checked={false} disabled />
+						}
+						title={GESTURE_TITLE}
 					/>
 				</SettingsGroup>
 			</SettingsSection>
@@ -137,12 +156,13 @@ export function QuickCaptureSettings() {
 				<SettingsItem
 					actions={
 						<Switch
+							aria-label={GESTURE_TITLE}
 							checked={status.enabled}
 							disabled={busy}
 							onCheckedChange={toggle}
 						/>
 					}
-					title="Keep The Selection With A Double-Tap Of Shift"
+					title={GESTURE_TITLE}
 				/>
 
 				<SettingsItem
@@ -150,6 +170,7 @@ export function QuickCaptureSettings() {
 						<div className="flex items-center gap-1">
 							{BINDINGS.map((b) => (
 								<Button
+									aria-pressed={status.binding === b.id}
 									key={b.id}
 									onClick={() => setBinding(b.id)}
 									size="sm"
@@ -165,31 +186,34 @@ export function QuickCaptureSettings() {
 				/>
 
 				<PermissionRow
+					description="Required. The gesture can't be detected without it."
 					granted={status.input_monitoring}
 					onFix={async () => {
 						await requestInputMonitoringPermission();
 						await openInputMonitoringSettings();
 						await refresh();
 					}}
-					requiredText="Required. The gesture can't be detected without it."
 					title="Input Monitoring"
 				/>
 
 				<PermissionRow
-					description="A freshly granted permission takes effect after Ryu restarts."
+					description="Optional. Captures still work and still record which app they came from; without it they lose the window title and page URL. A freshly granted permission takes effect after Ryu restarts."
 					granted={status.accessibility}
 					onFix={async () => {
 						await requestAccessibilityPermission();
 						await openAccessibilitySettings();
 						await refresh();
 					}}
-					requiredText="Optional. Captures still work and still record which app they came from; without it they lose the window title and page URL."
 					title="Accessibility"
 				/>
 
 				{status.error ? (
 					<SettingsItem
-						description={status.error}
+						description={formatNativeCaptureError(
+							status.error,
+							tl,
+							tl("The capture didn't reach Ryu.")
+						)}
 						title="Last Capture Failed"
 					/>
 				) : null}
@@ -214,17 +238,18 @@ export function QuickCaptureSettings() {
 	);
 }
 
+// `description` is read by the enclosing SettingsGroup off this element's own
+// props and rendered as the caption under the row; it must be passed at the call
+// site; text computed inside this wrapper would never be shown.
 function PermissionRow({
 	title,
 	granted,
-	requiredText,
 	description,
 	onFix,
 }: {
 	title: string;
 	granted: boolean;
-	requiredText: string;
-	description?: string;
+	description: string;
 	onFix: () => Promise<void>;
 }) {
 	return (
@@ -238,7 +263,7 @@ function PermissionRow({
 					</Button>
 				)
 			}
-			description={description ?? requiredText}
+			description={description}
 			title={title}
 		/>
 	);

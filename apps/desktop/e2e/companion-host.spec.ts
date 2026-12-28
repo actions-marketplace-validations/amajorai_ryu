@@ -1,4 +1,5 @@
-// PATH-B COMPANION CERTIFICATE — the handshake every shipped app depends on,
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+// PATH-B COMPANION CERTIFICATE: the handshake every shipped app depends on,
 // run under the SHELL CSP the desktop actually ships.
 //
 // A companion app (`ui_format: "html"`) ships a `vite-plugin-singlefile` bundle
@@ -16,11 +17,11 @@
 //     below runs the ACTUAL fixture bytes through the ACTUAL wrapper and the
 //     ACTUAL `<ExtensionHost>` in real Chromium.
 //
-//  2. **CSP INHERITANCE — the bug this spec was written for.** A document loaded
+//  2. **CSP INHERITANCE: the bug this spec was written for.** A document loaded
 //     from `about:srcdoc` does not get a fresh policy container: it INHERITS the
 //     embedder's CSP, and the two policies then apply as a conjunction. The frame's
 //     own `<meta>` CSP (`script-src 'unsafe-inline' 'unsafe-eval'`) is therefore
-//     not enough on its own — if the SHELL's `script-src` forbids inline script,
+//     not enough on its own, if the SHELL's `script-src` forbids inline script,
 //     the injected bridge never executes, `ryu-plugin-ready` is never posted, and
 //     every companion in the product hangs on "taking a while" forever. That is
 //     exactly what happened when `app.security.csp` went from `null` to
@@ -42,20 +43,19 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
+import { htmlCompanionSrcdoc } from "@ryu/app-host/third-party-plugin";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.resolve(HERE, "../../core/src/plugin_manifest/fixtures");
 const TAURI_CONF = path.resolve(HERE, "../src-tauri/tauri.conf.json");
 
-/** The CSP the shipped desktop shell applies to its own document — and therefore,
+/** The CSP the shipped desktop shell applies to its own document, and therefore,
  *  by policy-container inheritance, to every `srcdoc` app frame inside it. Read
  *  from the config so this certificate tracks what ships, never a copy of it. */
 function shippedShellCsp(): string {
-	const conf = JSON.parse(readFileSync(TAURI_CONF, "utf8")) as {
-		app?: { security?: { csp?: string | null } };
-	};
+	const conf = JSON.parse(readFileSync(TAURI_CONF, "utf8"));
 	const csp = conf.app?.security?.csp;
-	if (typeof csp !== "string" || csp.length === 0) {
+	if (!isNativeText(csp) || csp.length === 0) {
 		throw new Error(
 			"apps/desktop/src-tauri/tauri.conf.json has no app.security.csp — if the " +
 				"shell genuinely ships without a CSP, delete this certificate; do not " +
@@ -67,7 +67,7 @@ function shippedShellCsp(): string {
 
 /** The three the user reported dead, plus two more on the same path. If one
  *  connects and another does not, the difference is the app; if none do, the
- *  difference is the host — which is what it turned out to be. */
+ *  difference is the host, which is what it turned out to be. */
 const APPS: { file: string; grants: string[]; id: string }[] = [
 	{ file: "calendar.ui.html", grants: ["calendar:crud"], id: "@ryu/calendar" },
 	{ file: "learning.ui.html", grants: ["learning:crud"], id: "@ryu/learning" },
@@ -118,6 +118,33 @@ async function mountInHarness(
 		pluginId: app.id,
 	});
 	return await page.evaluate(() => window.__ryuCompanion.srcdoc());
+}
+
+async function mountRawCompanion(page: Page, srcdoc: string): Promise<string> {
+	return page.evaluate(
+		(frameHtml) =>
+			new Promise<string>((resolve) => {
+				const timeout = window.setTimeout(() => finish("timeout"), 5000);
+				const finish = (result: string) => {
+					window.clearTimeout(timeout);
+					window.removeEventListener("message", onMessage);
+					resolve(result);
+				};
+				const onMessage = (event: MessageEvent<unknown>) => {
+					if (event.data === "csp-fetch-allowed") {
+						finish("allowed");
+					} else if (event.data === "csp-fetch-blocked") {
+						finish("blocked");
+					}
+				};
+				window.addEventListener("message", onMessage);
+				const frame = document.createElement("iframe");
+				frame.setAttribute("sandbox", "allow-scripts");
+				frame.srcdoc = frameHtml;
+				document.body.appendChild(frame);
+			}),
+		srcdoc
+	);
 }
 
 for (const app of APPS) {
@@ -176,7 +203,7 @@ test("a companion frame still announces under the shipped shell CSP", async ({
 
 	// A page carrying the SHELL's policy, then the real composed srcdoc inside a
 	// real sandboxed frame. `page.evaluate` is exempt from page CSP, but the frame
-	// it creates inherits the policy exactly as one created by app code would —
+	// it creates inherits the policy exactly as one created by app code would,
 	// which is the whole point.
 	await page.setContent(
 		`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${csp.replaceAll('"', "&quot;")}"></head><body></body></html>`
@@ -184,9 +211,8 @@ test("a companion frame still announces under the shipped shell CSP", async ({
 	const announced = await page.evaluate(async (frameHtml: string) => {
 		const seen: string[] = [];
 		window.addEventListener("message", (event: MessageEvent) => {
-			const kind = (event.data as { kind?: unknown } | null)?.kind;
-			if (typeof kind === "string") {
-				seen.push(kind);
+			if (event.data?.kind === "ryu-plugin-ready") {
+				seen.push("ryu-plugin-ready");
 			}
 		});
 		const frame = document.createElement("iframe");
@@ -206,6 +232,48 @@ test("a companion frame still announces under the shipped shell CSP", async ({
 	).toContain("ryu-plugin-ready");
 });
 
+test("the custom-app CSP setting controls direct network access in the sandbox", async ({
+	page,
+}) => {
+	let networkRequests = 0;
+	await page.route("https://csp-test.invalid/**", async (route) => {
+		networkRequests += 1;
+		await route.fulfill({ status: 204 });
+	});
+	const shellCsp = shippedShellCsp();
+	await page.setContent(
+		`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${shellCsp.replaceAll('"', "&quot;")}"></head><body></body></html>`
+	);
+	const appHtml = `<!doctype html><html><head></head><body><script>fetch("https://csp-test.invalid/ping", { mode: "no-cors" }).then(() => parent.postMessage("csp-fetch-allowed", "*"), () => parent.postMessage("csp-fetch-blocked", "*"));</script></body></html>`;
+	const enforced = htmlCompanionSrcdoc(
+		"nonce-default-csp",
+		appHtml,
+		"@test/custom-app"
+	);
+
+	expect(await mountRawCompanion(page, enforced)).toBe("blocked");
+	expect(networkRequests).toBe(0);
+
+	await page.evaluate(() => {
+		for (const frame of document.querySelectorAll("iframe")) {
+			frame.remove();
+		}
+	});
+	const disabled = htmlCompanionSrcdoc(
+		"nonce-csp-disabled",
+		appHtml,
+		"@test/custom-app",
+		undefined,
+		undefined,
+		undefined,
+		false,
+		{ enforceDefaultCsp: false }
+	);
+
+	expect(await mountRawCompanion(page, disabled)).toBe("allowed");
+	expect(networkRequests).toBeGreaterThan(0);
+});
+
 test("the shipped shell CSP keeps its narrowing while permitting the bootstraps", () => {
 	const directives = new Map(
 		shippedShellCsp()
@@ -221,7 +289,7 @@ test("the shipped shell CSP keeps its narrowing while permitting the bootstraps"
 	);
 
 	// Inline SCRIPT ELEMENTS: what the frame bootstraps are. `script-src-elem` is
-	// the narrow grant — it does NOT also license inline event handlers.
+	// the narrow grant, it does NOT also license inline event handlers.
 	expect(directives.get("script-src-elem")).toContain("'unsafe-inline'");
 	// Inline EVENT HANDLERS (`onclick=`, `javascript:`): nothing in the shell or in
 	// any frame bootstrap uses one, so they stay denied. This is the whole reason
@@ -238,7 +306,7 @@ test("the shipped shell CSP keeps its narrowing while permitting the bootstraps"
 	// Eval: Path A (`thirdPartyPluginSrcdoc`) runs a plugin bundle through
 	// `new Function`, and `ArtifactRenderer` ships the same allowance for
 	// model-generated documents. Both live in frames pinned to `connect-src 'none'`,
-	// so there is nothing remote to fetch and eval — but the inherited shell policy
+	// so there is nothing remote to fetch and eval, but the inherited shell policy
 	// still has to permit it, or those two surfaces break exactly the way the
 	// companions did.
 	expect(directives.get("script-src")).toContain("'unsafe-eval'");
@@ -287,7 +355,7 @@ test("a sandboxed app can call the grant-gated toast bridge", async ({
 	await expect(page.getByText("Sandbox toast updated")).toBeVisible();
 	await page.waitForTimeout(1200);
 	await page.screenshot({
-		path: "C:/Users/jiawei/.codex/visualizations/2026/08/22/01a029b3-4e42-76f1-a620-3303d8545b50/plugin-toast-bridge-proof.png",
+		path: test.info().outputPath("plugin-toast-bridge-proof.png"),
 		fullPage: true,
 	});
 });
@@ -327,9 +395,14 @@ test("a mounted Companion follows live palette and appearance changes", async ({
 		})
 		.toBe(true);
 
+	// The app document is the innermost frame: the host mounts it inside its
+	// wrapper document (RB-2), so the page's first child frame is the wrapper.
 	const frame = page
 		.frames()
-		.find((candidate) => candidate !== page.mainFrame());
+		.find(
+			(candidate) =>
+				candidate !== page.mainFrame() && candidate.childFrames().length === 0
+		);
 	if (!frame) {
 		throw new Error("Companion iframe did not mount");
 	}
@@ -393,7 +466,7 @@ test("a mounted Companion follows live palette and appearance changes", async ({
 		});
 
 	await page.screenshot({
-		path: "/Users/jiawei/.codex/visualizations/2026/09/10/01a08b79-8639-7523-b7d9-851de1081c44/companion-appearance-proof.png",
+		path: "test-results/companion-appearance-proof.png",
 		fullPage: true,
 	});
 });

@@ -48,6 +48,10 @@
 	}
 }
 
+/* Global producer contract: surfaces outside @ryu/blocks (desktop title
+ * bar, overflow tooltips) emit these class names directly. TextShimmer
+ * composes them from its CSS module, which must stay pure for Next.js, so the
+ * global rules live here rather than as attribute selectors in the module. */
 .an-text-shimmer {
 	display: inline-block;
 	color: transparent;
@@ -66,7 +70,7 @@
 }
 
 .an-text-shimmer--active {
-	animation: an-shimmer var(--an-shimmer-duration, 2s) linear infinite;
+	animation: an-shimmer var(--an-shimmer-duration, 0.9s) linear infinite;
 }
 
 .an-ellipsis {
@@ -77,99 +81,64 @@
 	animation: an-ellipsis 1.2s steps(1, end) infinite;
 }
 
-.an-markdown pre code {
-	counter-reset: none !important;
+/* Reduced motion: hold the shimmer still and show the full ellipsis. */
+@media (prefers-reduced-motion: reduce) {
+	.an-text-shimmer--active {
+		animation: none;
+	}
+
+	.an-ellipsis {
+		width: 1em;
+		animation: none;
+	}
 }
 
-.an-markdown pre code > span::before {
-	display: none !important;
-	content: none !important;
+/* Chat bubble entrance — a message sent or received while the transcript is
+ * on screen fades in and settles 4px, on the shared entrance curve and with no
+ * overshoot. `message-list-entrance.ts` decides which rows carry
+ * `data-bubble-enter`; loaded history never does. The fill is `backwards`
+ * only, so nothing lingers on the bubble once it lands. */
+@keyframes ryu-bubble-enter {
+	from {
+		opacity: 0;
+		transform: translate3d(0, 4px, 0);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
 }
 
-.an-markdown pre code > span {
-	padding-left: 0 !important;
+[data-bubble-enter]
+	:is(
+		[data-slot="bubble"],
+		[data-slot="message-attachments"],
+		[data-slot="chat-typing-indicator"]
+	) {
+	animation: ryu-bubble-enter var(--duration-slow, 280ms)
+		var(--ease-enter, cubic-bezier(0.19, 1, 0.22, 1)) backwards;
 }
 
-/* Diff */
-.an-edit-diff,
-.an-edit-diff pre,
-.an-edit-diff code {
-	font-size: 12px;
+/* Chat prose reads at the comfortable size (15/24) in full foreground. The
+ * markdown components default to the 14px interface size, which stays right
+ * for tool output and side panels; the transcript opts in through
+ * `data-chat-prose` on the message body. */
+[data-chat-prose] .an-markdown :is(p, li, ul, ol) {
+	font-size: var(--text-comfortable, 0.9375rem);
+	line-height: var(--text-comfortable--line-height, 1.5rem);
 }
 
-.dark .an-edit-tool-card {
-	background-color: #000;
+[data-chat-prose] .an-markdown :is(p, li) {
+	color: var(--foreground);
 }
 
-[data-theme="dark"] .an-edit-tool-card {
-	background-color: #000;
-}
-
-.dark .an-edit-tool-card .an-edit-diff,
-.dark .an-edit-tool-card .an-edit-diff pre,
-.dark .an-edit-tool-card .an-edit-diff code {
-	background-color: #000 !important;
-}
-
-[data-theme="dark"] .an-edit-tool-card .an-edit-diff,
-[data-theme="dark"] .an-edit-tool-card .an-edit-diff pre,
-[data-theme="dark"] .an-edit-tool-card .an-edit-diff code {
-	background-color: #000 !important;
-}
-
-/* Markdown Code Block */
-.an-markdown [data-streamdown="code-block"] {
-	gap: 0;
-	padding: 0;
-	background: transparent;
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-}
-
-.an-markdown [data-streamdown="code-block-header"] {
-	position: relative;
-	height: auto;
-	height: 28px;
-	padding: 0px 10px 0px 8px;
-	font-size: 12px;
-	background: transparent;
-	background-color: var(--muted);
-	border-bottom: 1px solid var(--border);
-}
-
-.an-markdown div:has(> [data-streamdown="code-block-actions"]) {
-	position: absolute;
-	top: 0;
-	right: 0;
-	height: auto;
-	height: 28px;
-	padding-right: 8px;
-	margin: 0;
-}
-
-.an-markdown [data-streamdown="code-block-actions"] {
-	padding: 0;
-	background: transparent;
-	border: none;
-	backdrop-filter: none;
-}
-
-.an-markdown [data-streamdown="code-block-actions"] button > svg {
-	width: 14px;
-	height: 14px;
-}
-
-.an-markdown [data-streamdown="code-block-body"] {
-	padding-top: 8px;
-	padding-bottom: 8px;
-	margin: 0;
-	overflow-x: auto;
-	background: transparent;
-	border: transparent;
-}
-
-.an-markdown [data-streamdown="code-block"] pre,
-.an-markdown [data-streamdown="code-block"] code {
-	font-size: 12px;
-	background: transparent;
+@media (prefers-reduced-motion: reduce) {
+	[data-bubble-enter]
+		:is(
+			[data-slot="bubble"],
+			[data-slot="message-attachments"],
+			[data-slot="chat-typing-indicator"]
+		) {
+		animation: none;
+	}
 }

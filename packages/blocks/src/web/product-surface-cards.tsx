@@ -1,6 +1,8 @@
+"use client";
+
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { cn } from "@ryu/ui/lib/utils";
 import { ArrowUpRight } from "lucide-react";
-import type { Route } from "next";
 import Link from "next/link";
 import { AgentsVisual, GatewayVisual, MarketplaceVisual } from "./visuals.tsx";
 
@@ -16,27 +18,28 @@ const SURFACES = [
 	{
 		id: "bot",
 		Visual: AgentsVisual,
-		label: "Ryu Bot",
+		label: "Bot",
 		href: "/bot",
 		description: "Ask an agent to handle a task through chat.",
 	},
 	{
 		id: "console",
 		Visual: GatewayVisual,
-		label: "Ryu Console",
-		href: "/console",
+		label: "Agent",
+		href: "/agent",
 		description: "Manage agents, connected tools, permissions, and usage.",
 	},
 ] as const;
 
 export function ProductSurfaceCards({ className }: { className?: string }) {
+	const tl = useLiteralMessages();
 	return (
 		<div className={cn("grid gap-10 md:grid-cols-3", className)}>
 			{SURFACES.map((surface) => (
 				<Link
 					className="group block py-2 outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
 					data-testid={`realm-card-${surface.id}`}
-					href={surface.href as Route}
+					href={surface.href}
 					key={surface.id}
 				>
 					<div
@@ -44,7 +47,7 @@ export function ProductSurfaceCards({ className }: { className?: string }) {
 						data-product-visual
 					>
 						<div
-							aria-label={`${surface.label} example`}
+							aria-label={tl("{label} example", { label: surface.label })}
 							className="w-full min-w-0"
 						>
 							<surface.Visual />
@@ -56,7 +59,7 @@ export function ProductSurfaceCards({ className }: { className?: string }) {
 						</h3>
 						<ArrowUpRight
 							aria-hidden="true"
-							className="size-4 text-muted-foreground"
+							className="size-4 text-muted-foreground rtl:-scale-x-100"
 						/>
 					</div>
 					<p className="mt-3 max-w-xs text-muted-foreground text-sm leading-relaxed">

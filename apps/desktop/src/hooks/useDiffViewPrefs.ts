@@ -1,9 +1,11 @@
+import type { FileDiffOptions } from "@pierre/diffs";
+import { z } from "zod";
 // apps/desktop/src/hooks/useDiffViewPrefs.ts
 //
 // localStorage-backed preferences for the workspace "Changes" diff viewer
 // (`@pierre/diffs` `PatchDiff`). One JSON blob under a single key, shared across
 // every consumer via an external store so the Appearance settings panel and the
-// Changes tab stay in sync the instant either one changes a value — within and
+// Changes tab stay in sync the instant either one changes a value, within and
 // across windows. Mirrors the `usePersistedToggle` idiom (external store +
 // `storage` event) but holds a whole options object instead of one boolean.
 
@@ -12,6 +14,27 @@ import {
 	DEFAULT_DIFF_DARK_THEME,
 	DEFAULT_DIFF_LIGHT_THEME,
 } from "@/src/lib/pierre-themes.ts";
+
+const storedPreferences = z
+	.object({
+		darkTheme: z.string(),
+		lightTheme: z.string(),
+		diffIndicators: z.enum(["bars", "classic", "none"]),
+		diffStyle: z.enum(["split", "unified"]),
+		expandUnchanged: z.boolean(),
+		hunkSeparators: z.enum([
+			"simple",
+			"metadata",
+			"line-info",
+			"line-info-basic",
+		]),
+		lineDiffType: z.enum(["word-alt", "word", "char", "none"]),
+		showBackground: z.boolean(),
+		showLineNumbers: z.boolean(),
+		themeMode: z.enum(["system", "light", "dark"]),
+		wrapLines: z.boolean(),
+	})
+	.partial();
 
 const STORAGE_KEY = "ryu:diff-view-prefs";
 
@@ -63,7 +86,7 @@ export const DEFAULT_DIFF_VIEW_PREFS: DiffViewPrefs = {
 const listeners = new Set<() => void>();
 
 // One cached parsed object so `getSnapshot` returns a referentially stable value
-// between changes — `useSyncExternalStore` bails on the render loop otherwise.
+// between changes, `useSyncExternalStore` bails on the render loop otherwise.
 let cache: DiffViewPrefs = DEFAULT_DIFF_VIEW_PREFS;
 let cacheRaw: string | null = null;
 
@@ -77,7 +100,7 @@ function read(): DiffViewPrefs {
 		cache = raw
 			? {
 					...DEFAULT_DIFF_VIEW_PREFS,
-					...(JSON.parse(raw) as Partial<DiffViewPrefs>),
+					...storedPreferences.parse(JSON.parse(raw)),
 				}
 			: DEFAULT_DIFF_VIEW_PREFS;
 	} catch {
@@ -113,7 +136,7 @@ function write(next: DiffViewPrefs) {
 	}
 }
 
-// Don't tokenize pathologically long (usually minified/generated) lines — Shiki
+// Don't tokenize pathologically long (usually minified/generated) lines, Shiki
 // cost is superlinear in line length and a single such line can stall rendering.
 const TOKENIZE_MAX_LINE_LENGTH = 2000;
 
@@ -123,10 +146,7 @@ const TOKENIZE_MAX_LINE_LENGTH = 2000;
  * so the preview always matches what the real viewer renders. `extra` lets a
  * caller layer on per-instance options (e.g. `collapsed`).
  */
-export function diffViewPrefsToOptions(
-	prefs: DiffViewPrefs,
-	extra?: Record<string, unknown>
-) {
+function buildDiffViewOptions(prefs: DiffViewPrefs) {
 	return {
 		diffStyle: prefs.diffStyle,
 		diffIndicators: prefs.diffIndicators,
@@ -139,13 +159,28 @@ export function diffViewPrefsToOptions(
 		// A light/dark PAIR: the library emits both sets of CSS variables and
 		// `light-dark()` picks per `color-scheme`, which `themeType` sets on the
 		// host ("system" inherits the app's, since next-themes writes
-		// `color-scheme` on <html>). Never a single name — that would pin one
+		// `color-scheme` on <html>). Never a single name, that would pin one
 		// theme across both modes.
 		theme: { light: prefs.lightTheme, dark: prefs.darkTheme },
 		themeType: prefs.themeMode,
 		tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
-		...extra,
 	};
+}
+
+export function diffViewPrefsToOptions(
+	prefs: DiffViewPrefs
+): ReturnType<typeof buildDiffViewOptions>;
+export function diffViewPrefsToOptions<
+	TExtra extends Partial<FileDiffOptions<never>>,
+>(
+	prefs: DiffViewPrefs,
+	extra: TExtra
+): ReturnType<typeof buildDiffViewOptions> & TExtra;
+export function diffViewPrefsToOptions(
+	prefs: DiffViewPrefs,
+	extra?: Partial<FileDiffOptions<never>>
+) {
+	return { ...buildDiffViewOptions(prefs), ...extra };
 }
 
 /** Merge a partial patch into the stored diff-view prefs. */

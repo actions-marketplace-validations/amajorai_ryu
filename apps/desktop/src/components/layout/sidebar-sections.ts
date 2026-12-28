@@ -1,20 +1,20 @@
 // apps/desktop/src/components/layout/sidebar-sections.ts
 //
-// The sidebar's SECTION VOCABULARY — the one place the shell describes its own
-// top-level sections — plus the order-persistence logic that reconciles a user's
+// The sidebar's SECTION VOCABULARY, the one place the shell describes its own
+// top-level sections, plus the order-persistence logic that reconciles a user's
 // saved layout against it.
 //
 // Why this is a module and not four parallel tables inside AppSidebar.tsx: a
 // section used to be spelled out five times (a closed `BuiltinSectionKey` union,
 // `DEFAULT_SECTION_ORDER`, a label record, an icon record, and the tab-strip icon
 // record derived from it). Five copies is how a section ends up in the order with
-// no label, or labelled but never rendered. Here there is exactly ONE list —
-// `BUILTIN_SECTIONS` — and the union, the default order, the labels and the icons
+// no label, or labelled but never rendered. Here there is exactly ONE list,
+// `BUILTIN_SECTIONS`, and the union, the default order, the labels and the icons
 // are all derived from it, so adding or retiring a built-in section is a single
 // entry and the compiler still proves every section has a label + a glyph.
 //
 // What is deliberately NOT here: apps. A Ryu App does not get an entry in this
-// list — it contributes `sidebar_sections`, which the shell mints into a
+// list, it contributes `sidebar_sections`, which the shell mints into a
 // `plugin:<pluginId>:<sectionId>` {@link DynamicSectionKey} it has never heard of
 // and renders generically. That is the open half of the vocabulary; this list is
 // the closed half, and it is closed on purpose: these are the shell's own pages
@@ -44,6 +44,9 @@ import {
 	Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { z } from "zod";
+import { pluginDocumentSchema } from "@/src/lib/api/plugin-wire-values.ts";
 
 /**
  * The Core app that owns a compiled-in shell surface, keyed by a SURFACE name.
@@ -53,14 +56,14 @@ import type { IconSvgElement } from "@hugeicons/react";
  * `require_app_enabled` / the ext-proxy mount. With the app off every row inside
  * them fails, so each consumer hides its entry rather than leading to a dead page.
  *
- * One table because the fact is one fact. It used to be written twice — once as
+ * One table because the fact is one fact. It used to be written twice, once as
  * `SECTION_PLUGIN_OWNER` in `AppSidebar` (keyed by sidebar section) and once as
- * `SECTION_PLUGIN` in `LibraryPage` (keyed by library item type) — which is how
+ * `SECTION_PLUGIN` in `LibraryPage` (keyed by library item type), which is how
  * the sidebar and the Library came to disagree about who owns Agents. Consumers
  * map their own key onto a surface name here; nobody re-states the ownership.
  *
  * This is the grandfathered half. A genuinely new app-backed surface declares
- * `sidebar_sections` in its own manifest and needs no entry here at all — that is
+ * `sidebar_sections` in its own manifest and needs no entry here at all, that is
  * what `com.ryu.{meetings,canvas,whiteboard}` do, and why their visibility follows
  * the contributions feed instead of this table.
  */
@@ -115,7 +118,7 @@ export const BUILTIN_SECTIONS = [
 	{ key: "tools", label: "Tools", icon: Wrench01Icon },
 	{ key: "engines", label: "Engines", icon: LayerIcon },
 	{ key: "archived", label: "Archived", icon: Archive01Icon },
-	// Plugins sits at the bottom of the default order — the primary "work"
+	// Plugins sits at the bottom of the default order, the primary "work"
 	// sections come first and the store-adjacent surface trails. It is also
 	// default-HIDDEN (`DEFAULT_HIDDEN_SECTIONS` in `lib/features.ts`): a position
 	// here is the section's identity, not a promise that it renders.
@@ -130,7 +133,7 @@ export type BuiltinSectionKey = (typeof BUILTIN_SECTIONS)[number]["key"];
  *  built-in key and is recognisable by prefix in the order/persistence machinery. */
 export type DynamicSectionKey = `plugin:${string}`;
 
-/** The reorderable top-level sidebar sections — the fixed built-ins plus any
+/** The reorderable top-level sidebar sections, the fixed built-ins plus any
  *  app-registered dynamic sections from the contributions feed. */
 export type SectionKey = BuiltinSectionKey | DynamicSectionKey;
 
@@ -142,11 +145,12 @@ export const LEGACY_APP_SECTION_KEYS = {
 	workflows: "plugin:@ryu/workflows:workflows",
 } as const satisfies Record<string, DynamicSectionKey>;
 
+const legacyAppSectionKeys = new Map<string, DynamicSectionKey>(
+	Object.entries(LEGACY_APP_SECTION_KEYS)
+);
+
 export function migrateLegacySectionKey(value: string): string {
-	return (
-		LEGACY_APP_SECTION_KEYS[value as keyof typeof LEGACY_APP_SECTION_KEYS] ??
-		value
-	);
+	return legacyAppSectionKeys.get(value) ?? value;
 }
 
 /** Default top-level order, derived from {@link BUILTIN_SECTIONS}. */
@@ -160,7 +164,7 @@ export const DEFAULT_SECTION_ORDER: BuiltinSectionKey[] = BUILTIN_SECTIONS.map(
  * {@link reconcileSectionOrder} compares a stored order against to detect "this
  * user never customised anything, they just have an older default persisted"
  * and migrate them onto the current default. Deriving them would make them track
- * the present and silently stop migrating anyone. Never edit an entry — append a
+ * the present and silently stop migrating anyone. Never edit an entry, append a
  * new snapshot if the default changes again.
  */
 const LEGACY_DEFAULT_SECTION_ORDERS: string[][] = [
@@ -254,9 +258,11 @@ const LEGACY_DEFAULT_SECTION_ORDERS: string[][] = [
 ];
 
 /** Human labels for the built-in sections, shared by the customize dialog. */
-export const SECTION_LABELS = Object.fromEntries(
-	BUILTIN_SECTIONS.map((section) => [section.key, section.label])
-) as Record<BuiltinSectionKey, string>;
+// SAFETY: BUILTIN_SECTIONS is the complete checked authored tuple; mapping every entry publishes its exact string key and label. Native Object.fromEntries preserves those own keys but erases their literal-key union.
+export const SECTION_LABELS =
+	/* SAFETY: Mapping every entry in BUILTIN_SECTIONS covers the complete builtin key union; Object.fromEntries erases that union. */ Object.fromEntries(
+		BUILTIN_SECTIONS.map((section) => [section.key, section.label])
+	) as Record<BuiltinSectionKey, string>;
 
 /** Glyphs for the tabbed-mode button bar plus app-owned compatibility keys.
  *
@@ -264,9 +270,11 @@ export const SECTION_LABELS = Object.fromEntries(
  * but Native and older persisted layouts still resolve their canonical glyphs by
  * key. Keeping these two values here prevents a valid legacy/dynamic key from
  * handing `undefined` to an icon renderer while leaving ownership with the app. */
-export const SECTION_ICONS = Object.fromEntries(
-	BUILTIN_SECTIONS.map((section) => [section.key, section.icon])
-) as Record<BuiltinSectionKey | "teams" | "workflows", IconSvgElement>;
+// SAFETY: Every checked BUILTIN_SECTIONS entry supplies its full native IconSvgElement. The two legacy icon keys are assigned immediately below before module initialization completes; Object.fromEntries erases the literal builtin keys.
+export const SECTION_ICONS =
+	/* SAFETY: The mapped builtin entries supply every native icon; legacy Teams and Workflows keys are filled immediately below before consumers can observe the record. */ Object.fromEntries(
+		BUILTIN_SECTIONS.map((section) => [section.key, section.icon])
+	) as Record<BuiltinSectionKey | "teams" | "workflows", IconSvgElement>;
 
 SECTION_ICONS.teams = UserMultiple02Icon;
 SECTION_ICONS.workflows = WorkflowCircle06Icon;
@@ -281,6 +289,7 @@ export function isSectionKey(value: string): value is SectionKey {
 	// in place across reloads (it renders nothing when that app is disabled/absent).
 	return (
 		isDynamicSectionKey(value) ||
+		// SAFETY: The authored order contains only string keys. Native includes accepts any string search value and returns a boolean; its declaration restricts the search argument to the array literal-key union.
 		(DEFAULT_SECTION_ORDER as string[]).includes(value)
 	);
 }
@@ -289,9 +298,7 @@ export function migrateLegacySectionKeys(values: string[]): string[] {
 	return values.map(migrateLegacySectionKey);
 }
 
-export function migrateLegacySectionRecord<T>(
-	values: Record<string, T>
-): Record<string, T> {
+export function migrateLegacySectionRecord<T>(values: Record<string, T>) {
 	const migrated: Record<string, T> = {};
 	for (const [key, value] of Object.entries(values)) {
 		const nextKey = migrateLegacySectionKey(key);
@@ -324,10 +331,7 @@ export function migrateLegacySectionStorage(
 			}
 			const parsed: unknown = JSON.parse(raw);
 			if (
-				!(
-					Array.isArray(parsed) &&
-					parsed.every((value) => typeof value === "string")
-				)
+				!(Array.isArray(parsed) && parsed.every((value) => isNativeText(value)))
 			) {
 				continue;
 			}
@@ -342,17 +346,20 @@ export function migrateLegacySectionStorage(
 				continue;
 			}
 			const parsed: unknown = JSON.parse(raw);
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			const validated = pluginDocumentSchema.safeParse(parsed);
+			if (!validated.success) {
 				continue;
 			}
-			const values = parsed as Record<string, unknown>;
+			// SAFETY: The value came from native JSON.parse and the preceding guard excludes null, arrays, and primitives. Its complete remaining object domain has string property keys and opaque JSON values; no business fields are claimed.
+			const values = validated.data;
 			const migrated = migrateLegacySectionRecord(values);
 			if (Object.keys(migrated).some((value) => !(value in values))) {
 				storage.setItem(key, JSON.stringify(migrated));
 			}
 		}
 	} catch {
-		// localStorage and JSON parsing are best-effort, matching the loaders below.
+		// Storage blocked or corrupt JSON: the loaders below fall back to their
+		// defaults for the same values, so a skipped migration loses nothing.
 	}
 }
 
@@ -363,8 +370,8 @@ export function migrateLegacySectionStorage(
  * the user has never seen back into its default neighbourhood (so a newly-added
  * section like Workflows lands next to Spaces rather than at the very bottom).
  *
- * Exported separately from {@link loadSectionOrder} so the reconciliation — the
- * part that must never lose a user's saved layout — is testable without a DOM.
+ * Exported separately from {@link loadSectionOrder} so the reconciliation, the
+ * part that must never lose a user's saved layout, is testable without a DOM.
  */
 export function reconcileSectionOrder(parsed: string[]): SectionKey[] {
 	const original = [...new Set(parsed)];
@@ -406,8 +413,9 @@ export function loadSectionOrder(): SectionKey[] {
 		if (!stored) {
 			return [...DEFAULT_SECTION_ORDER];
 		}
-		return reconcileSectionOrder(JSON.parse(stored) as string[]);
+		return reconcileSectionOrder(z.array(z.string()).parse(JSON.parse(stored)));
 	} catch {
+		// Storage blocked or a corrupt saved order: the default order is correct.
 		return [...DEFAULT_SECTION_ORDER];
 	}
 }
@@ -416,6 +424,6 @@ export function saveSectionOrder(order: SectionKey[]) {
 	try {
 		localStorage.setItem(SECTION_ORDER_KEY, JSON.stringify(order));
 	} catch {
-		// best-effort
+		// Storage quota or private mode: the order still applies this session.
 	}
 }

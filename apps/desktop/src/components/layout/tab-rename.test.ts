@@ -1,16 +1,15 @@
 import { describe, expect, it, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Tab } from "@/src/contexts/TabsContext.tsx";
 import {
 	commitTabRename,
 	isRenamableTab,
+	resolveTabTitleSync,
 	spaceDocumentRef,
 } from "./tab-rename.tsx";
 
 // `isRenamableTab` gates whether a double-click on a tab chip opens the inline
 // rename editor. Rename a tab whose title is route-derived and the label would
-// be overwritten by the page on the next reload — so those must be excluded.
+// be overwritten by the page on the next reload, so those must be excluded.
 // `commitTabRename` is the commit seam; the chat half must persist through the
 // same `renameConversation` the sidebar uses, and a page tab must NOT be
 // persisted here (its editor page does that through `useTabTitleSync`).
@@ -131,29 +130,88 @@ describe("commitTabRename", () => {
 	});
 });
 
-const TITLE_BAR_SOURCE = readFileSync(
-	join(import.meta.dir, "TitleBar.tsx"),
-	"utf8"
-);
-const REGULAR_TAB_SOURCE = TITLE_BAR_SOURCE.slice(
-	TITLE_BAR_SOURCE.indexOf("function RegularTab("),
-	TITLE_BAR_SOURCE.indexOf("function GroupHeaderPill(")
-);
-const EDITING_BRANCH = REGULAR_TAB_SOURCE.slice(
-	REGULAR_TAB_SOURCE.indexOf("{isEditing ? ("),
-	REGULAR_TAB_SOURCE.indexOf(
-		") : (",
-		REGULAR_TAB_SOURCE.indexOf("{isEditing ? (")
-	)
-);
+describe("resolveTabTitleSync", () => {
+	test("adopts a strip rename the editor has not applied", () => {
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "Plan",
+				emptyTitleLabel: "Unbenannt",
+				tabTitle: "Roadmap",
+			})
+		).toBe("adopt");
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "Unbenannt",
+				tabTitle: "Roadmap",
+			})
+		).toBe("adopt");
+	});
 
-describe("RegularTab inline rename structure", () => {
-	test("keeps the rename input outside the native activation button", () => {
-		expect(REGULAR_TAB_SOURCE).toContain(
-			"editor is a sibling of the activation button"
+	test("does not store the localized Untitled label as an empty title", () => {
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "Unbenannt",
+				tabTitle: "Unbenannt",
+			})
+		).toBe("none");
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "無題",
+				tabTitle: "無題",
+			})
+		).toBe("none");
+	});
+
+	test("relabels a legacy English Untitled tab instead of storing it", () => {
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "بدون عنوان",
+				tabTitle: "Untitled",
+			})
+		).toBe("relabel");
+	});
+
+	test("relabels after a UI-language switch instead of storing the old fallback", () => {
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "無題",
+				previousEmptyLabels: ["Unbenannt"],
+				tabTitle: "Unbenannt",
+			})
+		).toBe("relabel");
+	});
+
+	test("relabels a restored tab's stale fallback when the editor first loads", () => {
+		expect(
+			resolveTabTitleSync({
+				currentTitle: "",
+				emptyTitleLabel: "無題",
+				initial: true,
+				tabTitle: "Unbenannt",
+			})
+		).toBe("relabel");
+	});
+
+	test("ignores an unchanged or missing tab title", () => {
+		expect(
+			resolveTabTitleSync({ currentTitle: "Plan", tabTitle: "Plan" })
+		).toBe("none");
+		expect(
+			resolveTabTitleSync({ currentTitle: "Plan", tabTitle: undefined })
+		).toBe("none");
+		expect(resolveTabTitleSync({ currentTitle: "Plan", tabTitle: "" })).toBe(
+			"none"
 		);
-		expect(REGULAR_TAB_SOURCE).toContain("{isEditing ? (");
-		expect(REGULAR_TAB_SOURCE).toContain("<TabRenameInput");
-		expect(EDITING_BRANCH).not.toContain("<button");
+	});
+
+	test("without a fallback label, a titled tab over an empty title still adopts", () => {
+		expect(
+			resolveTabTitleSync({ currentTitle: "", tabTitle: "Untitled" })
+		).toBe("adopt");
 	});
 });

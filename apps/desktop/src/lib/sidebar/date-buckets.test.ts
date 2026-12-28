@@ -5,6 +5,8 @@ import {
 	DATE_BUCKET_LABELS,
 	DAY_MS,
 	dateBucketKey,
+	isMonthBucketKey,
+	localMonthOf,
 	rowStamp,
 	stampEpoch,
 	UNDATED_BUCKET_KEY,
@@ -65,12 +67,57 @@ describe("bucketByDate", () => {
 			stampOf,
 			START
 		);
-		expect(buckets.map((b) => b.key)).toEqual(["today", "last-week", "older"]);
-		expect(buckets.map((b) => b.label)).toEqual([
-			"Today",
-			"Last week",
-			"Older",
+		expect(buckets.map((b) => b.key)).toEqual([
+			"today",
+			"last-week",
+			`month:${localMonthOf(START)(START - 400 * DAY_MS).id}`,
 		]);
+		expect(buckets.map((b) => b.label).slice(0, 2)).toEqual([
+			"Today",
+			"Previous 7 days",
+		]);
+	});
+
+	it("splits everything past 30 days into calendar months, newest first", () => {
+		const monthOf = (ts: number) => {
+			const d = new Date(ts);
+			const id = `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}`;
+			return { id, label: `M${id}` };
+		};
+		const day = (iso: string) => Date.parse(iso);
+		const today = day("2026-11-30T00:00:00Z");
+		const buckets = bucketByDate(
+			[
+				item("oct-a", day("2026-10-20T10:00:00Z")),
+				item("aug", day("2026-08-02T10:00:00Z")),
+				item("oct-b", day("2026-10-25T10:00:00Z")),
+				item("old", day("2024-03-01T10:00:00Z")),
+				item("prev30", day("2026-11-15T10:00:00Z")),
+			],
+			stampOf,
+			today,
+			undefined,
+			monthOf
+		);
+		expect(buckets.map((b) => b.label)).toEqual([
+			"Previous 30 days",
+			"M2026-10",
+			"M2026-8",
+			"M2024-3",
+		]);
+		expect(buckets[1]?.key).toBe("month:2026-10");
+		expect(buckets[1]?.items.map((i) => i.id)).toEqual(["oct-b", "oct-a"]);
+	});
+
+	it("labels a month in the current year without the year", () => {
+		const start = new Date(2026, 10, 30).getTime();
+		const monthOf = localMonthOf(start);
+		const october = monthOf(new Date(2026, 9, 5).getTime());
+		const lastYear = monthOf(new Date(2025, 9, 5).getTime());
+		expect(october.id).toBe("2026-10");
+		expect(lastYear.id).toBe("2025-10");
+		expect(october.label).not.toContain("2026");
+		expect(lastYear.label).toContain("2025");
 	});
 
 	it("sorts each bucket most-recent-first", () => {
@@ -128,7 +175,11 @@ describe("bucketByDate", () => {
 		);
 		expect(buckets).toHaveLength(7);
 		for (const bucket of buckets) {
-			expect(DATE_BUCKET_LABELS[bucket.key]).toBe(bucket.label);
+			if (isMonthBucketKey(bucket.key)) {
+				expect(bucket.label.length).toBeGreaterThan(0);
+			} else {
+				expect(DATE_BUCKET_LABELS[bucket.key]).toBe(bucket.label);
+			}
 		}
 	});
 });
@@ -171,4 +222,85 @@ describe("rowStamp", () => {
 			CONTRIBUTED_DATE_KEYS.indexOf("createdAt")
 		);
 	});
+});
+
+// Independently authored New York civil boundaries isolate Sidebar's 24h bug.
+// The optional argument can be passed to the original primitive (ignored there)
+// so these exact tests also demonstrate the original-authority failure.
+interface CivilStartsForTest {
+	lastMonth: number;
+	lastWeek: number;
+	lastYear: number;
+	yesterday: number;
+}
+const civilDateBucketKey = dateBucketKey as (
+	ts: number,
+	today: number,
+	starts: CivilStartsForTest
+) => ReturnType<typeof dateBucketKey>;
+const civilBucketRows = bucketByDate as (
+	rows: readonly { id: string; at: number }[],
+	stamp: (row: { id: string; at: number }) => number,
+	today: number,
+	starts: CivilStartsForTest
+) => { key: string; items: { id: string; at: number }[] }[];
+
+it("keeps March 7 late evening out of Yesterday after the short New York day", () => {
+	const today = Date.parse("2026-03-09T04:00Z");
+	const starts = {
+		yesterday: Date.parse("2026-03-08T05:00Z"),
+		lastWeek: Date.parse("2026-03-02T05:00Z"),
+		lastMonth: Date.parse("2026-02-07T05:00Z"),
+		lastYear: Date.parse("2025-03-09T05:00Z"),
+	};
+	const probe = Date.parse("2026-03-08T04:30Z");
+	expect(civilDateBucketKey(probe, today, starts)).toBe("last-week");
+	for (const [boundary, included, preceding] of [
+		[starts.yesterday, "yesterday", "last-week"],
+		[starts.lastWeek, "last-week", "last-month"],
+		[starts.lastMonth, "last-month", "last-year"],
+		[starts.lastYear, "last-year", "older"],
+	] as const) {
+		expect(civilDateBucketKey(boundary, today, starts)).toBe(included);
+		expect(civilDateBucketKey(boundary - 1, today, starts)).toBe(preceding);
+	}
+	const rows = [
+		{ id: "today", at: today },
+		{ id: "probe", at: probe },
+	];
+	const grouped = civilBucketRows(rows, (row) => row.at, today, starts);
+	expect(grouped.map((bucket) => bucket.key)).toEqual(["today", "last-week"]);
+	expect(
+		grouped.flatMap((bucket) => bucket.items.map((row) => row.id))
+	).toEqual(["today", "probe"]);
+});
+
+it("keeps November 1 early morning in Yesterday after the long New York day", () => {
+	const today = Date.parse("2026-11-02T05:00Z");
+	const starts = {
+		yesterday: Date.parse("2026-11-01T04:00Z"),
+		lastWeek: Date.parse("2026-10-26T04:00Z"),
+		lastMonth: Date.parse("2026-10-03T04:00Z"),
+		lastYear: Date.parse("2025-11-02T04:00Z"),
+	};
+	const probe = Date.parse("2026-11-01T04:30Z");
+	expect(civilDateBucketKey(probe, today, starts)).toBe("yesterday");
+	for (const [boundary, included, preceding] of [
+		[starts.yesterday, "yesterday", "last-week"],
+		[starts.lastWeek, "last-week", "last-month"],
+		[starts.lastMonth, "last-month", "last-year"],
+		[starts.lastYear, "last-year", "older"],
+	] as const) {
+		expect(civilDateBucketKey(boundary, today, starts)).toBe(included);
+		expect(civilDateBucketKey(boundary - 1, today, starts)).toBe(preceding);
+	}
+	const rows = [
+		{ id: "today", at: today },
+		{ id: "probe", at: probe },
+	];
+	const grouped = civilBucketRows(rows, (row) => row.at, today, starts);
+	expect(grouped.map((bucket) => bucket.key)).toEqual(["today", "yesterday"]);
+	expect(
+		grouped.flatMap((bucket) => bucket.items.map((row) => row.id))
+	).toEqual(["today", "probe"]);
 });

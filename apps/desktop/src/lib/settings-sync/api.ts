@@ -1,12 +1,14 @@
+import { z } from "zod";
 // Typed client for the settings-sync routes on the control-plane server
-// (:3000, BACKEND_URL), authenticated with the Better Auth session bearer —
+// (:3000, BACKEND_URL), authenticated with the Better Auth session bearer,
 // the same transport `campaigns.ts` and `billing.ts` use.
 //
 // NOT a Core node call. Settings sync is account-scoped by definition: the whole
 // point is that a second machine, with its own Core, sees what the first one
 // saved. A node-scoped store could not do that.
 
-import { BACKEND_URL, TOKEN_KEY } from "@/lib/auth-client.ts";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
+import { getVerifiedActiveUserId } from "@/lib/session-owner.ts";
 
 const BASE = `${BACKEND_URL.replace(/\/$/, "")}/api/desktop-settings-sync`;
 
@@ -28,84 +30,137 @@ export interface PushResult {
 	/** The server's newer version of each key this push was too old for. */
 	rejected: SyncEntry[];
 	revision: number;
+	/** Keys whose exact edit time and value the server already stores. Absent
+	 *  from servers that predate it. */
+	unchanged?: string[];
 	updatedAt: number;
+}
+
+const syncEntrySchema = z.object({
+	deleted: z.boolean().optional(),
+	key: z.string(),
+	updatedAt: z.number(),
+	value: z.string().nullable(),
+});
+const pullResultSchema = z.object({
+	entries: z.array(syncEntrySchema),
+	revision: z.number(),
+	updatedAt: z.number(),
+});
+const pushResultSchema = z.object({
+	applied: z.array(z.string()),
+	rejected: z.array(syncEntrySchema),
+	revision: z.number(),
+	unchanged: z.array(z.string()).optional(),
+	updatedAt: z.number(),
+});
+
+export interface SyncIdentity {
+	token: string;
+	userId: string;
 }
 
 function authToken(): string | null {
 	try {
-		return localStorage.getItem(TOKEN_KEY);
+		return getActiveToken();
 	} catch {
-		// No storage — treated as signed out.
+		// No storage: treated as signed out.
 		return null;
 	}
 }
 
-function headers(token: string): Record<string, string> {
+function activeIdentity(): SyncIdentity | null {
+	const token = authToken();
+	const userId = getVerifiedActiveUserId();
+	return token && userId ? { token, userId } : null;
+}
+
+/** The live bearer is still this identity's, and the vault says it is theirs. */
+function identityIsCurrent(identity: SyncIdentity): boolean {
+	return (
+		authToken() === identity.token &&
+		getVerifiedActiveUserId() === identity.userId
+	);
+}
+
+function headers(token: string) {
 	return {
 		Authorization: `Bearer ${token}`,
 		"Content-Type": "application/json",
-	};
+	} satisfies NonNullable<RequestInit["headers"]>;
 }
 
 /**
  * Everything changed at or after `since`. Returns null when signed out or the
- * server is unreachable — sync is an enhancement, never a reason for the app to
+ * server is unreachable, sync is an enhancement, never a reason for the app to
  * report an error at the user.
  */
-export async function pullSettings(since = 0): Promise<PullResult | null> {
-	const token = authToken();
-	if (!token) {
+export async function pullSettings(
+	since = 0,
+	identity: SyncIdentity | null = activeIdentity()
+): Promise<PullResult | null> {
+	if (!(identity && identityIsCurrent(identity))) {
 		return null;
 	}
 	try {
 		const resp = await fetch(`${BASE}/pull?since=${since}`, {
-			headers: headers(token),
+			headers: headers(identity.token),
 		});
 		if (!resp.ok) {
 			return null;
 		}
-		return (await resp.json()) as PullResult;
+		return pullResultSchema.parse(await resp.json());
 	} catch {
+		// Unreachable server: sync is optional and the next pull retries.
 		return null;
 	}
 }
 
 /** Merge a batch upward. Null on failure, so the caller keeps its dirty set. */
 export async function pushSettings(
-	entries: SyncEntry[]
+	entries: SyncEntry[],
+	identity: SyncIdentity | null = activeIdentity()
 ): Promise<PushResult | null> {
-	const token = authToken();
-	if (!token || entries.length === 0) {
+	if (!(identity && identityIsCurrent(identity)) || entries.length === 0) {
 		return null;
 	}
 	try {
 		const resp = await fetch(`${BASE}/push`, {
 			method: "POST",
-			headers: headers(token),
+			headers: headers(identity.token),
 			body: JSON.stringify({ entries }),
 		});
 		if (!resp.ok) {
 			return null;
 		}
-		return (await resp.json()) as PushResult;
+		return pushResultSchema.parse(await resp.json());
 	} catch {
+		// Null keeps the caller's dirty set, so the next push retries.
 		return null;
 	}
 }
 
-/** Forget the server-side copy entirely. Local settings are untouched. */
-export async function resetRemoteSettings(): Promise<boolean> {
-	const token = authToken();
-	if (!token) {
+/**
+ * Forget the server-side copy entirely. Local settings are untouched.
+ *
+ * `identity` is the account the user confirmed the deletion for. If the active
+ * session has changed since, nothing is sent: a confirmation given for one
+ * account must never delete another account's copy.
+ */
+export async function resetRemoteSettings(
+	identity: SyncIdentity | null
+): Promise<boolean> {
+	if (!(identity && identityIsCurrent(identity))) {
 		return false;
 	}
 	try {
 		const resp = await fetch(BASE, {
 			method: "DELETE",
-			headers: headers(token),
+			headers: headers(identity.token),
 		});
 		return resp.ok;
 	} catch {
+		// The caller shows a failure toast for false.
 		return false;
 	}
 }
@@ -114,7 +169,7 @@ export async function resetRemoteSettings(): Promise<boolean> {
  * A best-effort flush that survives the window going away.
  *
  * `keepalive: true` rather than `navigator.sendBeacon`: a beacon cannot carry an
- * Authorization header, and this API authenticates by bearer only — a beacon
+ * Authorization header, and this API authenticates by bearer only, a beacon
  * would be queued, delivered, and 401'd, which is worse than not sending it,
  * because it looks like it worked. Keepalive fetch keeps the header and is
  * allowed to outlive the document.
@@ -122,19 +177,22 @@ export async function resetRemoteSettings(): Promise<boolean> {
  * Errors are swallowed: this runs while the window is closing, where there is
  * nobody left to tell.
  */
-export function flushSettings(entries: SyncEntry[]): void {
-	const token = authToken();
-	if (!token || entries.length === 0) {
+export function flushSettings(
+	entries: SyncEntry[],
+	identity: SyncIdentity | null = activeIdentity()
+): void {
+	if (!(identity && identityIsCurrent(identity)) || entries.length === 0) {
 		return;
 	}
 	try {
 		void fetch(`${BASE}/push`, {
 			method: "POST",
-			headers: headers(token),
+			headers: headers(identity.token),
 			body: JSON.stringify({ entries }),
 			keepalive: true,
+			// The window is closing; nobody is left to tell.
 		}).catch(() => undefined);
 	} catch {
-		// Nothing to do — the window is going away.
+		// Nothing to do: the window is going away.
 	}
 }

@@ -1,4 +1,4 @@
-//! GIF search proxy — a keyless-from-the-client lookup over a third-party GIF
+//! GIF search proxy: a keyless-from-the-client lookup over a third-party GIF
 //! provider (Klipy by default; Giphy or Tenor when configured).
 //!
 //! No major GIF API is truly unauthenticated, so rather than ship a dead public
@@ -7,14 +7,14 @@
 //! surface, makes the provider swappable, and routes GIF egress through the node
 //! like the rest of the media path.
 //!
-//! Per the Core-vs-Gateway rule this is **Core** (it decides *what runs* — which
+//! Per the Core-vs-Gateway rule this is **Core** (it decides *what runs*, which
 //! provider serves the lookup, from the node's own config); it is not an LLM call
 //! and carries no policy of its own.
 //!
 //! Config (nothing hardcoded, all swappable):
 //! - provider: pref `gif-provider` or env `RYU_GIF_PROVIDER` (default `klipy`).
-//! - key: pref `gif-api-key`, else env `RYU_GIF_API_KEY`, else the provider's
-//!   conventional env (`KLIPY_API_KEY` / `GIPHY_API_KEY` / `TENOR_API_KEY`).
+//! - key: pref `gif-api-key`, else the provider's conventional env
+//!   (`KLIPY_API_KEY` / `GIPHY_API_KEY` / `TENOR_API_KEY`).
 //!
 //! With no key configured the endpoint returns `{ "configured": false,
 //! "results": [] }` (HTTP 200) so the picker can prompt the user to add a free
@@ -53,12 +53,17 @@ pub struct GifResult {
 
 /// Short-timeout client for the GIF provider (a quick JSON lookup, unlike the
 /// minutes-long media generation client).
-fn gif_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent("ryu-core/0.1")
-        .timeout(Duration::from_secs(15))
-        .build()
-        .expect("reqwest client")
+///
+/// Shared process-wide so search-as-you-type reuses pooled TLS connections.
+fn gif_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("ryu-core/0.1")
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("reqwest client")
+    })
 }
 
 /// Resolve the configured provider id (lowercased), defaulting to `klipy`.
@@ -76,8 +81,8 @@ async fn resolve_provider(state: &super::ServerState) -> String {
         .unwrap_or_else(|| "klipy".to_string())
 }
 
-/// Resolve the provider API key: pref `gif-api-key` → env `RYU_GIF_API_KEY` →
-/// the provider's conventional env var. Returns `None` when nothing is set.
+/// Resolve the provider API key: pref `gif-api-key` → the provider's
+/// conventional env var. Returns `None` when nothing is set.
 async fn resolve_key(state: &super::ServerState, provider: &str) -> Option<String> {
     if let Ok(Some(k)) = state.preferences.get("gif-api-key").await {
         let k = k.trim().to_string();
@@ -90,15 +95,10 @@ async fn resolve_key(state: &super::ServerState, provider: &str) -> Option<Strin
         "giphy" => "GIPHY_API_KEY",
         _ => "KLIPY_API_KEY",
     };
-    for var in ["RYU_GIF_API_KEY", provider_env] {
-        if let Ok(k) = std::env::var(var) {
-            let k = k.trim().to_string();
-            if !k.is_empty() {
-                return Some(k);
-            }
-        }
-    }
-    None
+    std::env::var(provider_env)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
 }
 
 /// Stable per-node customer id Klipy requires on search/trending (used for its
@@ -344,6 +344,11 @@ fn str_num(v: &Value) -> Option<u32> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn gif_client_is_a_shared_singleton() {
+        assert!(std::ptr::eq(gif_client(), gif_client()));
+    }
+
     /// `str_num` tolerates every dimension spelling providers use: Giphy's numeric
     /// strings, Tenor's raw integers, and rejects anything non-numeric.
     #[test]
@@ -370,7 +375,7 @@ mod tests {
         assert_eq!(str_num(&json!("-5")), None);
     }
 
-    /// The empty/absent `q` path defaults to 24 and clamps limit into [1, 50] —
+    /// The empty/absent `q` path defaults to 24 and clamps limit into [1, 50],
     /// the same clamp the `search` handler applies before hitting a provider.
     #[test]
     fn limit_clamps_into_provider_bounds() {
@@ -394,7 +399,7 @@ mod tests {
     }
 }
 
-/// `GET /api/gifs/search?q=&limit=` — search (or, with empty `q`, trending) GIFs
+/// `GET /api/gifs/search?q=&limit=`: search (or, with empty `q`, trending) GIFs
 /// via the configured provider. Returns `{ configured, provider, results }`.
 #[utoipa::path(
     get,

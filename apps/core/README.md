@@ -1,13 +1,13 @@
-# <img src="https://raw.githubusercontent.com/amajorai/ryu/main/.github/logo.png" width="50" align="middle" alt="" />&nbsp; Ryu Core
+# <img src="https://raw.githubusercontent.com/ryuhq/ryu/main/.github/logo.png" width="50" align="middle" alt="" />&nbsp; Ryu Core
 
 > The local backend and orchestration engine for AI agents. Part of [Ryu](../../README.md).
 
-[![License](https://shieldcn.dev/badge/License-Apache--2.0-73DC8C.svg?logo=apache&logoColor=white)](./LICENSE)
+[![License](https://shieldcn.dev/badge/License-AGPL--3.0-73DC8C.svg?logo=gnu&logoColor=white)](./LICENSE)
 [![Stack](https://shieldcn.dev/badge/Rust-Axum-dea584.svg?logo=rust&logoColor=white)](../../README.md)
 
 Ryu Core is the real local backend: a Rust/Axum service that manages agent runtimes, routes chat, and owns sessions, memory, retrieval, tools, and workflows. It decides *what runs* (which agent, session, workflow, tool) and hands every model call to the Gateway. It runs headless and local-first, with no UI or cloud required.
 
-**Tier:** OSS, self-hostable, Apache-2.0
+**Tier:** OSS, self-hostable, AGPL-3.0
 
 ## Stack
 
@@ -31,7 +31,7 @@ Key environment variables:
 
 - `RYU_BIND`: bind address (default `127.0.0.1:7980`)
 - `RYU_TOKEN`: optional bearer token for API auth
-- `RUST_LOG`: log level (e.g. `ryu_core=debug,info`)
+- `RUST_LOG`: defaults to `info`; set `ryu_core=debug,info` for Core debug output
 
 OpenAPI: `ryu-core --dump-openapi` writes the spec, also served at `GET /api/openapi.json`.
 
@@ -70,4 +70,4 @@ _Measured on `win32` by `node scripts/benchmark.mjs --build --runtime --write`. 
 
 ## License
 
-Apache-2.0. See [LICENSE](./LICENSE). © 2026 A Major Pte. Ltd.
+AGPL-3.0-only, because Core links AGPL-3.0 Gateway crates. Releases before 5 December 2026 were Apache-2.0. See [LICENSE](./LICENSE). © 2026 A Major Pte. Ltd.

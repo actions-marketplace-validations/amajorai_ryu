@@ -4,7 +4,7 @@
 //! …) into a Space as a first-class `kind='file'` document. When no `space_id`
 //! is given the file lands in the default, undeletable **Artifacts** system
 //! space. This is what lets the flagship `ryu` agent and any ACP agent "create
-//! artifacts" — the bytes go to the content-addressed blob store and the doc
+//! artifacts", the bytes go to the content-addressed blob store and the doc
 //! becomes retrievable via RAG and downloadable at
 //! `/api/spaces/{space}/documents/{doc}/blob`.
 //!
@@ -12,7 +12,7 @@
 //! `ui.render`): the agent sends a small artifact payload (code file, page,
 //! database, space doc, …) and the desktop renders it as a live card inline in
 //! the chat, with "Open" (right dock) / "Open in tab" (workspace tab)
-//! affordances. Core does not execute anything — dispatch only sanity-checks the
+//! affordances. Core does not execute anything, dispatch only sanity-checks the
 //! shape and acknowledges.
 //!
 //! Set `placement` to `turn-end` to keep the completed artifact card after the
@@ -132,7 +132,29 @@ pub fn tools() -> Vec<RegistryTool> {
                  Space document, or a database table). Pass the payload as `artifact` \
                  ({ kind, title, content, language?, filePath?, actions? }); the client draws it \
                  as a card the user can open in the side panel or a workspace tab. This tool \
-                 stores nothing — for a persisted file artifact use `artifact.create`."
+                 stores nothing — for a persisted file artifact use `artifact.create`.\n\n\
+                 Use kind `html` for answers the ui.render catalog can't express: custom \
+                 visualizations (treemaps, heatmaps, annotated charts), interactive explainers, \
+                 small games, or mocks of a product screen. html/svg/mermaid render at full \
+                 width and their natural height (up to ~960px, then the frame scrolls), so \
+                 size the page to its content rather than to the viewport.\n\n\
+                 The page runs in a sandbox with no network: inline all CSS, JS and data \
+                 (embed datasets as JSON in a <script>; draw large ones on a <canvas>). \
+                 The app's theme is available as CSS variables that follow light/dark mode: \
+                 --background, --foreground, --card, --muted, --muted-foreground, --border, \
+                 --primary, --primary-foreground, --accent, --destructive, --radius, \
+                 --chart-1 … --chart-5, --font-sans and --font-mono. Use them instead of \
+                 hard-coded colors so the page looks native in both themes. An HTML fragment \
+                 gets a themed body; a full document keeps its own styles.\n\n\
+                 To keep page state (a game score, ticked items, form input) across reloads, \
+                 call window.ryu.state.set(obj) with a plain JSON object (up to 63KB as UTF-8 \
+                 JSON, at most 31 levels deep; set() throws a RangeError beyond that) whenever \
+                 it changes, and start from window.ryu.state.get() (null on first load). The \
+                 state of the page's card in the chat is saved with the conversation, and \
+                 ui.get_state returns it under this tool call's id (kind \"artifact\") so you can \
+                 see what the user did. Opening the page in the side panel or a tab shows a \
+                 fresh copy whose changes are not saved. localStorage and cookies are \
+                 unavailable in the sandbox."
                     .to_owned(),
             ),
             input_schema: Some(render_schema()),
@@ -221,8 +243,8 @@ pub async fn dispatch(
             // Shared ingest path, so an agent-generated .docx/.pdf artifact is
             // retrievable by what is IN it and not merely by its filename. The MCP
             // registry holds a `SpaceStore` but no `ServerState`, so the detached
-            // variant borrows the published handle and — when there is none (test /
-            // CLI) — still stores the file and says extraction was never attempted.
+            // variant borrows the published handle and, when there is none (test /
+            // CLI), still stores the file and says extraction was never attempted.
             let created = crate::space_file_index::create_file_indexed_detached(
                 store,
                 &space_id,
@@ -261,7 +283,7 @@ pub async fn dispatch(
     }
 }
 
-/// Dispatch an `artifact.render` call. Client-rendered by design — the desktop
+/// Dispatch an `artifact.render` call. Client-rendered by design, the desktop
 /// draws the card from the tool input, so Core only sanity-checks the payload and
 /// acknowledges, giving the model useful feedback for an obviously malformed call.
 async fn render_dispatch(arguments: Value) -> Result<Value> {

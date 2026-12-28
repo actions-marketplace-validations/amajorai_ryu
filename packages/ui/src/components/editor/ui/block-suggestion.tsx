@@ -2,6 +2,7 @@
 
 import { acceptSuggestion, rejectSuggestion } from "@platejs/suggestion";
 import { SuggestionPlugin } from "@platejs/suggestion/react";
+import { useOptionalI18n } from "@ryu/i18n/react";
 import {
 	discussionPlugin,
 	type TDiscussion,
@@ -16,6 +17,7 @@ import {
 	BLOCK_SUGGESTION_TOKEN,
 	type ResolvedSuggestion,
 } from "@ryu/ui/lib/block-discussion-index.ts";
+import { suggestionMarkLabel } from "@ryu/ui/lib/block-suggestion-text.ts";
 import { CheckIcon, XIcon } from "lucide-react";
 import { useEditorPlugin, usePluginOption } from "platejs/react";
 import { Fragment, useState } from "react";
@@ -31,6 +33,7 @@ export function BlockSuggestionCard({
 	suggestion: ResolvedSuggestion;
 }) {
 	const { api, editor } = useEditorPlugin(SuggestionPlugin);
+	const locale = useOptionalI18n()?.locale ?? "en";
 
 	const userInfo = usePluginOption(discussionPlugin, "user", suggestion.userId);
 
@@ -102,7 +105,7 @@ export function BlockSuggestionCard({
 					</h4>
 					<div className="text-muted-foreground/80 text-xs leading-none">
 						<span className="me-1">
-							{formatCommentDate(new Date(suggestion.createdAt))}
+							{formatCommentDate(new Date(suggestion.createdAt), locale)}
 						</span>
 					</div>
 				</div>
@@ -137,7 +140,7 @@ export function BlockSuggestionCard({
 									(text, index) => (
 										<Fragment key={index}>
 											<div
-												className="flex items-start gap-2 text-brand/80"
+												className="flex items-start gap-2 text-primary/80"
 												key={index}
 											>
 												<span className="text-sm">with:</span>
@@ -164,13 +167,11 @@ export function BlockSuggestionCard({
 							<div className="flex items-center gap-2">
 								<span className="text-muted-foreground text-sm">
 									{Object.keys(suggestion.properties).map((key) => (
-										<span key={key}>Un{key}</span>
+										<span key={key}>{suggestionMarkLabel(key, true)}</span>
 									))}
 
 									{Object.keys(suggestion.newProperties).map((key) => (
-										<span key={key}>
-											{key.charAt(0).toUpperCase() + key.slice(1)}
-										</span>
+										<span key={key}>{suggestionMarkLabel(key, false)}</span>
 									))}
 								</span>
 								<span className="text-sm">{suggestion.newText}</span>

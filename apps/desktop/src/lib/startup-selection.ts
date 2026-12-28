@@ -1,3 +1,5 @@
+import { announceLocalStorageChange } from "./same-document-storage-event.ts";
+
 export type StartupSelectionMode = "always" | "defaults" | "never";
 
 export interface StartupSelectionPreferences {
@@ -21,17 +23,15 @@ const DEFAULT_NODE_KEY = "ryu_startup_default_node";
 const VALID_MODES: StartupSelectionMode[] = ["always", "defaults", "never"];
 
 function storage(): Storage | null {
-	return typeof localStorage === "undefined" ? null : localStorage;
+	return globalThis.localStorage === undefined ? null : globalThis.localStorage;
 }
 
 function isMode(value: string | null): value is StartupSelectionMode {
-	return value !== null && VALID_MODES.includes(value as StartupSelectionMode);
+	return value !== null && VALID_MODES.some((mode) => mode === value);
 }
 
-function notifyChanged(): void {
-	if (typeof window !== "undefined") {
-		window.dispatchEvent(new Event("storage"));
-	}
+function notifyChanged(key: string): void {
+	announceLocalStorageChange(key);
 }
 
 export function readStartupSelectionPreferences(): StartupSelectionPreferences {
@@ -46,7 +46,7 @@ export function readStartupSelectionPreferences(): StartupSelectionPreferences {
 
 export function setStartupSelectionMode(mode: StartupSelectionMode): void {
 	storage()?.setItem(MODE_KEY, mode);
-	notifyChanged();
+	notifyChanged(MODE_KEY);
 }
 
 export function setStartupDefaultAccountId(userId: string | null): void {
@@ -59,7 +59,7 @@ export function setStartupDefaultAccountId(userId: string | null): void {
 	} else {
 		store.removeItem(DEFAULT_ACCOUNT_KEY);
 	}
-	notifyChanged();
+	notifyChanged(DEFAULT_ACCOUNT_KEY);
 }
 
 export function setStartupDefaultNodeName(name: string | null): void {
@@ -72,7 +72,7 @@ export function setStartupDefaultNodeName(name: string | null): void {
 	} else {
 		store.removeItem(DEFAULT_NODE_KEY);
 	}
-	notifyChanged();
+	notifyChanged(DEFAULT_NODE_KEY);
 }
 
 /** The account applied during vault hydration when startup defaults are enabled. */
@@ -93,7 +93,7 @@ export function startupSelectionSteps({
 	defaultNodeName: string | null;
 	mode: StartupSelectionMode;
 	nodes: readonly StartupSelectionNode[];
-}): { account: boolean; node: boolean } {
+}) {
 	if (mode === "never") {
 		return { account: false, node: false };
 	}

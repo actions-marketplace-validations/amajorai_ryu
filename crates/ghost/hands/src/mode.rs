@@ -1,4 +1,4 @@
-// Click-mode selection + cursor-courtesy decision — pure logic, no platform FFI.
+// Click-mode selection + cursor-courtesy decision, pure logic, no platform FFI.
 //
 // Ghost's pointer actions historically warped the user's physical cursor to the
 // target and left it there (a HID click posts a CGEvent/SendInput at the point).
@@ -13,7 +13,7 @@
 pub enum ClickMode {
     /// AXPress when the target resolved to an AX element and no explicit x/y was
     /// given; otherwise a courteous HID click (cursor restored if undisturbed).
-    /// This is the default — it never hijacks the user's cursor when it can help it.
+    /// This is the default, it never hijacks the user's cursor when it can help it.
     Auto,
     /// Always a plain HID click that leaves the cursor at the target (legacy).
     Hid,
@@ -48,9 +48,9 @@ pub enum ClickPlan {
 
 /// Resolve the plan for a click.
 ///
-/// - `resolved_via_ax` — the target was matched to a real AX element (the AX-query
+/// - `resolved_via_ax`: the target was matched to a real AX element (the AX-query
 ///   branch), so an AXPress can be attempted against the element under its centre.
-/// - `has_explicit_xy` — the caller passed raw x/y coordinates (no element), so an
+/// - `has_explicit_xy`: the caller passed raw x/y coordinates (no element), so an
 ///   AXPress in `Auto` is not attempted (we honour the exact pixel the caller asked
 ///   for), but a courteous restore still applies.
 pub fn plan_click(mode: ClickMode, resolved_via_ax: bool, has_explicit_xy: bool) -> ClickPlan {
@@ -71,15 +71,59 @@ pub fn plan_click(mode: ClickMode, resolved_via_ax: bool, has_explicit_xy: bool)
 ///
 /// After a HID click the OS cursor is warped to the target `T`. We only restore the
 /// user's original position when the cursor is *still* at `T` (within `tol` pixels)
-/// right before we restore — i.e. the user did not grab the mouse mid-action. If it
+/// right before we restore, i.e. the user did not grab the mouse mid-action. If it
 /// has moved away from `T`, the user is driving; we leave their cursor alone.
 ///
 /// Note: this deliberately compares the observed position against **where we left
 /// the cursor** (`T`), not against the saved origin. Comparing against the saved
-/// origin would be a no-op gate — a HID click always moves the cursor away from the
+/// origin would be a no-op gate, a HID click always moves the cursor away from the
 /// origin, so it would never (or only coincidentally) restore.
 pub fn cursor_undisturbed(left_at: (i32, i32), observed_now: (i32, i32), tol: i32) -> bool {
     (left_at.0 - observed_now.0).abs() <= tol && (left_at.1 - observed_now.1).abs() <= tol
+}
+
+/// A click plan was refused by the caller's input policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanError {
+    /// The plan needs physical (HID) input and the caller disallowed it.
+    HidNotAllowed,
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HidNotAllowed => f.write_str("POLICY_DENIED: physical input is not allowed here"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// [`plan_click`] with a physical-input gate. With `allow_hid = false`, `Hid` is
+/// refused and `Auto`/`Ax` press through accessibility only (no HID fallback).
+pub fn plan_click_with(
+    mode: ClickMode,
+    resolved_via_ax: bool,
+    has_explicit_xy: bool,
+    allow_hid: bool,
+) -> Result<ClickPlan, PlanError> {
+    if allow_hid {
+        return Ok(plan_click(mode, resolved_via_ax, has_explicit_xy));
+    }
+    match mode {
+        ClickMode::Hid => Err(PlanError::HidNotAllowed),
+        ClickMode::Auto | ClickMode::Ax => Ok(ClickPlan::AxOnly),
+    }
+}
+
+/// The headless rule lives in `ghost-permissions`, shared with Core, which does
+/// not start the Ghost sidecar in a headless session. Physical input is never
+/// synthesized in one.
+pub use ghost_permissions::{headless_session, HEADLESS_ENV};
+
+/// `requested && !headless_session()`.
+pub fn hid_permitted(requested: bool) -> bool {
+    requested && !headless_session()
 }
 
 #[cfg(test)]
@@ -141,5 +185,57 @@ mod tests {
         // User grabbed the mouse and moved it away → do not restore.
         assert!(!cursor_undisturbed((500, 400), (520, 400), 2));
         assert!(!cursor_undisturbed((500, 400), (500, 430), 2));
+    }
+
+    #[test]
+    fn plan_click_with_allow_hid_matches_plan_click() {
+        for mode in [ClickMode::Auto, ClickMode::Hid, ClickMode::Ax] {
+            for ax in [false, true] {
+                for xy in [false, true] {
+                    assert_eq!(
+                        plan_click_with(mode, ax, xy, true),
+                        Ok(plan_click(mode, ax, xy))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plan_click_with_disallowed_hid_never_plans_hid() {
+        for ax in [false, true] {
+            for xy in [false, true] {
+                assert_eq!(
+                    plan_click_with(ClickMode::Hid, ax, xy, false),
+                    Err(PlanError::HidNotAllowed)
+                );
+                assert_eq!(
+                    plan_click_with(ClickMode::Auto, ax, xy, false),
+                    Ok(ClickPlan::AxOnly)
+                );
+                assert_eq!(
+                    plan_click_with(ClickMode::Ax, ax, xy, false),
+                    Ok(ClickPlan::AxOnly)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plan_error_display_has_one_code_prefix() {
+        let text = PlanError::HidNotAllowed.to_string();
+        assert_eq!(text, "POLICY_DENIED: physical input is not allowed here");
+    }
+
+    #[test]
+    fn headless_session_honours_env_flag() {
+        // The only test that touches this env var.
+        std::env::set_var(HEADLESS_ENV, "1");
+        let headless = headless_session();
+        let permitted = hid_permitted(true);
+        std::env::remove_var(HEADLESS_ENV);
+        assert!(headless);
+        assert!(!permitted);
+        assert!(!hid_permitted(false));
     }
 }

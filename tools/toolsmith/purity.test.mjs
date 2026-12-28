@@ -33,7 +33,7 @@ test("purity scan rejects every ambient nondeterminism source", () => {
 		["return require('fs');", "require()"],
 		["import x from 'y';\nreturn 1;", "import statement"],
 		["export const x = 1;\nreturn 1;", "export statement"],
-		["return Deno.env.get('HOME');", "the Deno global"],
+		["return childProcess.run('ls');", "the childProcess global"],
 	];
 	for (const [source, what] of bad) {
 		const violations = scanPurity(source);
@@ -46,8 +46,8 @@ test("purity scan rejects every ambient nondeterminism source", () => {
 
 test("purity scan ignores denied tokens inside comments and strings", () => {
 	// The scan blanks non-code before matching, so prose about the rule does not
-	// trip the rule. Without this, every template header comment in this repo —
-	// which names Date.now() precisely to warn about it — would fail its own gate.
+	// trip the rule. Without this, every template header comment in this repo,
+	// which names Date.now() precisely to warn about it, would fail its own gate.
 	const source = [
 		"// never call Math.random() here",
 		'const note = "Date.now() is banned";',

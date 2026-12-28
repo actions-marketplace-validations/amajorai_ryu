@@ -1,7 +1,7 @@
 // Loopback control server for the Ryu Island.
 //
-// The island has no Dock icon (`LSUIElement`) and — since the menu-bar presence
-// was unified under the desktop (Tauri) tray — no tray of its own. To stay
+// The island has no Dock icon (`LSUIElement`) and, since the menu-bar presence
+// was unified under the desktop (Tauri) tray, no tray of its own. To stay
 // controllable, it exposes a tiny HTTP server bound to loopback only. The desktop
 // tray ("Show/Hide Companion", "Quit") drives the island through this surface,
 // mirroring how the island itself talks to Core/Shadow over local HTTP.
@@ -12,7 +12,7 @@
 // additionally gated by `isTrustedLocalRequest` (no `Origin` header, exact
 // loopback `Host`) and POST bodies must declare `application/json`.
 // Capture pause/resume is NOT handled
-// here — that is a Shadow concern (`/capture/control` on :3030) the desktop calls
+// here: that is a Shadow concern (`/capture/control` on :3030) the desktop calls
 // directly. This server only owns the island's own window + lifecycle.
 
 import {
@@ -22,6 +22,7 @@ import {
 	type ServerResponse,
 } from "node:http";
 import { app } from "electron";
+import { z } from "zod";
 import {
 	type ControlAction,
 	isControlAction,
@@ -87,14 +88,16 @@ function rejectNonJson(res: ServerResponse): void {
 async function readBody(req: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of req) {
-		chunks.push(chunk as Buffer);
+		chunks.push(
+			Buffer.isBuffer(chunk) ? chunk : Buffer.from(z.string().parse(chunk))
+		);
 	}
 	return Buffer.concat(chunks).toString("utf8");
 }
 
 /**
  * Start the loopback control server. Best-effort: if the port is already bound
- * (e.g. a stale instance), log and continue rather than crashing the island —
+ * (e.g. a stale instance), log and continue rather than crashing the island;
  * the global hotkey still works as a fallback summon.
  */
 export function startControlServer(): void {
@@ -122,7 +125,10 @@ export function startControlServer(): void {
 			}
 			readBody(req)
 				.then((raw) => {
-					const parsed = raw ? (JSON.parse(raw) as { action?: unknown }) : {};
+					const parsed = z
+						.object({ action: z.unknown().optional() })
+						.catch({})
+						.parse(raw ? JSON.parse(raw) : {});
 					if (!isControlAction(parsed.action)) {
 						res.writeHead(400, { "Content-Type": "application/json" });
 						res.end(JSON.stringify({ ok: false, error: "invalid action" }));
@@ -173,7 +179,7 @@ export function startControlServer(): void {
 	});
 	server.on("error", (err) => {
 		// Port in use or other bind failure: degrade to hotkey-only control.
-		// biome-ignore lint/suspicious/noConsole: main-process diagnostic, no renderer.
+		// main-process diagnostic, no renderer.
 		console.warn(`[island] control server unavailable: ${err.message}`);
 		server = null;
 	});

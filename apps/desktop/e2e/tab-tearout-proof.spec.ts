@@ -1,23 +1,16 @@
-import { expect, type Page, test } from "@playwright/test";
-
-async function openWorkspace(page: Page) {
-	await page.goto("/", { waitUntil: "domcontentloaded" });
-	const notice = page.getByRole("button", { name: "Got it", exact: true });
-	await notice.click();
-	await expect(
-		page.locator('[data-tab-appearance][draggable="true"]')
-	).toHaveCount(3);
-}
+import { expect, test } from "@playwright/test";
+import { openWorkspace } from "./tab-tearout-proof.helpers.ts";
 
 test("a source tab waits for destination readiness, then moves without entering closed-tab history", async ({
 	page,
 }) => {
 	await page.addInitScript(() => {
-		const state = window as unknown as {
-			__TAURI_INTERNALS__: unknown;
-			finishMove: () => void;
-			moveArgs: unknown;
-		};
+		const state =
+			/* SAFETY: This fixture initialization defines __TAURI_INTERNALS__ on its own browser window. */ window as Window & {
+				__TAURI_INTERNALS__: unknown;
+				finishMove: () => void;
+				moveArgs: unknown;
+			};
 		Object.defineProperty(state, "__TAURI_INTERNALS__", {
 			value: {
 				metadata: {
@@ -26,7 +19,7 @@ test("a source tab waits for destination readiness, then moves without entering 
 				},
 				transformCallback: () => 1,
 				unregisterCallback: () => undefined,
-				invoke: (command: string, args: unknown) => {
+				invoke: <CapturedArgs>(command: string, args: CapturedArgs) => {
 					if (command === "open_tab_window") {
 						state.moveArgs = args;
 						return new Promise((resolve) => {
@@ -50,7 +43,12 @@ test("a source tab waits for destination readiness, then moves without entering 
 	).toHaveCount(3);
 	await expect
 		.poll(() =>
-			page.evaluate(() => (window as unknown as { moveArgs: unknown }).moveArgs)
+			page.evaluate(
+				() =>
+					/* SAFETY: These tests author the private raw move capture, numeric move counter, and native-command resolver callbacks on their own Window. Callback reads follow the corresponding open_tab_window poll or completed dragstart command publication; native invoke calls the fixture synchronously before its Promise await. This does not describe the full Tauri SDK. */ (
+						window as typeof window & { moveArgs: unknown }
+					).moveArgs
+			)
 		)
 		.toMatchObject({
 			dragOut: false,
@@ -61,7 +59,9 @@ test("a source tab waits for destination readiness, then moves without entering 
 			},
 		});
 	await page.evaluate(() =>
-		(window as unknown as { finishMove: () => void }).finishMove()
+		/* SAFETY: These tests author the private raw move capture, numeric move counter, and native-command resolver callbacks on their own Window. Callback reads follow the corresponding open_tab_window poll or completed dragstart command publication; native invoke calls the fixture synchronously before its Promise await. This does not describe the full Tauri SDK. */ (
+			window as typeof window & { finishMove: () => void }
+		).finishMove()
 	);
 	await expect(
 		page.locator('[data-tab-appearance][draggable="true"]')
@@ -117,21 +117,39 @@ test("the destination restores only its transferred artifact and keeps the sideb
 	page,
 }) => {
 	await page.addInitScript(() => {
-		Object.defineProperty(window, "__RYU_TAB_TRANSFER__", {
+		const transfer = {
+			version: 1,
+			node: "local",
+			tab: {
+				id: "moved-notes",
+				path: "/artifact/notes",
+				title: "Tab tear-out notes",
+			},
+			artifact: {
+				id: "notes",
+				kind: "html",
+				title: "Tab tear-out notes",
+				sourceMessageId: "fixture",
+				content: "<h1>Unchanged artifact content</h1><p>RYU-TABS-042</p>",
+			},
+		};
+		window.__tabTearoutClaimCommands = [];
+		Object.defineProperty(window, "__TAURI_INTERNALS__", {
 			value: {
-				version: 1,
-				node: "local",
-				tab: {
-					id: "moved-notes",
-					path: "/artifact/notes",
-					title: "Tab tear-out notes",
+				metadata: {
+					currentWindow: { label: "transferred-notes" },
+					currentWebview: { label: "transferred-notes" },
 				},
-				artifact: {
-					id: "notes",
-					kind: "html",
-					title: "Tab tear-out notes",
-					sourceMessageId: "fixture",
-					content: "<h1>Unchanged artifact content</h1><p>RYU-TABS-042</p>",
+				transformCallback: () => 1,
+				unregisterCallback: () => undefined,
+				invoke: async (command: string) => {
+					if (
+						command === "claim_tab_transfer" ||
+						command === "tab_transfer_ready"
+					) {
+						window.__tabTearoutClaimCommands.push(command);
+					}
+					return command === "claim_tab_transfer" ? transfer : null;
 				},
 			},
 		});
@@ -139,7 +157,9 @@ test("the destination restores only its transferred artifact and keeps the sideb
 	});
 	await page.goto("/?window=tab&detached=1", { waitUntil: "domcontentloaded" });
 	const notice = page.getByRole("button", { name: "Got it", exact: true });
-	await notice.click();
+	if (await notice.count()) {
+		await notice.click();
+	}
 	await expect(
 		page.locator('[data-tab-appearance][draggable="true"]')
 	).toHaveCount(1);
@@ -154,20 +174,12 @@ test("the destination restores only its transferred artifact and keeps the sideb
 	await expect(
 		page.getByRole("button", { name: "Workspace overview", exact: true })
 	).toHaveCount(0);
-});
-
-test("ordinary drag reorders tabs without removing them", async ({ page }) => {
-	await openWorkspace(page);
-	const tabs = page.locator('[data-tab-appearance][draggable="true"]');
-	const target = await tabs.nth(2).boundingBox();
-	if (!target) {
-		throw new Error("Missing target tab");
-	}
-	await tabs
-		.nth(0)
-		.dragTo(tabs.nth(2), { targetPosition: { x: target.width - 3, y: 16 } });
-	await expect(tabs).toHaveCount(3);
-	await expect(tabs.last()).toContainText("Workspace overview");
+	await expect
+		.poll(() => page.evaluate(() => window.__tabTearoutClaimCommands))
+		.toEqual(["claim_tab_transfer", "tab_transfer_ready"]);
+	expect(
+		await page.evaluate(() => Object.hasOwn(window, "__RYU_TAB_TRANSFER__"))
+	).toBe(false);
 });
 
 for (const cancelled of [false, true]) {
@@ -175,10 +187,11 @@ for (const cancelled of [false, true]) {
 		page,
 	}) => {
 		await page.addInitScript(() => {
-			const state = window as unknown as {
-				finishNativeDrag: (outside: boolean) => void;
-				moveCount: number;
-			};
+			const state =
+				/* SAFETY: These tests author the private raw move capture, numeric move counter, and native-command resolver callbacks on their own Window. Callback reads follow the corresponding open_tab_window poll or completed dragstart command publication; native invoke calls the fixture synchronously before its Promise await. This does not describe the full Tauri SDK. */ window as typeof window & {
+					finishNativeDrag: (outside: boolean) => void;
+					moveCount: number;
+				};
 			state.moveCount = 0;
 			Object.defineProperty(window, "__TAURI_INTERNALS__", {
 				value: {
@@ -213,8 +226,10 @@ for (const cancelled of [false, true]) {
 			await page.keyboard.press("Escape");
 		}
 		await page.evaluate(() =>
-			(
-				window as unknown as { finishNativeDrag: (outside: boolean) => void }
+			/* SAFETY: These tests author the private raw move capture, numeric move counter, and native-command resolver callbacks on their own Window. Callback reads follow the corresponding open_tab_window poll or completed dragstart command publication; native invoke calls the fixture synchronously before its Promise await. This does not describe the full Tauri SDK. */ (
+				window as typeof window & {
+					finishNativeDrag: (outside: boolean) => void;
+				}
 			).finishNativeDrag(true)
 		);
 		if (cancelled) {
@@ -225,7 +240,10 @@ for (const cancelled of [false, true]) {
 		}
 		expect(
 			await page.evaluate(
-				() => (window as unknown as { moveCount: number }).moveCount
+				() =>
+					/* SAFETY: These tests author the private raw move capture, numeric move counter, and native-command resolver callbacks on their own Window. Callback reads follow the corresponding open_tab_window poll or completed dragstart command publication; native invoke calls the fixture synchronously before its Promise await. This does not describe the full Tauri SDK. */ (
+						window as typeof window & { moveCount: number }
+					).moveCount
 			)
 		).toBe(cancelled ? 0 : 1);
 	});

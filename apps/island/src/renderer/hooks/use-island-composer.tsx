@@ -39,7 +39,7 @@ export interface IslandComposerState {
 	/**
 	 * Adopt an agent-requested session-config write-back seen on the live chat
 	 * stream (Core's `data-ryu-acp-config`). `key` is the emission identity of the
-	 * part that carried it — a repeat of the byte-identical map under a NEW key
+	 * part that carried it, a repeat of the byte-identical map under a NEW key
 	 * must still be adopted, which is why the value alone cannot be the identity.
 	 * Called by `useIslandChat`; without it an approved plan would re-arm the Plan
 	 * mode pill and the agent would refuse the edits just approved.
@@ -236,10 +236,10 @@ export function useIslandComposer(): IslandComposerState {
 
 	const leftActions = (
 		<ComposerSettingsMenu
-			className="text-foreground hover:bg-muted"
 			compact
 			sections={sections}
 			side="top"
+			tone="foreground"
 		/>
 	);
 	const composerDirectory = useMemo(
@@ -248,11 +248,10 @@ export function useIslandComposer(): IslandComposerState {
 	);
 
 	const getAcpPayload = useCallback(() => {
-		const payload: {
-			acp_config?: Record<string, string>;
-			acp_mode?: string;
-			acp_model?: string;
-		} = {};
+		const payload: Pick<
+			import("../../shared/ipc.ts").CoreChatStreamRequest,
+			"acp_config" | "acp_mode" | "acp_model"
+		> = {};
 		if (acpMode) {
 			payload.acp_mode = acpMode;
 		}

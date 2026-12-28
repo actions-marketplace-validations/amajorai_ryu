@@ -1,6 +1,27 @@
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
-import { deleteSessionCookie } from "better-auth/cookies";
+import {
+	bodySchema,
+	clearCookie,
+	type LoginAssuranceContext,
+	mailboxKey,
+	newLoginSession,
+	normalizeEmail,
+	pendingLogin,
+	pendingMatchesSession,
+	removeNewSession,
+	requestHeader,
+	setPendingLogin,
+	setTrustedDevice,
+	stringValue,
+	trustedDevice,
+} from "./login-assurance-state.ts";
+
+export {
+	LOGIN_PENDING_COOKIE,
+	LOGIN_TRUST_COOKIE,
+	LOGIN_TRUST_MAX_AGE_SECONDS,
+} from "./login-assurance-state.ts";
 
 /** The order used after a password has been accepted. */
 export type LoginFactor = "passkey" | "two-factor" | "email" | "none";
@@ -12,6 +33,11 @@ export interface LoginFactorDecisionInput {
 	hasPasskey: boolean;
 	trustedDevice: boolean;
 	twoFactorEnabled: boolean;
+}
+
+export interface LoginAssuranceChallenge {
+	fallbackFactor: LoginFallbackFactor;
+	loginFactor: Exclude<LoginFactor, "none">;
 }
 
 export interface LoginFactorDecision {
@@ -53,285 +79,15 @@ export function decideLoginFactor(
 	return { factor: "email", fallbackFactor };
 }
 
-export const LOGIN_PENDING_COOKIE = "ryu_login_pending";
-export const LOGIN_TRUST_COOKIE = "ryu_login_trust";
-export const LOGIN_TRUST_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-
-const LOGIN_PENDING_MAX_AGE_SECONDS = 10 * 60;
-
-interface LoginCookie {
-	attributes: Record<string, unknown>;
-	name: string;
-}
-
-interface AdapterWhere {
-	field: string;
-	value: unknown;
-}
-
-interface LoginAssuranceContext {
-	body?: unknown;
-	context: {
-		adapter: {
-			findMany<T = unknown>(input: {
-				model: string;
-				where?: AdapterWhere[];
-			}): Promise<T[]>;
-			findOne<T = unknown>(input: {
-				model: string;
-				where?: AdapterWhere[];
-			}): Promise<T | null>;
-		};
-		createAuthCookie: (
-			name: string,
-			overrides?: { maxAge?: number }
-		) => LoginCookie;
-		internalAdapter: {
-			deleteSession: (token: string) => Promise<unknown>;
-		};
-		newSession?: {
-			session?: { token?: string };
-			user?: {
-				email?: string;
-				id?: string;
-				twoFactorEnabled?: boolean | null;
-			};
-		} | null;
-		secret: string;
-		setNewSession: (session: unknown) => void;
-	};
-	getSignedCookie: (name: string, secret: string) => Promise<string | null>;
-	header?: (name: string) => string | null;
-	headers?: Headers;
-	json: (body: unknown, init?: ResponseInit) => unknown;
-	path?: string;
-	request?: Request;
-	setCookie: (
-		name: string,
-		value: string,
-		options: Record<string, unknown>
-	) => void;
-	setSignedCookie: (
-		name: string,
-		value: string,
-		secret: string,
-		options: Record<string, unknown>
-	) => Promise<unknown>;
-}
-
-interface PendingLogin {
-	email: string;
-	expiresAt: number;
-	rememberDevice: boolean;
-	userId: string;
-}
-
-interface TrustedDevice {
-	expiresAt: number;
-	userId: string;
-}
-
-interface NewLoginSession {
-	token: string;
-	userEmail: string;
-	userId: string;
-}
-
-function contextOf(value: unknown): LoginAssuranceContext {
-	return value as LoginAssuranceContext;
-}
-
-function recordOf(value: unknown): Record<string, unknown> | null {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
-}
-
-function stringValue(value: unknown): string | null {
-	return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function normalizeEmail(value: string): string {
-	return value.trim().toLowerCase();
-}
-
-function parsePendingLogin(value: string | null): PendingLogin | null {
-	if (!value) {
-		return null;
-	}
-
-	try {
-		const parsed = recordOf(JSON.parse(value));
-		const email = stringValue(parsed?.email);
-		const expiresAt = parsed?.expiresAt;
-		const userId = stringValue(parsed?.userId);
-		if (
-			!(email && userId) ||
-			typeof expiresAt !== "number" ||
-			!Number.isFinite(expiresAt) ||
-			expiresAt <= Date.now()
-		) {
-			return null;
-		}
-		return {
-			email: normalizeEmail(email),
-			expiresAt,
-			rememberDevice: parsed?.rememberDevice === true,
-			userId,
-		};
-	} catch {
-		return null;
-	}
-}
-
-function parseTrustedDevice(value: string | null): TrustedDevice | null {
-	if (!value) {
-		return null;
-	}
-
-	try {
-		const parsed = recordOf(JSON.parse(value));
-		const expiresAt = parsed?.expiresAt;
-		const userId = stringValue(parsed?.userId);
-		if (
-			!userId ||
-			typeof expiresAt !== "number" ||
-			!Number.isFinite(expiresAt) ||
-			expiresAt <= Date.now()
-		) {
-			return null;
-		}
-		return { expiresAt, userId };
-	} catch {
-		return null;
-	}
-}
-
-async function signedCookie(
-	ctx: LoginAssuranceContext,
-	name: string
-): Promise<{ cookie: LoginCookie; value: string | null }> {
-	const cookie = ctx.context.createAuthCookie(name);
-	const value = await ctx.getSignedCookie(cookie.name, ctx.context.secret);
-	return { cookie, value };
-}
-
-async function pendingLogin(
-	ctx: LoginAssuranceContext
-): Promise<{ cookie: LoginCookie; pending: PendingLogin | null }> {
-	const signed = await signedCookie(ctx, LOGIN_PENDING_COOKIE);
-	return { cookie: signed.cookie, pending: parsePendingLogin(signed.value) };
-}
-
-async function trustedDevice(
-	ctx: LoginAssuranceContext,
-	userId: string
-): Promise<boolean> {
-	const signed = await signedCookie(ctx, LOGIN_TRUST_COOKIE);
-	const trusted = parseTrustedDevice(signed.value);
-	if (signed.value && !trusted) {
-		clearCookie(ctx, signed.cookie);
-	}
-	return trusted?.userId === userId;
-}
-
-function clearCookie(ctx: LoginAssuranceContext, cookie: LoginCookie): void {
-	ctx.setCookie(cookie.name, "", {
-		...cookie.attributes,
-		maxAge: 0,
-	});
-}
-
-async function setPendingLogin(
-	ctx: LoginAssuranceContext,
-	input: { email: string; rememberDevice: boolean; userId: string }
-): Promise<void> {
-	const cookie = ctx.context.createAuthCookie(LOGIN_PENDING_COOKIE, {
-		maxAge: LOGIN_PENDING_MAX_AGE_SECONDS,
-	});
-	await ctx.setSignedCookie(
-		cookie.name,
-		JSON.stringify({
-			email: normalizeEmail(input.email),
-			expiresAt: Date.now() + LOGIN_PENDING_MAX_AGE_SECONDS * 1000,
-			rememberDevice: input.rememberDevice,
-			userId: input.userId,
-		}),
-		ctx.context.secret,
-		cookie.attributes
-	);
-}
-
-async function setTrustedDevice(
-	ctx: LoginAssuranceContext,
-	userId: string
-): Promise<void> {
-	const cookie = ctx.context.createAuthCookie(LOGIN_TRUST_COOKIE, {
-		maxAge: LOGIN_TRUST_MAX_AGE_SECONDS,
-	});
-	const expiresAt = Date.now() + LOGIN_TRUST_MAX_AGE_SECONDS * 1000;
-	await ctx.setSignedCookie(
-		cookie.name,
-		JSON.stringify({ expiresAt, userId }),
-		ctx.context.secret,
-		cookie.attributes
-	);
-}
-
-function newLoginSession(ctx: LoginAssuranceContext): NewLoginSession | null {
-	const session = ctx.context.newSession;
-	const token = stringValue(session?.session?.token);
-	const userId = stringValue(session?.user?.id);
-	const userEmail = stringValue(session?.user?.email);
-	if (!(token && userId && userEmail)) {
-		return null;
-	}
-	return { token, userEmail: normalizeEmail(userEmail), userId };
-}
-
-async function removeNewSession(
-	ctx: LoginAssuranceContext,
-	session: NewLoginSession
-): Promise<void> {
-	deleteSessionCookie(
-		ctx as unknown as Parameters<typeof deleteSessionCookie>[0],
-		true
-	);
-	await ctx.context.internalAdapter.deleteSession(session.token);
-	ctx.context.setNewSession(null);
-}
-
-function requestHeader(
-	ctx: LoginAssuranceContext,
-	name: string
-): string | null {
-	return (
-		ctx.request?.headers.get(name) ??
-		ctx.headers?.get(name) ??
-		ctx.header?.(name) ??
-		null
-	);
-}
-
-function pendingMatchesSession(
-	pending: PendingLogin | null,
-	session: NewLoginSession
-): boolean {
-	return (
-		pending?.userId === session.userId && pending.email === session.userEmail
-	);
-}
-
 /**
  * Runs in the config-level after hook, before Better Auth's 2FA plugin hook.
  * That ordering lets passkey and email challenges replace the password session
  * while still allowing the built-in 2FA plugin to own its fallback challenge.
  */
 export async function loginAssuranceAfterPassword(
-	value: unknown
-): Promise<unknown | undefined> {
-	const ctx = contextOf(value);
-	if (ctx.path !== "/sign-in/email") {
+	ctx: LoginAssuranceContext
+): Promise<LoginAssuranceChallenge | undefined> {
+	if (ctx.path !== "/sign-in/email" && ctx.path !== "/sign-in/username") {
 		return;
 	}
 
@@ -340,7 +96,7 @@ export async function loginAssuranceAfterPassword(
 		return;
 	}
 
-	const body = recordOf(ctx.body);
+	const body = bodySchema.parse(ctx.body);
 	const fallback =
 		body?.factorFallback === "two-factor" || body?.factorFallback === "email"
 			? body.factorFallback
@@ -358,7 +114,9 @@ export async function loginAssuranceAfterPassword(
 	}
 
 	const pending = await pendingLogin(ctx);
-	const pendingMatches = pendingMatchesSession(pending.pending, session);
+	const pendingMatches =
+		pending.pending?.flow === "password" &&
+		pendingMatchesSession(pending.pending, session, ctx.context.secret);
 	if (pendingMatches && fallback === "two-factor" && twoFactorEnabled) {
 		await setPendingLogin(ctx, {
 			email: session.userEmail,
@@ -403,22 +161,69 @@ export async function loginAssuranceAfterPassword(
 }
 
 /**
+ * Bind an optional 30-day device choice to a magic-link request. The signed
+ * pending cookie is consumed only after Better Auth finishes the link on this
+ * same browser, so opening the email on another device cannot trust it.
+ *
+ * The cookie names the requested address and no account, and it is set
+ * without looking one up: a registered, a banned and an unknown address get
+ * the same cookie after the same work, so the answer cannot tell them apart.
+ */
+export async function loginAssuranceAfterMagicLinkRequest(
+	ctx: LoginAssuranceContext
+): Promise<void> {
+	if (ctx.path !== "/sign-in/magic-link") {
+		return;
+	}
+
+	const email = stringValue(bodySchema.parse(ctx.body)?.email);
+	if (!email) {
+		return;
+	}
+
+	// The cookie names an opaque key of the mailbox the caller typed, never the
+	// address Better Auth resolved it to (lib/login-assurance-state.ts).
+	const requested = mailboxKey(ctx.context.secret, email);
+	if (!requested) {
+		return;
+	}
+	const pending = await pendingLogin(ctx);
+	const rememberDevice = requestHeader(ctx, "x-ryu-remember-device") === "true";
+	if (!rememberDevice) {
+		if (
+			pending.pending?.flow === "magic-link" &&
+			pending.pending.mailboxKey === requested
+		) {
+			clearCookie(ctx, pending.cookie);
+		}
+		return;
+	}
+
+	await setPendingLogin(ctx, {
+		flow: "magic-link",
+		mailboxKey: requested,
+		rememberDevice: true,
+	});
+}
+
+/**
  * Prevent an email OTP from a different account being used to finish a
  * pending password login. Direct email-OTP sign-in without a pending cookie is
  * still supported by Better Auth's normal passwordless flow.
  */
-export async function assertPendingEmailMatches(value: unknown): Promise<void> {
-	const ctx = contextOf(value);
+export async function assertPendingEmailMatches(
+	ctx: LoginAssuranceContext
+): Promise<void> {
 	if (ctx.path !== "/sign-in/email-otp") {
 		return;
 	}
 
 	const { pending } = await pendingLogin(ctx);
-	if (!pending) {
+	if (pending?.flow !== "password") {
 		return;
 	}
 
-	const email = stringValue(recordOf(ctx.body)?.email);
+	const email = stringValue(bodySchema.parse(ctx.body)?.email);
 	if (!email || normalizeEmail(email) !== pending.email) {
 		throw new APIError("UNAUTHORIZED", {
 			message: "This sign-in challenge belongs to a different account",
@@ -432,15 +237,14 @@ export async function assertPendingEmailMatches(value: unknown): Promise<void> {
  * password was just accepted before the plugin creates a real session.
  */
 export async function assertPendingPasskeyMatches(
-	value: unknown
+	ctx: LoginAssuranceContext
 ): Promise<void> {
-	const ctx = contextOf(value);
 	const { pending } = await pendingLogin(ctx);
-	if (!pending) {
+	if (pending?.flow !== "password") {
 		return;
 	}
 
-	const response = recordOf(recordOf(ctx.body)?.response);
+	const response = bodySchema.parse(ctx.body).response;
 	const credentialId = stringValue(response?.id);
 	if (!credentialId) {
 		throw new APIError("UNAUTHORIZED", {
@@ -448,7 +252,7 @@ export async function assertPendingPasskeyMatches(
 		});
 	}
 
-	const passkey = await ctx.context.adapter.findOne<{ userId?: unknown }>({
+	const passkey = await ctx.context.adapter.findOne({
 		model: "passkey",
 		where: [{ field: "credentialID", value: credentialId }],
 	});
@@ -464,9 +268,11 @@ export async function assertPendingPasskeyMatches(
  * succeeds. The trust choice is never accepted until the factor endpoint has
  * completed successfully.
  */
-export async function loginAssuranceAfterFactor(value: unknown): Promise<void> {
-	const ctx = contextOf(value);
+export async function loginAssuranceAfterFactor(
+	ctx: LoginAssuranceContext
+): Promise<void> {
 	if (
+		ctx.path !== "/magic-link/verify" &&
 		ctx.path !== "/passkey/verify-authentication" &&
 		ctx.path !== "/sign-in/email-otp" &&
 		ctx.path !== "/two-factor/verify-totp" &&
@@ -482,8 +288,13 @@ export async function loginAssuranceAfterFactor(value: unknown): Promise<void> {
 	}
 
 	const pending = await pendingLogin(ctx);
-	if (pendingMatchesSession(pending.pending, session)) {
-		const body = recordOf(ctx.body);
+	const expectedFlow =
+		ctx.path === "/magic-link/verify" ? "magic-link" : "password";
+	if (
+		pending.pending?.flow === expectedFlow &&
+		pendingMatchesSession(pending.pending, session, ctx.context.secret)
+	) {
+		const body = bodySchema.parse(ctx.body);
 		if (pending.pending?.rememberDevice || body?.trustDevice === true) {
 			await setTrustedDevice(ctx, session.userId);
 		}
@@ -501,10 +312,9 @@ export async function loginAssuranceAfterFactor(value: unknown): Promise<void> {
 
 /** Remove an abandoned pending cookie when Better Auth's 2FA trust cookie lets the password login through. */
 async function cleanupPendingAfterPasswordSignIn(
-	value: unknown
+	ctx: LoginAssuranceContext
 ): Promise<void> {
-	const ctx = contextOf(value);
-	if (ctx.path !== "/sign-in/email") {
+	if (ctx.path !== "/sign-in/email" && ctx.path !== "/sign-in/username") {
 		return;
 	}
 	const session = newLoginSession(ctx);
@@ -512,7 +322,10 @@ async function cleanupPendingAfterPasswordSignIn(
 		return;
 	}
 	const pending = await pendingLogin(ctx);
-	if (pendingMatchesSession(pending.pending, session)) {
+	if (
+		pending.pending?.flow === "password" &&
+		pendingMatchesSession(pending.pending, session, ctx.context.secret)
+	) {
 		clearCookie(ctx, pending.cookie);
 	}
 }
@@ -529,7 +342,8 @@ export function loginAssuranceCleanupPlugin(): BetterAuthPlugin {
 		hooks: {
 			after: [
 				{
-					matcher: (ctx: { path?: string }) => ctx.path === "/sign-in/email",
+					matcher: (ctx: { path?: string }) =>
+						ctx.path === "/sign-in/email" || ctx.path === "/sign-in/username",
 					handler: createAuthMiddleware(async (ctx) => {
 						await cleanupPendingAfterPasswordSignIn(ctx);
 					}),

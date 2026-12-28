@@ -1,20 +1,21 @@
-//! Crash reporting tier (#544, P3) — Sentry for Rust PANICS, gated on the
+//! Crash reporting tier (#544, P3), Sentry for Rust PANICS, gated on the
 //! `crash-reports-enabled` pref (a consent tier SEPARATE from product analytics)
 //! and a DSN env var.
 //!
 //! This is the §4.2 "crash tier (separate, separately consentable)" made literal
-//! for the Rust data plane. It captures *panics only* — never `tracing`/log events
+//! for the Rust data plane. It captures *panics only*, never `tracing`/log events
 //! (those can carry prompt/agent content and `~/.ryu` paths), so we deliberately do
 //! NOT add `sentry-tracing`/`sentry-log`. The only integrations are panic +
 //! backtrace + contexts, and a `before_send` scrubs the user's home-dir prefix out
-//! of the panic message and every stack frame's path. We also force
+//! of the panic message and every stack frame's path, and strips quoted strings,
+//! PII and secrets from the panic message (see `scrub_message`). We also force
 //! `send_default_pii = false` and `server_name = None` so the machine hostname
 //! never leaves the box.
 //!
 //! Gates (both must hold, else a true no-op):
-//!   1. `crash-reports-enabled` is on (default ON, opt-out) — resolved via
+//!   1. `crash-reports-enabled` is on (default ON, opt-out), resolved via
 //!      [`crate::privacy::crash_reports_enabled`] from the pref → env → default.
-//!   2. A DSN is configured (`SENTRY_DSN` / `RYU_SENTRY_DSN`). With no DSN the
+//!   2. A DSN is configured (`SENTRY_DSN`). With no DSN the
 //!      whole module is a graceful no-op, so a fresh local install reports nothing
 //!      and never crashes boot.
 //!
@@ -50,22 +51,17 @@ pub fn dsn() -> Option<String> {
     resolve_dsn()
 }
 
-/// The Sentry DSN env vars, in resolution order. `SENTRY_DSN` is the Sentry-standard
-/// name; `RYU_SENTRY_DSN` is the Ryu-namespaced mirror Core forwards to the gateway.
-const SENTRY_DSN_ENVS: [&str; 2] = ["RYU_SENTRY_DSN", "SENTRY_DSN"];
+/// The Sentry DSN env var Core reads (the Sentry-standard name the desktop sets).
+/// Core forwards the resolved value to the gateway as `RYU_SENTRY_DSN`.
+const SENTRY_DSN_ENV: &str = "SENTRY_DSN";
 
-/// Resolve the configured DSN (Ryu mirror first, then the Sentry-standard name).
-/// An empty / unset value means "no crash reporting destination" → no-op.
+/// Resolve the configured DSN. An empty / unset value means "no crash reporting
+/// destination" → no-op.
 fn resolve_dsn() -> Option<String> {
-    for key in SENTRY_DSN_ENVS {
-        if let Ok(dsn) = std::env::var(key) {
-            let trimmed = dsn.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    std::env::var(SENTRY_DSN_ENV)
+        .ok()
+        .map(|dsn| dsn.trim().to_string())
+        .filter(|dsn| !dsn.is_empty())
 }
 
 /// Replace the current user's home-dir prefix in `s` with `~` so absolute paths
@@ -85,7 +81,7 @@ fn home_dir_string() -> Option<String> {
 
 /// Initialize Sentry crash reporting if (and only if) the user consented AND a DSN
 /// is configured. Returns the `ClientInitGuard` the caller MUST keep alive for the
-/// whole process — dropping it early tears down the transport before a panic event
+/// whole process, dropping it early tears down the transport before a panic event
 /// can flush. Returns `None` (a no-op) when disabled or unconfigured.
 ///
 /// The returned guard is bound (NOT leaked) in `main.rs` so it flushes on a clean
@@ -123,13 +119,66 @@ fn init_with_dsn(dsn: String) -> sentry::ClientInitGuard {
     ))
 }
 
-/// Scrub a captured event in place: home-dir prefixes out of the exception value
-/// (the panic message) and every stack-frame `abs_path`/`filename`. Pure over the
+/// Longest panic message (in bytes) that leaves the machine. A panic message is
+/// diagnostic text, not content: anything past this is cut on a char boundary.
+const MAX_SCRUBBED_MESSAGE_BYTES: usize = 512;
+
+/// Scrub one panic or log message before it leaves the machine:
+///
+/// 1. home-dir prefixes become `~`;
+/// 2. the quoted string std embeds in slicing panics (`... of `<up to 256 bytes
+///    of the string>``, `when slicing `...``, `it is inside 'é'`) is replaced, since
+///    that string is often prompt or document text;
+/// 3. PII and secrets are replaced by the locked export redactor
+///    (`conversation_history::redaction::redact_text`), which also folds
+///    fullwidth and zero-width obfuscation;
+/// 4. the result is capped at [`MAX_SCRUBBED_MESSAGE_BYTES`].
+fn scrub_message(home: Option<&str>, message: &str) -> String {
+    static SLICED_STRING: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static INSIDE_CHAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let sliced = SLICED_STRING.get_or_init(|| {
+        regex::Regex::new(r"(?s)(\bof |\bslicing )`.*`").expect("static slicing-panic regex")
+    });
+    let inside = INSIDE_CHAR
+        .get_or_init(|| regex::Regex::new(r"(\binside )'.'").expect("static char-boundary regex"));
+    let scrubbed = scrub_home(home, message);
+    let scrubbed = sliced.replace_all(&scrubbed, "${1}`[redacted]`");
+    let scrubbed = inside.replace_all(&scrubbed, "${1}'?'");
+    let mut counts = crate::server::conversation_history::redaction::RedactionCounts::default();
+    let mut redacted =
+        crate::server::conversation_history::redaction::redact_text(&scrubbed, &mut counts);
+    if redacted.len() > MAX_SCRUBBED_MESSAGE_BYTES {
+        let mut end = MAX_SCRUBBED_MESSAGE_BYTES;
+        while !redacted.is_char_boundary(end) {
+            end -= 1;
+        }
+        redacted.truncate(end);
+        redacted.push_str(" [truncated]");
+    }
+    redacted
+}
+
+/// Scrub a captured event in place: the exception values (panic messages), the
+/// event message and log entry go through [`scrub_message`], and every
+/// stack-frame `abs_path`/`filename` loses its home-dir prefix. Pure over the
 /// home string so it can be reasoned about; mutates the event the caller forwards.
 fn scrub_event(home: Option<&str>, event: &mut sentry::protocol::Event<'static>) {
+    if let Some(message) = &event.message {
+        event.message = Some(scrub_message(home, message));
+    }
+    if let Some(entry) = &mut event.logentry {
+        entry.message = scrub_message(home, &entry.message);
+        for param in &mut entry.params {
+            let text = match &*param {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            *param = serde_json::Value::String(scrub_message(home, &text));
+        }
+    }
     for exception in &mut event.exception.values {
         if let Some(value) = &exception.value {
-            exception.value = Some(scrub_home(home, value));
+            exception.value = Some(scrub_message(home, value));
         }
         if let Some(stacktrace) = &mut exception.stacktrace {
             for frame in &mut stacktrace.frames {
@@ -171,17 +220,58 @@ mod tests {
     }
 
     #[test]
-    fn dsn_resolution_prefers_ryu_mirror() {
-        // Guard against env pollution from a parallel test: set both, expect mirror.
-        // (std::env is process-global; this test sets+clears its own keys.)
-        // SAFETY: single-threaded test access to these specific keys.
-        unsafe {
-            std::env::set_var("RYU_SENTRY_DSN", "https://ryu@example/1");
-            std::env::set_var("SENTRY_DSN", "https://std@example/2");
+    fn scrub_event_strips_pii_secrets_and_sliced_strings_from_panics() {
+        let mut event = sentry::protocol::Event {
+            message: Some("lost contact alice@example.com".to_owned()),
+            ..Default::default()
+        };
+        event.exception.values.push(sentry::protocol::Exception {
+            ty: "panic".to_owned(),
+            value: Some(
+                "byte index 5 is not a char boundary; it is inside 'é' (bytes 4..6) of `secret prompt for alice@example.com` key sk-ant-abcdefghijklmnopqrstuvwxyz0123 in /home/alice/.ryu/x"
+                    .to_owned(),
+            ),
+            ..Default::default()
+        });
+        scrub_event(Some("/home/alice"), &mut event);
+        let value = event.exception.values[0].value.clone().unwrap();
+        for leaked in [
+            "alice@example.com",
+            "sk-ant-abcdefghijklmnopqrstuvwxyz0123",
+            "secret prompt",
+            "'é'",
+            "/home/alice",
+        ] {
+            assert!(!value.contains(leaked), "{leaked} leaked: {value}");
         }
-        assert_eq!(resolve_dsn().as_deref(), Some("https://ryu@example/1"));
+        assert!(value.contains("is not a char boundary"), "{value}");
+        assert!(value.contains("~/.ryu/x"), "{value}");
+        let message = event.message.unwrap();
+        assert!(!message.contains("alice@example.com"), "{message}");
+    }
+
+    #[test]
+    fn scrub_message_caps_length_on_a_char_boundary() {
+        let long = "é".repeat(600);
+        let scrubbed = scrub_message(None, &long);
+        assert!(scrubbed.len() <= MAX_SCRUBBED_MESSAGE_BYTES + " [truncated]".len());
+        assert!(scrubbed.ends_with(" [truncated]"));
+    }
+
+    #[test]
+    fn scrub_message_keeps_diagnostic_text() {
+        assert_eq!(
+            scrub_message(None, "called `Option::unwrap()` on a `None` value"),
+            "called `Option::unwrap()` on a `None` value"
+        );
+    }
+
+    #[test]
+    fn dsn_resolution_reads_sentry_dsn() {
+        // std::env is process-global; this test sets+clears its own key.
+        // SAFETY: single-threaded test access to this specific key.
         unsafe {
-            std::env::remove_var("RYU_SENTRY_DSN");
+            std::env::set_var("SENTRY_DSN", "  https://std@example/2  ");
         }
         assert_eq!(resolve_dsn().as_deref(), Some("https://std@example/2"));
         unsafe {

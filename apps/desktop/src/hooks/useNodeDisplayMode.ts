@@ -1,24 +1,23 @@
 import { useEffect, useState } from "react";
+import { announceLocalStorageChange } from "@/src/lib/same-document-storage-event.ts";
 
 export type NodeDisplayMode = "compact-dropdown" | "persistent-sidebar";
 
 const KEY_DISPLAY_MODE = "ryu_node_display_mode";
 const KEY_TAB_OVERRIDE = "ryu_node_tab_override_enabled";
 
+function readNodeDisplayMode(): NodeDisplayMode {
+	return localStorage.getItem(KEY_DISPLAY_MODE) === "persistent-sidebar"
+		? "persistent-sidebar"
+		: "compact-dropdown";
+}
+
 export function useNodeDisplayMode(): NodeDisplayMode {
-	const [mode, setMode] = useState<NodeDisplayMode>(() => {
-		return (
-			(localStorage.getItem(KEY_DISPLAY_MODE) as NodeDisplayMode) ??
-			"compact-dropdown"
-		);
-	});
+	const [mode, setMode] = useState<NodeDisplayMode>(readNodeDisplayMode);
 
 	useEffect(() => {
 		const handler = () => {
-			setMode(
-				(localStorage.getItem(KEY_DISPLAY_MODE) as NodeDisplayMode) ??
-					"compact-dropdown"
-			);
+			setMode(readNodeDisplayMode());
 		};
 		window.addEventListener("storage", handler);
 		return () => window.removeEventListener("storage", handler);
@@ -29,7 +28,7 @@ export function useNodeDisplayMode(): NodeDisplayMode {
 
 export function setNodeDisplayMode(mode: NodeDisplayMode) {
 	localStorage.setItem(KEY_DISPLAY_MODE, mode);
-	window.dispatchEvent(new Event("storage"));
+	announceLocalStorageChange(KEY_DISPLAY_MODE);
 }
 
 export function useNodeTabOverride(): boolean {
@@ -52,5 +51,5 @@ export function useNodeTabOverride(): boolean {
 
 export function setNodeTabOverride(enabled: boolean) {
 	localStorage.setItem(KEY_TAB_OVERRIDE, String(enabled));
-	window.dispatchEvent(new Event("storage"));
+	announceLocalStorageChange(KEY_TAB_OVERRIDE);
 }

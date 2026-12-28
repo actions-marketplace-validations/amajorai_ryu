@@ -1,4 +1,14 @@
-import { Badge } from "@ryu/ui/components/badge";
+import { BubbleChatIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import {
+	type LiteralMessage,
+	type RichLiteralMessage,
+	type RichTags,
+	useLiteralMessages,
+	useLocalizedText,
+	useRichLiteralMessages,
+} from "@ryu/i18n/react";
+import { badgeVariants } from "@ryu/ui/components/badge";
 import { Bubble, BubbleContent } from "@ryu/ui/components/bubble";
 import { DitherAvatar } from "@ryu/ui/components/dither-kit/avatar";
 import { Marker, MarkerContent, MarkerIcon } from "@ryu/ui/components/marker";
@@ -9,20 +19,16 @@ import {
 	MessageHeader,
 } from "@ryu/ui/components/message";
 import { cn } from "@ryu/ui/lib/utils";
-import { IconMessages } from "@tabler/icons-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import type { AgentMessageContext, AgentMessageIdentity } from "../types.ts";
 import { getToolStatus } from "../utils/format-tool.ts";
 import {
+	type AgentMessagePayload,
 	type AgentMessageToolPart,
-	readAgentMessageOutput,
+	isAgentMessageRefused,
 	readAgentMessagePayload,
 } from "./agent-message-tool-logic.ts";
 import { GenericTool } from "./generic-tool.tsx";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null;
-}
 
 function prettyAgentId(id: string): string {
 	const label = id
@@ -35,7 +41,9 @@ function prettyAgentId(id: string): string {
 	return label.replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-function identityFor(
+/** The display identity for an agent id: the chat's own agent, the host's
+ * roster, else a title-cased id. */
+export function identityFor(
 	id: string,
 	context: AgentMessageContext | undefined
 ): AgentMessageIdentity {
@@ -50,7 +58,7 @@ function identityFor(
 	);
 }
 
-function IdentityAvatar({
+export function IdentityAvatar({
 	className,
 	identity,
 }: {
@@ -77,18 +85,179 @@ function IdentityAvatar({
 }
 
 function AgentChip({ identity }: { identity: AgentMessageIdentity }) {
-	return (
-		<Badge
-			className="max-w-52 gap-1 px-1.5 font-normal"
-			data-agent-id={identity.id}
-			title={identity.name}
-			variant="ghost"
-		>
+	const children = useLocalizedText(
+		<>
 			<IdentityAvatar className="size-4" identity={identity} />
 			<span className="truncate">{identity.name}</span>
-		</Badge>
+		</>
+	);
+	return (
+		<span
+			className={cn(
+				badgeVariants({ variant: "ghost", typography: "normal" }),
+				"max-w-52 px-1.5"
+			)}
+			data-agent-id={identity.id}
+			data-slot="badge"
+			data-variant="ghost"
+			title={identity.name}
+		>
+			{children}
+		</span>
 	);
 }
+
+/** One send (sender's bubble) and, for an ask, the peer's reply under it.
+ * `showRoute` adds "to <peer>" beside each name; a view that already names
+ * both agents (the conversation dialog's header) leaves it off. */
+export function AgentMessageExchange({
+	payload,
+	recipient,
+	sender,
+	showRoute = true,
+}: {
+	payload: AgentMessagePayload;
+	recipient: AgentMessageIdentity;
+	sender: AgentMessageIdentity;
+	showRoute?: boolean;
+}) {
+	return (
+		<>
+			<Message
+				align="start"
+				className="items-start"
+				data-testid="agent-message-bubble"
+			>
+				<MessageAvatar className="size-8 self-start" variant="transparent">
+					<IdentityAvatar className="size-8" identity={sender} />
+				</MessageAvatar>
+				<MessageContent spacing="compact">
+					<MessageHeader inset="none" spacing="relaxed">
+						<span>{sender.name}</span>
+						{showRoute ? (
+							<span className="font-normal text-muted-foreground/70">
+								to {recipient.name}
+							</span>
+						) : null}
+					</MessageHeader>
+					<Bubble
+						align="start"
+						className="max-w-[min(80%,42rem)]"
+						variant="muted"
+					>
+						<BubbleContent className="whitespace-pre-wrap">
+							{payload.text}
+						</BubbleContent>
+					</Bubble>
+				</MessageContent>
+			</Message>
+			{payload.reply ? (
+				<Message
+					align="start"
+					className="items-start"
+					data-testid="agent-message-reply"
+				>
+					<MessageAvatar className="size-8 self-start" variant="transparent">
+						<IdentityAvatar className="size-8" identity={recipient} />
+					</MessageAvatar>
+					<MessageContent spacing="compact">
+						<MessageHeader inset="none" spacing="relaxed">
+							<span>{recipient.name}</span>
+							{showRoute ? (
+								<span className="font-normal text-muted-foreground/70">
+									to {sender.name}
+								</span>
+							) : null}
+						</MessageHeader>
+						<Bubble
+							align="start"
+							className="max-w-[min(80%,42rem)]"
+							variant="outline"
+						>
+							<BubbleContent className="whitespace-pre-wrap">
+								{payload.reply}
+							</BubbleContent>
+						</Bubble>
+					</MessageContent>
+				</Message>
+			) : null}
+		</>
+	);
+}
+
+type ActivityPhase = "done" | "failed" | "pending";
+
+interface ActivityNames {
+	recipient: string;
+	sender: string;
+}
+
+/**
+ * "<from>Ada</from> asked <to>Bo</to>" as one translated sentence, so each
+ * locale orders the two agents and the verb itself.
+ */
+function activityMessage(
+	tlRich: RichLiteralMessage,
+	kind: string,
+	phase: ActivityPhase,
+	names: ActivityNames,
+	tags: RichTags
+): ReactNode {
+	const ask = kind === "ask";
+	if (phase === "failed") {
+		return ask
+			? tlRich(
+					"<from>{sender}</from> couldn't ask <to>{recipient}</to>",
+					names,
+					tags
+				)
+			: tlRich(
+					"<from>{sender}</from> couldn't send a message to <to>{recipient}</to>",
+					names,
+					tags
+				);
+	}
+	if (phase === "pending") {
+		return ask
+			? tlRich(
+					"<from>{sender}</from> is asking <to>{recipient}</to>",
+					names,
+					tags
+				)
+			: tlRich(
+					"<from>{sender}</from> is sending a message to <to>{recipient}</to>",
+					names,
+					tags
+				);
+	}
+	return ask
+		? tlRich("<from>{sender}</from> asked <to>{recipient}</to>", names, tags)
+		: tlRich(
+				"<from>{sender}</from> sent a message to <to>{recipient}</to>",
+				names,
+				tags
+			);
+}
+
+/** The same sentence as plain text, for the activity's accessible name. */
+function activityLabel(
+	tl: LiteralMessage,
+	kind: string,
+	phase: ActivityPhase,
+	names: ActivityNames
+): string {
+	// `tl` returns the message with its tags as text; the label drops them.
+	const text = activityMessage(
+		(source, values) => tl(source, values),
+		kind,
+		phase,
+		names,
+		{}
+	);
+	return String(text).replace(ACTIVITY_TAG, "");
+}
+
+const ACTIVITY_TAG = /<\/?(?:from|to)>/gu;
 
 export const AgentMessageTool = memo(function AgentMessageTool({
 	chatStatus,
@@ -100,10 +269,9 @@ export const AgentMessageTool = memo(function AgentMessageTool({
 	part: AgentMessageToolPart;
 }) {
 	const payload = readAgentMessagePayload(part);
-	const { isError, isInterrupted, isPending } = getToolStatus(
-		part as Parameters<typeof getToolStatus>[0],
-		chatStatus
-	);
+	const { isError, isInterrupted, isPending } = getToolStatus(part, chatStatus);
+	const tl = useLiteralMessages();
+	const tlRich = useRichLiteralMessages();
 	if (!payload) {
 		return (
 			<GenericTool
@@ -125,92 +293,36 @@ export const AgentMessageTool = memo(function AgentMessageTool({
 		context
 	);
 	const recipient = identityFor(payload.to, context);
-	const output = readAgentMessageOutput(part);
-	const deliveryFailed = isRecord(output) && output.ok === false;
-	const failed = isError || isInterrupted || deliveryFailed;
-	const activityVerb = failed
-		? payload.kind === "ask"
-			? "couldn't ask"
-			: "couldn't send a message to"
-		: isPending
-			? payload.kind === "ask"
-				? "is asking"
-				: "is sending a message to"
-			: payload.kind === "ask"
-				? "asked"
-				: "sent a message to";
+	const failed = isError || isInterrupted || isAgentMessageRefused(part);
+	const phase = failed ? "failed" : isPending ? "pending" : "done";
+	const names = { recipient: recipient.name, sender: sender.name };
 
 	return (
 		<div
-			aria-label={`${sender.name} ${activityVerb} ${recipient.name}`}
+			aria-label={activityLabel(tl, payload.kind, phase, names)}
 			className="flex min-w-0 flex-col gap-1.5"
 			data-testid="agent-message-activity"
 		>
-			<Marker className="py-0.5 text-xs">
+			<Marker size="compact" spacing="activity">
 				<MarkerIcon>
-					<IconMessages className="size-3.5" />
+					<HugeiconsIcon className="size-3.5" icon={BubbleChatIcon} />
 				</MarkerIcon>
-				<MarkerContent className="flex min-w-0 flex-wrap items-center gap-1">
-					<AgentChip identity={sender} />
-					<span>{activityVerb}</span>
-					<AgentChip identity={recipient} />
+				<MarkerContent
+					className="flex min-w-0 flex-wrap items-center"
+					spacing="compact"
+				>
+					{activityMessage(tlRich, payload.kind, phase, names, {
+						from: () => <AgentChip identity={sender} />,
+						to: () => <AgentChip identity={recipient} />,
+					})}
 				</MarkerContent>
 			</Marker>
 
-			<Message
-				align="start"
-				className="items-start"
-				data-testid="agent-message-bubble"
-			>
-				<MessageAvatar className="size-8 self-start bg-transparent">
-					<IdentityAvatar className="size-8" identity={sender} />
-				</MessageAvatar>
-				<MessageContent className="gap-1.5">
-					<MessageHeader className="gap-2 px-0">
-						<span>{sender.name}</span>
-						<span className="font-normal text-muted-foreground/70">
-							to {recipient.name}
-						</span>
-					</MessageHeader>
-					<Bubble
-						align="start"
-						className="max-w-[min(80%,42rem)]"
-						variant="muted"
-					>
-						<BubbleContent className="whitespace-pre-wrap text-[14px] leading-relaxed">
-							{payload.text}
-						</BubbleContent>
-					</Bubble>
-				</MessageContent>
-			</Message>
-			{payload.reply ? (
-				<Message
-					align="start"
-					className="items-start"
-					data-testid="agent-message-reply"
-				>
-					<MessageAvatar className="size-8 self-start bg-transparent">
-						<IdentityAvatar className="size-8" identity={recipient} />
-					</MessageAvatar>
-					<MessageContent className="gap-1.5">
-						<MessageHeader className="gap-2 px-0">
-							<span>{recipient.name}</span>
-							<span className="font-normal text-muted-foreground/70">
-								to {sender.name}
-							</span>
-						</MessageHeader>
-						<Bubble
-							align="start"
-							className="max-w-[min(80%,42rem)]"
-							variant="outline"
-						>
-							<BubbleContent className="whitespace-pre-wrap text-[14px] leading-relaxed">
-								{payload.reply}
-							</BubbleContent>
-						</Bubble>
-					</MessageContent>
-				</Message>
-			) : null}
+			<AgentMessageExchange
+				payload={payload}
+				recipient={recipient}
+				sender={sender}
+			/>
 		</div>
 	);
 });

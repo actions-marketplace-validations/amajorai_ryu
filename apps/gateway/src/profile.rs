@@ -1,4 +1,4 @@
-//! `RYU_PROFILE` — profile-aware bind/config for the gateway (mirrors
+//! `RYU_PROFILE`: profile-aware bind/config for the gateway (mirrors
 //! `apps/core/src/profile.rs`).
 //!
 //! When Core spawns the gateway it passes an explicit `--bind` and sets
@@ -7,7 +7,7 @@
 //! `RYU_PROFILE=dev`) land on the same offset port and its own config file, so a
 //! dev gateway never collides with or reads a release gateway's state.
 //!
-//! `RYU_PROFILE` defaults to `"release"` — offset 0, the loopback-safe
+//! `RYU_PROFILE` defaults to `"release"`, offset 0, the loopback-safe
 //! `127.0.0.1:7981` bind, and `<config>/ryu/gateway.toml`.
 
 use std::path::PathBuf;
@@ -20,14 +20,14 @@ pub const RYU_PROFILE_ENV: &str = "RYU_PROFILE";
 /// value is mirrored by Core and Desktop; absent keeps the profile table.
 pub const RYU_PORT_OFFSET_ENV: &str = "RYU_PORT_OFFSET";
 
-/// The canonical release profile — zero offset, no suffix.
+/// The canonical release profile, zero offset, no suffix.
 pub const RELEASE_PROFILE: &str = "release";
 
 /// Port offset for the `dev` profile. Kept in lockstep with
 /// `apps/core/src/profile.rs::DEV_PORT_OFFSET`.
 pub const DEV_PORT_OFFSET: u16 = 1000;
 
-/// Mirror of `apps/core/src/profile.rs::PROFILE_PORT_OFFSETS` — see that table
+/// Mirror of `apps/core/src/profile.rs::PROFILE_PORT_OFFSETS`: see that table
 /// for why there is no fallback arm. The two MUST agree row for row: Core spawns
 /// the Gateway with the same `RYU_PROFILE`, so a disagreement here means Core
 /// dials a port the Gateway never bound.
@@ -79,7 +79,7 @@ fn is_release() -> bool {
 }
 
 /// Port offset for the active profile, from [`PROFILE_PORT_OFFSETS`]. The
-/// `unwrap_or(0)` arm is unreachable — `resolve` already rejected any name that
+/// `unwrap_or(0)` arm is unreachable, `resolve` already rejected any name that
 /// is not in the table.
 pub fn port_offset() -> u16 {
     std::env::var(RYU_PORT_OFFSET_ENV)
@@ -116,13 +116,89 @@ pub fn default_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join(format!("ryu{}", suffix())).join("gateway.toml"))
 }
 
+/// Where the gateway keeps its own data-dir state.
+///
+/// Under Core (`RYU_DIR` set, Core's data dir) each file goes to its slot in
+/// the shared layout (`state/`, `secrets/`, `db/`); a standalone gateway keeps
+/// everything flat in its profile's own `<data_local>/ryu<sfx>/` so a dev
+/// gateway never shares the release gateway's files. `None` only when neither
+/// is resolvable (no platform data dir), which callers degrade gracefully.
+pub enum DataSlot {
+    /// `state/<file>`: JSON state (e.g. the channel pairing store).
+    State,
+    /// `secrets/<file>`: keys and credentials.
+    Secret,
+}
+
+/// Resolve `file` in the gateway's data location (see [`DataSlot`]).
+pub fn data_file(slot: DataSlot, file: &str) -> Option<PathBuf> {
+    data_file_for(
+        std::env::var_os("RYU_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+        dirs::data_local_dir(),
+        &suffix(),
+        slot,
+        file,
+    )
+}
+
+fn data_file_for(
+    ryu_dir: Option<PathBuf>,
+    data_local_dir: Option<PathBuf>,
+    suffix: &str,
+    slot: DataSlot,
+    file: &str,
+) -> Option<PathBuf> {
+    use ryu_sidecar_runtime::layout;
+    if let Some(root) = ryu_dir {
+        return Some(match slot {
+            DataSlot::State => layout::state_path(&root, file),
+            DataSlot::Secret => layout::secret_path(&root, file),
+        });
+    }
+    data_local_dir.map(|dir| dir.join(format!("ryu{suffix}")).join(file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn data_files_use_the_core_layout_when_managed_and_a_profile_dir_standalone() {
+        let managed = Some(PathBuf::from("/d"));
+        let local = Some(PathBuf::from("/local"));
+        assert_eq!(
+            data_file_for(
+                managed.clone(),
+                local.clone(),
+                "-dev",
+                DataSlot::State,
+                "p.json"
+            ),
+            Some(PathBuf::from("/d/state/p.json"))
+        );
+        assert_eq!(
+            data_file_for(managed, local.clone(), "-dev", DataSlot::Secret, "k"),
+            Some(PathBuf::from("/d/secrets/k"))
+        );
+        assert_eq!(
+            data_file_for(None, local.clone(), "-dev", DataSlot::Secret, "k"),
+            Some(PathBuf::from("/local/ryu-dev/k"))
+        );
+        assert_eq!(
+            data_file_for(None, local, "", DataSlot::State, "p.json"),
+            Some(PathBuf::from("/local/ryu/p.json"))
+        );
+        assert_eq!(
+            data_file_for(None, None, "", DataSlot::State, "p.json"),
+            None
+        );
+    }
+
     // These assert relationships that hold regardless of which profile the test
     // process resolved to (RYU_PROFILE is process-global + cached in a OnceLock, so
-    // we never set it here — we pin the offset invariants instead).
+    // we never set it here, we pin the offset invariants instead).
 
     /// The three `PROFILE_PORT_OFFSETS` mirrors (Core, Gateway, desktop) MUST
     /// stay identical: Core spawns the Gateway and the desktop spawns Core, all

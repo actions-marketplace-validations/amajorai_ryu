@@ -7,13 +7,13 @@
 //   - Orchestrator: may discover other agents (orchestrator.discover_agents)
 //     and delegate work to them (delegate.fanout). Default on.
 //   - Create agents: may mint new custom agents (agent_builder.create_agent).
-//     Default off — a privileged capability, enabled per agent.
+//     Default off: a privileged capability, enabled per agent.
 //
 // Controlled by AgentEditPage state so the values are folded into the agent's
 // create/update body alongside tools, skills, persona, etc.
 
-import { Button } from "@ryu/ui/components/button";
-import { cn } from "@ryu/ui/lib/utils";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	SettingsGroup,
 	SettingsItem,
@@ -40,19 +40,16 @@ function OnOffToggle({
 	return (
 		<fieldset
 			aria-label={ariaLabel}
-			className="m-0 inline-flex min-w-0 items-center rounded-md border p-0.5"
+			className="m-0 inline-flex min-w-0 items-center rounded-lg bg-muted p-0.5"
 		>
 			{ON_OFF.map((opt) => (
 				<Button
+					appearance={value === opt.value ? "island-tab-active" : "default"}
 					aria-pressed={value === opt.value}
-					className={cn(
-						"h-6 px-2 text-xs",
-						value === opt.value && "bg-accent text-accent-foreground"
-					)}
 					disabled={disabled}
 					key={opt.label}
 					onClick={() => onChange(opt.value)}
-					size="sm"
+					size="tiny"
 					type="button"
 					variant="ghost"
 				>
@@ -89,18 +86,19 @@ export function OrchestrationPanel({
 	onChangeCanCreateAgents: (next: boolean) => void;
 	disabled?: boolean;
 }) {
-	const values: Record<string, boolean> = {
+	const tl = useLiteralMessages();
+	const values = {
 		orchestrator,
 		canCreateAgents,
-	};
-	const handlers: Record<string, (next: boolean) => void> = {
+	} satisfies Record<(typeof ROWS)[number]["key"], boolean>;
+	const handlers = {
 		orchestrator: onChangeOrchestrator,
 		canCreateAgents: onChangeCanCreateAgents,
-	};
+	} satisfies Record<(typeof ROWS)[number]["key"], (next: boolean) => void>;
 
 	return (
 		<SettingsSection
-			caption="Whether this agent can hand work to other agents, and whether it may create new ones. Delegation targets a real agent (its own tools and persona); creation is gated because a created agent can be granted tools."
+			caption="Whether this agent can hand work to other agents, or create new ones."
 			title="Orchestration"
 		>
 			<SettingsGroup>
@@ -108,7 +106,7 @@ export function OrchestrationPanel({
 					<SettingsItem
 						actions={
 							<OnOffToggle
-								ariaLabel={`${row.label} capability`}
+								ariaLabel={tl("{label} capability", { label: row.label })}
 								disabled={disabled}
 								onChange={handlers[row.key]}
 								value={values[row.key]}

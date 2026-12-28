@@ -66,7 +66,7 @@
 }
 
 .an-text-shimmer--active {
-	animation: an-shimmer var(--an-shimmer-duration, 2s) linear infinite;
+	animation: an-shimmer var(--an-shimmer-duration, 0.9s) linear infinite;
 }
 
 .an-ellipsis {
@@ -81,7 +81,7 @@
 .an-edit-diff,
 .an-edit-diff pre,
 .an-edit-diff code {
-	font-size: 12px;
+	font-size: var(--text-xs, 0.75rem);
 }
 
 .an-markdown pre code {
@@ -130,7 +130,7 @@
 	position: relative;
 	height: 28px;
 	padding: 0px 10px 0px 8px;
-	font-size: 12px;
+	font-size: var(--text-xs, 0.75rem);
 	background: transparent;
 	background-color: var(--muted);
 	border-bottom: 1px solid var(--border);
@@ -186,23 +186,19 @@
 	max-width: 100%;
 }
 
-.composer-settings-trigger [data-composer-agent-name="true"] {
+[data-composer-settings-trigger="true"] [data-composer-agent-name="true"] {
 	max-width: 15rem;
 }
 
-.composer-settings-trigger [data-composer-model-name="true"] {
+[data-composer-settings-trigger="true"] [data-composer-model-name="true"] {
 	max-width: 12rem;
 }
 
-.composer-settings-trigger [data-composer-effort-meter="true"] {
+[data-composer-settings-trigger="true"] [data-composer-effort-meter="true"] {
 	margin-inline: 0.125rem;
 }
 
 .composer-model-icon {
-	display: none;
-}
-
-.composer-usage-compact {
 	display: none;
 }
 
@@ -223,23 +219,15 @@
 		display: block;
 	}
 
-	.composer-usage-adaptive .composer-usage-wide {
-		display: none;
-	}
-
-	.composer-usage-adaptive .composer-usage-compact {
-		display: flex;
-	}
-
-	.composer-settings-trigger [data-composer-agent-name="true"] {
+	[data-composer-settings-trigger="true"] [data-composer-agent-name="true"] {
 		max-width: 11rem;
 	}
 
-	.composer-settings-trigger [data-composer-model-name="true"] {
+	[data-composer-settings-trigger="true"] [data-composer-model-name="true"] {
 		display: none;
 	}
 
-	.composer-settings-trigger [data-composer-section="model"] {
+	[data-composer-settings-trigger="true"] [data-composer-section="model"] {
 		gap: 0;
 	}
 }
@@ -247,11 +235,11 @@
 @container composer (max-width: 400px) {
 	/* Plain secondary settings remain available in the picker, but do not compete
 	 * with the agent, effort meter, approval icon, send and attach actions. */
-	.composer-settings-trigger [data-composer-section-kind="plain"] {
+	[data-composer-settings-trigger="true"] [data-composer-section-kind="plain"] {
 		display: none;
 	}
 
-	.composer-settings-trigger [data-composer-agent-name="true"] {
+	[data-composer-settings-trigger="true"] [data-composer-agent-name="true"] {
 		max-width: 8rem;
 	}
 
@@ -261,20 +249,15 @@
 }
 
 @container composer (max-width: 330px) {
-	/* At the smallest useful split width, the model icon remains discoverable,
-	 * but optional usage is a tooltip-only affordance rather than a fourth pill. */
-	.composer-usage-adaptive {
-		display: none;
-	}
-
-	.composer-settings-trigger [data-composer-agent-name="true"] {
+	/* At the smallest useful split width the agent name gives up more room. */
+	[data-composer-settings-trigger="true"] [data-composer-agent-name="true"] {
 		max-width: 6.5rem;
 	}
 }
 
 .an-markdown [data-streamdown="code-block"] pre,
 .an-markdown [data-streamdown="code-block"] code {
-	font-size: 12px;
+	font-size: var(--text-xs, 0.75rem);
 	background: transparent;
 }
 

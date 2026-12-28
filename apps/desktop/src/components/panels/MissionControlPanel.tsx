@@ -2,13 +2,13 @@
 // grouped into one card per turn instead of a wall of messages.
 //
 // The chat transcript answers "what was said". This answers "what changed, and
-// why" — the same move a stacked-PR tool makes when it summarises a diff into
+// why": the same move a stacked-PR tool makes when it summarises a diff into
 // logical changes with a rationale under each, except the rationale here is not
 // generated: it is the assistant's own prose from before it touched anything.
 // See `lib/mission-control/turn-groups.ts` for why that distinction matters.
 //
 // Everything is derived client-side from the live message stream, which Core
-// also persists into the sealed `parts` column — so the panel reads the same on
+// also persists into the sealed `parts` column, so the panel reads the same on
 // a running turn and on a chat reopened next week, with no fetch, no model call
 // and no dependency on the Mission Control app being installed. The app adds
 // cross-chat history on top (see `pages/MissionControlPage.tsx`); it is not
@@ -26,34 +26,33 @@ import {
 	UserSharingIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
 import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
-} from "@ryu/ui/components/collapsible";
+} from "@ryu/ui/components/collapsible.tsx";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
 import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
-} from "@ryu/ui/components/tooltip";
+} from "@ryu/ui/components/tooltip.tsx";
 import { formatCount } from "@ryu/ui/lib/number-format.ts";
-import { cn } from "@ryu/ui/lib/utils";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { useMemo, useState } from "react";
 import {
 	buildMissionDigest,
 	type MissionCommand,
-	type MissionFileTouch,
 	type MissionStreamMessage,
 	type MissionTodo,
 	type MissionTurn,
 	type MissionTurnStatus,
 } from "@/src/lib/mission-control/turn-groups.ts";
+import { FileRow } from "./MissionControlPanel-file-row.tsx";
 
-const STATUS_META: Record<
-	MissionTurnStatus,
-	{ className: string; icon: typeof CheckmarkCircle02Icon; label: string }
-> = {
+const STATUS_META = {
 	ok: {
 		className: "text-status-success",
 		icon: CheckmarkCircle02Icon,
@@ -69,21 +68,12 @@ const STATUS_META: Record<
 		icon: Loading03Icon,
 		label: "Still working",
 	},
-};
+} satisfies Record<
+	MissionTurnStatus,
+	{ className: string; icon: typeof CheckmarkCircle02Icon; label: string }
+>;
 
-const TOUCH_META: Record<
-	MissionFileTouch["kind"],
-	{ className: string; label: string }
-> = {
-	create: {
-		className: "text-status-success",
-		label: "new",
-	},
-	edit: { className: "text-status-warning", label: "edit" },
-	read: { className: "text-muted-foreground", label: "read" },
-};
-
-/** Chips beyond this are collapsed into a "+N" count — a turn that grepped
+/** Chips beyond this are collapsed into a "+N" count: a turn that grepped
  *  thirty times should read as one line, not thirty. */
 const MAX_CHIPS = 4;
 
@@ -93,9 +83,7 @@ function StatRow({ label, value }: { label: string; value: number }) {
 			<span className="font-medium text-sm tabular-nums">
 				{formatCount(value)}
 			</span>
-			<span className="text-[10px] text-muted-foreground uppercase tracking-wide">
-				{label}
-			</span>
+			<span className="text-detail text-muted-foreground">{label}</span>
 		</div>
 	);
 }
@@ -118,16 +106,16 @@ function ChipList({
 		<div className="flex flex-wrap items-center gap-1">
 			<Tooltip>
 				<TooltipTrigger
-					className="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+					className="flex size-4 shrink-0 items-center justify-center"
 					render={<span />}
 				>
 					<HugeiconsIcon className="size-3.5" icon={icon} />
 				</TooltipTrigger>
-				<TooltipContent className="text-xs">{title}</TooltipContent>
+				<TooltipContent>{title}</TooltipContent>
 			</Tooltip>
 			{shown.map((item) => (
 				<span
-					className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+					className="max-w-full truncate rounded-lg bg-muted px-1.5 py-0.5 text-muted-foreground text-xs"
 					key={item}
 					title={item}
 				>
@@ -135,31 +123,7 @@ function ChipList({
 				</span>
 			))}
 			{hidden > 0 && (
-				<span className="text-[11px] text-muted-foreground">+{hidden}</span>
-			)}
-		</div>
-	);
-}
-
-function FileRow({ touch }: { touch: MissionFileTouch }) {
-	const meta = TOUCH_META[touch.kind];
-	return (
-		<div className="flex items-center gap-2 py-0.5">
-			<span
-				className={cn(
-					"w-8 shrink-0 text-[10px] uppercase tracking-wide",
-					meta.className
-				)}
-			>
-				{meta.label}
-			</span>
-			<span className="min-w-0 flex-1 truncate text-xs" title={touch.path}>
-				{touch.path}
-			</span>
-			{touch.count > 1 && (
-				<span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-					×{formatCount(touch.count) ?? "—"}
-				</span>
+				<span className="text-muted-foreground text-xs">+{hidden}</span>
 			)}
 		</div>
 	);
@@ -176,7 +140,7 @@ function CommandRow({ command }: { command: MissionCommand }) {
 				icon={CodeIcon}
 			/>
 			<code
-				className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+				className="min-w-0 flex-1 truncate font-mono text-muted-foreground text-xs"
 				title={command.description ?? command.command}
 			>
 				{command.command}
@@ -185,8 +149,8 @@ function CommandRow({ command }: { command: MissionCommand }) {
 	);
 }
 
-/** A labelled prose block. `Why` is the load-bearing one — it is the whole
- *  reason this panel exists — so it gets the accent rule, not a muted aside. */
+/** A labelled prose block. `Why` is the load-bearing one (it is the whole
+ *  reason this panel exists), so it gets the accent rule, not a muted aside. */
 function ProseBlock({
 	accent,
 	body,
@@ -200,13 +164,13 @@ function ProseBlock({
 		return null;
 	}
 	return (
-		<div
-			className={cn(
-				"border-l-2 pl-2.5",
-				accent ? "border-primary/40" : "border-border"
-			)}
-		>
-			<div className="text-[10px] text-muted-foreground uppercase tracking-wide">
+		<div>
+			<div
+				className={cn(
+					"text-xs",
+					accent ? "font-medium text-foreground" : "text-muted-foreground"
+				)}
+			>
 				{label}
 			</div>
 			<p className="whitespace-pre-wrap text-xs leading-relaxed">{body}</p>
@@ -215,6 +179,7 @@ function ProseBlock({
 }
 
 function TurnCard({ turn }: { turn: MissionTurn }) {
+	const tl = useLiteralMessages();
 	const [open, setOpen] = useState(false);
 	const status = STATUS_META[turn.status];
 	const hasDetail =
@@ -226,7 +191,7 @@ function TurnCard({ turn }: { turn: MissionTurn }) {
 		turn.thinking.length > 0;
 
 	return (
-		<div className="rounded-lg border border-border/60 bg-card/40 p-2.5">
+		<div className="rounded-lg border border-border bg-card/40 p-2.5">
 			<div className="flex items-start gap-2">
 				<Tooltip>
 					<TooltipTrigger
@@ -238,11 +203,11 @@ function TurnCard({ turn }: { turn: MissionTurn }) {
 							icon={status.icon}
 						/>
 					</TooltipTrigger>
-					<TooltipContent className="text-xs">{status.label}</TooltipContent>
+					<TooltipContent>{status.label}</TooltipContent>
 				</Tooltip>
 				<div className="min-w-0 flex-1">
 					<div className="flex items-baseline gap-1.5">
-						<span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+						<span className="shrink-0 text-muted-foreground text-xs tabular-nums">
 							{turn.index}
 						</span>
 						<span className="min-w-0 flex-1 font-medium text-xs">
@@ -250,7 +215,7 @@ function TurnCard({ turn }: { turn: MissionTurn }) {
 						</span>
 					</div>
 					{turn.request.length > 0 && (
-						<p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+						<p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs">
 							{turn.request}
 						</p>
 					)}
@@ -265,16 +230,20 @@ function TurnCard({ turn }: { turn: MissionTurn }) {
 			{hasDetail && (
 				<Collapsible onOpenChange={setOpen} open={open}>
 					<CollapsibleTrigger
-						className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+						appearance="mission-summary"
+						className="mt-2 flex items-center"
 						render={<button type="button" />}
 					>
-						<HugeiconsIcon
-							className={cn("size-3 transition-transform", open && "rotate-90")}
+						<DirectionalIcon
+							className={cn(
+								"size-3.5 transition-transform",
+								open && "rotate-90 rtl:-rotate-90"
+							)}
 							icon={ArrowRight01Icon}
 						/>
-						{open ? "Hide" : "Show"} what it touched
+						{open ? tl("Hide what it touched") : tl("Show what it touched")}
 					</CollapsibleTrigger>
-					<CollapsibleContent className="mt-1.5 space-y-1.5">
+					<CollapsibleContent className="mt-1.5" spacing="mission-events">
 						{turn.thinking.length > 0 && (
 							<ProseBlock body={turn.thinking} label="Reasoning" />
 						)}
@@ -310,14 +279,14 @@ function TodoSection({ todos }: { todos: MissionTodo[] }) {
 		return null;
 	}
 	return (
-		<div className="rounded-lg border border-border/60 bg-card/40 p-2.5">
+		<div className="rounded-lg border border-border bg-card/40 p-2.5">
 			<div className="mb-1.5 flex items-center gap-1.5">
 				<HugeiconsIcon
 					className="size-3.5 text-muted-foreground"
 					icon={SparklesIcon}
 				/>
 				<span className="font-medium text-xs">Still to do</span>
-				<Badge className="ml-auto text-[10px]" variant="secondary">
+				<Badge className="ms-auto" size="compact" variant="secondary">
 					{todos.length}
 				</Badge>
 			</div>
@@ -328,7 +297,7 @@ function TodoSection({ todos }: { todos: MissionTodo[] }) {
 							aria-hidden="true"
 							className={cn(
 								"mt-1.5 size-1.5 shrink-0 rounded-full",
-								todo.status === "in_progress" ? "bg-primary" : "bg-border"
+								todo.status === "in_progress" ? "bg-primary" : "bg-track"
 							)}
 						/>
 						<span className="min-w-0 flex-1">{todo.content}</span>
@@ -347,7 +316,7 @@ function TodoSection({ todos }: { todos: MissionTodo[] }) {
 export function MissionControlPanel({
 	messages,
 }: {
-	/** The conversation's message stream. Undefined outside a chat — the tab is
+	/** The conversation's message stream. Undefined outside a chat: the tab is
 	 *  also reachable from the dock's "+" menu, where there may be none. */
 	messages?: MissionStreamMessage[];
 }) {
@@ -373,7 +342,7 @@ export function MissionControlPanel({
 
 	return (
 		<div className="flex h-full flex-col overflow-hidden">
-			<div className="grid shrink-0 grid-cols-4 gap-2 border-border/60 border-b px-3 py-2.5">
+			<div className="grid shrink-0 grid-cols-4 gap-2 border-border border-b px-3 py-2.5">
 				<StatRow label="Turns" value={digest.totals.turns} />
 				<StatRow label="Files" value={digest.totals.writes} />
 				<StatRow label="Commands" value={digest.totals.commands} />

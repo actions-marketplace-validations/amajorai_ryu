@@ -1,34 +1,45 @@
-import { ONBOARDING_CONTENT_DELAY_MS } from "@ryu/blocks/desktop/onboarding";
-import { Logo as GhostOrb } from "@ryu/ui/components/logo";
-import { PageHeader } from "@ryu/ui/components/page-header";
-import { StaggerReveal } from "@ryu/ui/components/stagger-reveal";
+import {
+	OnboardingShell,
+	type OnboardingShellLayout,
+	type OnboardingShellWidth,
+} from "@ryu/blocks/desktop/onboarding-shell.tsx";
 import type { ReactNode } from "react";
+import { RyuOnboardingAvatar } from "./RyuOnboardingPersona.tsx";
 
+/**
+ * The desktop onboarding step frame. Every desktop-only step renders through
+ * it, so it shares the block steps' `OnboardingShell`: the persona mark, one
+ * centered header and a single fade per step.
+ */
 export function ActivationStepShell({
 	children,
+	layout,
+	preview,
+	stepKey,
 	subtitle,
 	title,
+	width = "form",
 }: {
 	children: ReactNode;
-	subtitle: string;
-	title: string;
+	layout?: OnboardingShellLayout;
+	/** The live preview pane beside the step, on a wide window. */
+	preview?: ReactNode;
+	stepKey?: string;
+	subtitle?: ReactNode;
+	title: ReactNode;
+	width?: OnboardingShellWidth;
 }) {
 	return (
-		<div className="scroll-fade h-full w-full overflow-y-auto">
-			<div
-				className="flex min-h-full w-full flex-col items-center justify-center gap-8 p-8"
-				data-tauri-drag-region="true"
-			>
-				<StaggerReveal>
-					<div className="shrink-0">
-						<GhostOrb size="50px" variant="outline" />
-					</div>
-					<PageHeader stagger={false} subtitle={subtitle} title={title} />
-				</StaggerReveal>
-				<StaggerReveal startDelay={ONBOARDING_CONTENT_DELAY_MS} wrap>
-					{children}
-				</StaggerReveal>
-			</div>
-		</div>
+		<OnboardingShell
+			avatar={<RyuOnboardingAvatar size={48} />}
+			layout={layout}
+			preview={preview}
+			stepKey={stepKey}
+			subtitle={subtitle}
+			title={title}
+			width={width}
+		>
+			{children}
+		</OnboardingShell>
 	);
 }

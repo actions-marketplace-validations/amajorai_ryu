@@ -2,13 +2,18 @@
 // carries the accessible average as an aria-label (rounded to one decimal) and an
 // optional review count; the interactive StarRatingInput exposes one labeled
 // button per star in a keyboard-accessible radiogroup. Static markup,
-// no DOM — the same idiom as the rest of the package.
+// no DOM, the same idiom as the rest of the package.
 
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StarRating, StarRatingInput } from "./star-rating.tsx";
 
 describe("StarRating", () => {
+	test("numeric sizes preserve the requested pixel dimensions for every star", () => {
+		const html = renderToStaticMarkup(<StarRating size={18} value={4} />);
+		expect(html.split("--marketplace-size:18px").length - 1).toBe(5);
+	});
+
 	test("without a count the aria-label omits the reviews clause", () => {
 		const html = renderToStaticMarkup(<StarRating value={4} />);
 		expect(html).toContain('aria-label="Rated 4 out of 5"');
@@ -36,6 +41,14 @@ describe("StarRating", () => {
 		// value 3.5 -> position 4 is a half star; the overlay uses fill-warning.
 		const html = renderToStaticMarkup(<StarRating value={3.5} />);
 		expect(html).toContain("fill-warning");
+	});
+
+	test("the half star fills the inline-start half under RTL", () => {
+		// LTR clips away the right half; the rtl: variant clips the left half
+		// instead, so a 3.5 average still fills toward the reading start.
+		const html = renderToStaticMarkup(<StarRating value={3.5} />);
+		expect(html).toContain("[clip-path:inset(0_50%_0_0)]");
+		expect(html).toContain("rtl:[clip-path:inset(0_0_0_50%)]");
 	});
 
 	test("role=img marks the whole widget as a single graphic", () => {

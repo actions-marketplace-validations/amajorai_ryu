@@ -5,7 +5,7 @@
 // deeply hook-coupled master-detail surface (infinite scroll, @pierre/trees file
 // browser, app Markdown) so its orchestration stays in the app; this block
 // extracts the genuinely presentational pieces that BOTH the real section and the
-// storyboard render — the skill master-list row and the install/active status
+// storyboard render, the skill master-list row and the install/active status
 // affordance.
 
 import {
@@ -43,14 +43,17 @@ export function SkillListRow({
 }) {
 	return (
 		<button
-			className={`w-full rounded-md px-3 py-2 text-left transition-colors ${
+			className={`w-full rounded-md px-3 py-2 text-start transition-colors ${
 				selected ? "bg-accent" : "hover:bg-accent/50"
 			}`}
 			onClick={onSelect}
 			type="button"
 		>
 			<div className="flex items-center gap-1.5">
-				<span className="flex-1 truncate font-medium text-sm">
+				<span
+					className="flex-1 truncate font-medium text-sm"
+					title={skill.name}
+				>
 					{skill.name}
 				</span>
 				{skill.installed ? (
@@ -67,7 +70,12 @@ export function SkillListRow({
 					)
 				) : null}
 			</div>
-			<p className="truncate text-muted-foreground text-xs">{skill.source}</p>
+			<p
+				className="truncate text-muted-foreground text-xs"
+				title={skill.source}
+			>
+				{skill.source}
+			</p>
 			{skill.installsLabel ? (
 				<div className="mt-1 flex items-center gap-1 text-muted-foreground text-xs">
 					<HugeiconsIcon className="size-3" icon={Download01Icon} />
@@ -104,7 +112,7 @@ export function SkillInstallControl({
 	}
 	return (
 		<div className="flex shrink-0 items-center gap-3">
-			<Badge className="gap-1" variant="secondary">
+			<Badge variant="secondary">
 				<HugeiconsIcon
 					className="size-3.5 text-status-success"
 					icon={CheckmarkCircle02Icon}

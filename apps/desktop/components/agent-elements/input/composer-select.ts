@@ -9,7 +9,7 @@
 // to px-1.5/gap-1 so the controls read compact; the className overrides the
 // Button `size="sm"` defaults via the shared cn merge engine.
 export const COMPOSER_SELECT_TRIGGER =
-	"h-7 gap-1 rounded-md px-1.5 text-[12px] leading-4 text-muted-foreground";
+	"h-7 gap-1 rounded-lg px-1.5 text-muted-foreground text-xs leading-4";
 
 // The workspace strip pickers (project folder · git branch · worktree run mode)
 // sit in a connected footer bar BELOW the textarea (inside the composer card), so
@@ -17,7 +17,7 @@ export const COMPOSER_SELECT_TRIGGER =
 // the in-textarea chips (COMPOSER_SELECT_TRIGGER): the ghost Button supplies the
 // hover background, the label stays muted, and there's no dropdown chevron.
 export const WORKSPACE_SELECT_TRIGGER =
-	"h-7 gap-1.5 rounded-md px-1.5 font-medium text-[12px] text-foreground/90 leading-4 data-popup-open:bg-foreground/10";
+	"h-7 gap-1.5 rounded-lg px-1.5 font-medium text-foreground text-xs leading-4 data-popup-open:bg-muted";
 
 // The ONE width for every workspace picker menu body (folder · branch · run
 // mode), whether it is the inline picker's root menu, one of its submenus, or a
@@ -27,7 +27,7 @@ export const WORKSPACE_SELECT_TRIGGER =
 // so this floor is load-bearing: without it the menu would size itself to a
 // 28px-tall chip.
 //
-// Rows inside these menus carry no width class of their own — they take
+// Rows inside these menus carry no width class of their own, they take
 // `COMPOSER_SELECT_ITEM` (or the `DropdownMenuItem` primitive, which already
 // matches it), so the workspace pickers read identical to every other dropdown
 // in the app. There is deliberately no WORKSPACE_SELECT_ITEM/POPOVER/LABEL any
@@ -41,7 +41,7 @@ export const WORKSPACE_MENU_CONTENT = "min-w-[280px]";
 // plugin advertises its own composer control options, and one of those lists can
 // be a 36-entry model roster. `PopoverContent` sets no max-height of its own, so
 // every one of those rendered at full height and simply ran off the top of the
-// screen with nothing to scroll — the rows past the viewport edge were
+// screen with nothing to scroll, the rows past the viewport edge were
 // unreachable, not merely awkward.
 //
 // A popover that brings its OWN scroller (the model picker, whose search field
@@ -53,4 +53,4 @@ export const COMPOSER_SELECT_POPOVER =
 // Matches the standard dropdown menu item padding (px-1.5 py-1 / gap-1.5) so the
 // composer pickers read identical to every other dropdown in the app.
 export const COMPOSER_SELECT_ITEM =
-	"h-auto w-full items-center justify-start gap-1.5 rounded-2xl px-1.5 py-1 text-left text-sm font-medium";
+	"h-auto w-full items-center justify-start gap-1.5 rounded-2xl px-1.5 py-1 text-start text-sm font-medium";

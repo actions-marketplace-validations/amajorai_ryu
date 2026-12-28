@@ -8,7 +8,10 @@
 // shows before acting, so a wrong guess is one Tab away from correction).
 //
 // This module is PURE and dependency-free so both the new-tab page and the
-// background omnibox handler can share exactly one source of truth.
+// background omnibox handler can share exactly one source of truth. Labels
+// are worded through the caller's `tl`, so each surface translates them.
+
+import type { LiteralMessage } from "@ryu/i18n";
 
 export type SearchEngineId = "google" | "duckduckgo" | "bing";
 
@@ -18,7 +21,7 @@ export interface SearchEngine {
 	label: string;
 }
 
-export const SEARCH_ENGINES: Record<SearchEngineId, SearchEngine> = {
+export const SEARCH_ENGINES = {
 	google: {
 		id: "google",
 		label: "Google",
@@ -34,16 +37,34 @@ export const SEARCH_ENGINES: Record<SearchEngineId, SearchEngine> = {
 		label: "Bing",
 		buildUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
 	},
-};
+} satisfies Record<SearchEngineId, SearchEngine>;
 
 export const DEFAULT_ENGINE: SearchEngineId = "google";
 
 // "Bangs": !keyword routes the rest of the query straight to a destination.
 // Each entry takes the query (may be empty) and returns a URL.
-export const BANGS: Record<
-	string,
-	{ build: (q: string) => string; label: string }
-> = {
+export interface BangDestination {
+	build: (query: string) => string;
+	label: string;
+}
+
+/** Built-in destinations plus the same authored extension-key port. */
+export interface BangRegistry {
+	a: BangDestination;
+	b: BangDestination;
+	ddg: BangDestination;
+	g: BangDestination;
+	gh: BangDestination;
+	maps: BangDestination;
+	mdn: BangDestination;
+	npm: BangDestination;
+	so: BangDestination;
+	w: BangDestination;
+	yt: BangDestination;
+	[keyword: string]: BangDestination;
+}
+
+export const BANGS: BangRegistry = {
 	g: { label: "Google", build: (q) => SEARCH_ENGINES.google.buildUrl(q) },
 	ddg: {
 		label: "DuckDuckGo",
@@ -285,7 +306,7 @@ export function looksLikeUrl(input: string): boolean {
 		return false;
 	}
 
-	const host = s.split(HOST_SPLIT_RE)[0];
+	const host = s.split(HOST_SPLIT_RE)[0] ?? "";
 	return COMMON_TLDS.has(lastLabelTld(host));
 }
 
@@ -301,7 +322,7 @@ export function looksLikeQuestion(input: string): boolean {
 	return s.split(WHITESPACE_SPLIT_RE).length >= 6;
 }
 
-function navigateIntent(input: string): SmartIntent {
+function navigateIntent(input: string, tl: LiteralMessage): SmartIntent {
 	const url = normalizeUrl(input.trim());
 	let host = input.trim();
 	try {
@@ -309,22 +330,26 @@ function navigateIntent(input: string): SmartIntent {
 	} catch {
 		// keep raw input as the label host
 	}
-	return { kind: "navigate", url, label: `Go to ${host}` };
+	return { kind: "navigate", url, label: tl("Go to {host}", { host }) };
 }
 
-function searchIntent(query: string, engineId: SearchEngineId): SmartIntent {
+function searchIntent(
+	query: string,
+	engineId: SearchEngineId,
+	tl: LiteralMessage
+): SmartIntent {
 	const engine = SEARCH_ENGINES[engineId];
 	return {
 		kind: "search",
 		engine: engineId,
 		query,
 		url: engine.buildUrl(query),
-		label: `Search ${engine.label}`,
+		label: tl("Search {engine}", { engine: engine.label }),
 	};
 }
 
-function aiIntent(prompt: string): SmartIntent {
-	return { kind: "ai", prompt, label: "Ask Ryu" };
+function aiIntent(prompt: string, tl: LiteralMessage): SmartIntent {
+	return { kind: "ai", prompt, label: tl("Ask Ryu") };
 }
 
 /**
@@ -333,43 +358,51 @@ function aiIntent(prompt: string): SmartIntent {
  */
 export function route(
 	raw: string,
+	tl: LiteralMessage,
 	engineId: SearchEngineId = DEFAULT_ENGINE
 ): RouteResult {
 	const input = raw.trim();
 
 	if (input.length === 0) {
-		return { primary: aiIntent(""), alternatives: [] };
+		return { primary: aiIntent("", tl), alternatives: [] };
 	}
 
 	// Explicit overrides win and do not offer a cycle.
 	if (input.startsWith("/")) {
-		const [name, ...rest] = input.slice(1).split(WHITESPACE_SPLIT_RE);
+		const [name = "", ...rest] = input.slice(1).split(WHITESPACE_SPLIT_RE);
 		return {
 			primary: {
 				kind: "skill",
 				name,
 				rest: rest.join(" "),
-				label: name ? `Run /${name}` : "Pick a skill",
+				label: name ? tl("Run /{name}", { name }) : tl("Pick a skill"),
 			},
 			alternatives: [],
 		};
 	}
 	if (input.startsWith("@")) {
-		const targets = [...input.matchAll(MENTION_RE)].map((m) => m[1]);
+		const targets = [...input.matchAll(MENTION_RE)].flatMap((m) =>
+			m[1] ? [m[1]] : []
+		);
 		return {
 			primary: {
 				kind: "mention",
 				targets,
 				rest: input,
-				label: `Ask Ryu with ${targets.map((t) => `@${t}`).join(" ")}`,
+				label: tl("Ask Ryu with {mentions}", {
+					mentions: targets.map((t) => `@${t}`).join(" "),
+				}),
 			},
 			alternatives: [],
 		};
 	}
 	if (input.startsWith("!")) {
-		const [bang, ...rest] = input.slice(1).split(WHITESPACE_SPLIT_RE);
+		const [bang = "", ...rest] = input.slice(1).split(WHITESPACE_SPLIT_RE);
 		const query = rest.join(" ");
-		const entry = BANGS[bang?.toLowerCase()];
+		const key = bang.toLowerCase();
+		// Own keys only: `!constructor` / `!__proto__` would otherwise resolve to
+		// inherited Object members that have no `build`.
+		const entry = Object.hasOwn(BANGS, key) ? BANGS[key] : undefined;
 		if (entry) {
 			return {
 				primary: {
@@ -384,32 +417,32 @@ export function route(
 		}
 		// Unknown bang: treat the whole thing as a search.
 		return {
-			primary: searchIntent(input.slice(1), engineId),
+			primary: searchIntent(input.slice(1), engineId, tl),
 			alternatives: [],
 		};
 	}
 	if (input.startsWith("?")) {
 		return {
-			primary: searchIntent(input.slice(1).trim(), engineId),
-			alternatives: [aiIntent(input.slice(1).trim())],
+			primary: searchIntent(input.slice(1).trim(), engineId, tl),
+			alternatives: [aiIntent(input.slice(1).trim(), tl)],
 		};
 	}
 
 	// Implicit routing with a visible, cyclable fallback chain.
 	if (looksLikeUrl(input)) {
 		return {
-			primary: navigateIntent(input),
-			alternatives: [searchIntent(input, engineId), aiIntent(input)],
+			primary: navigateIntent(input, tl),
+			alternatives: [searchIntent(input, engineId, tl), aiIntent(input, tl)],
 		};
 	}
 	if (looksLikeQuestion(input)) {
 		return {
-			primary: aiIntent(input),
-			alternatives: [searchIntent(input, engineId)],
+			primary: aiIntent(input, tl),
+			alternatives: [searchIntent(input, engineId, tl)],
 		};
 	}
 	return {
-		primary: searchIntent(input, engineId),
-		alternatives: [aiIntent(input)],
+		primary: searchIntent(input, engineId, tl),
+		alternatives: [aiIntent(input, tl)],
 	};
 }

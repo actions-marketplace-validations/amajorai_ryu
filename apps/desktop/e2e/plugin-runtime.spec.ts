@@ -1,3 +1,4 @@
+import type { HostAgentSummary } from "@ryu/app-host/rpc";
 // REAL BROWSER SECURITY CERTIFICATE for the third-party plugin runtime (#446).
 //
 // Runs in real Chromium (Playwright). This is the ONLY test that can prove the
@@ -11,12 +12,12 @@
 //
 // The harness (`e2e/harness/`) mounts the REAL `<ExtensionHost>` with the REAL
 // `thirdPartyPluginSrcdoc` bootstrap and the REAL capability-gated `dispatchRpc`
-// services — no reimplementation of the boundary.
+// services, no reimplementation of the boundary.
 //
 // ⚠️ EXECUTION: headless Chromium cannot launch in the authoring sandbox, so this
 // spec is authored + typechecked here (`bunx playwright test --list`) and RUN GREEN
 // in CI by the `plugin-runtime-cert` job. The runtime it certifies is now
-// unconditional — there is no opt-in flag left in front of it — so this job is the
+// unconditional (there is no opt-in flag left in front of it) so this job is the
 // only thing standing between a boundary regression and every user.
 
 import { expect, test } from "@playwright/test";
@@ -28,7 +29,7 @@ const OWN_ROUTE = `/plugin/${encodeURIComponent(PLUGIN_ID)}`;
 interface HostEvent {
 	accepted?: boolean;
 	claim?: { path: string; title: string };
-	returned?: Record<string, unknown>[];
+	returned?: HostAgentSummary[];
 	type: "connected" | "listAgents" | "registerRoute";
 }
 
@@ -121,7 +122,7 @@ async function mount(
 }
 
 test.describe("plugin runtime — REAL browser security certificate", () => {
-	// (a) EGRESS BLOCKED — the non-fakeable one.
+	// (a) EGRESS BLOCKED: the non-fakeable one.
 	test("(a) CSP blocks all network egress from the plugin frame", async ({
 		page,
 	}) => {
@@ -141,6 +142,7 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 
 		const errorBox = page
 			.frameLocator("#host-root iframe")
+			.frameLocator("#ryu-app-frame")
 			.locator("#ryu-plugin-error");
 		// PRIMARY signal: the bundle's own fetch was rejected by CSP.
 		await expect(errorBox).toContainText("EGRESS-BLOCKED");
@@ -149,7 +151,7 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 		expect(evilRequests).toHaveLength(0);
 	});
 
-	// (b) PARENT DOM BLOCKED — the other non-fakeable one.
+	// (b) PARENT DOM BLOCKED, the other non-fakeable one.
 	test("(b) null origin blocks window.parent.document", async ({ page }) => {
 		await bootHarness(page);
 		await mount(page, {
@@ -160,6 +162,7 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 
 		const errorBox = page
 			.frameLocator("#host-root iframe")
+			.frameLocator("#ryu-app-frame")
 			.locator("#ryu-plugin-error");
 		await expect(errorBox).toContainText("PARENT-DOM-BLOCKED");
 		await expect(errorBox).not.toContainText("PARENT-DOM-REACHED");
@@ -180,6 +183,7 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 		// The plugin root gets the projection → activate() ran (new Function worked).
 		const root = page
 			.frameLocator("#host-root iframe")
+			.frameLocator("#ryu-app-frame")
 			.locator("#ryu-plugin-root");
 		await expect(root).toContainText("LOADED:1");
 		const projected = await root.getAttribute("data-agents");
@@ -188,7 +192,7 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 		]);
 
 		// Host side observed the registerRoute claim (accepted, own surface) and the
-		// listAgents projection — never the secret.
+		// listAgents projection, never the secret.
 		await expect
 			.poll(() => page.evaluate(() => window.__ryuCert.hostLog))
 			.toEqual(
@@ -220,12 +224,13 @@ test.describe("plugin runtime — REAL browser security certificate", () => {
 
 		const errorBox = page
 			.frameLocator("#host-root iframe")
+			.frameLocator("#ryu-app-frame")
 			.locator("#ryu-plugin-error");
 		await expect(errorBox).toContainText("listAgents-ERR");
 		await expect(errorBox).toContainText("Capability not granted");
 	});
 
-	// (e) SANDBOX ATTR — the iframe is exactly allow-scripts.
+	// (e) SANDBOX ATTR: the iframe is exactly allow-scripts.
 	test("(e) the iframe sandbox attribute is exactly 'allow-scripts'", async ({
 		page,
 	}) => {

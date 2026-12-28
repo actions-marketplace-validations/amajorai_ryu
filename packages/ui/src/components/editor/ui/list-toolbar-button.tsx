@@ -11,7 +11,7 @@ import {
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/editor/ui/dropdown-menu.tsx";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { List, ListOrdered, ListTodoIcon } from "lucide-react";
 import { useEditorRef, useEditorSelector } from "platejs/react";
 import { type ComponentProps, useState } from "react";
@@ -135,7 +135,7 @@ export function NumberedListToolbarButton() {
 				<DropdownMenuContent align="start" alignOffset={-32}>
 					<DropdownMenuGroup>
 						<DropdownMenuItem
-							onSelect={() =>
+							onClick={() =>
 								toggleList(editor, {
 									listStyleType: ListStyleType.Decimal,
 								})
@@ -144,7 +144,7 @@ export function NumberedListToolbarButton() {
 							Decimal (1, 2, 3)
 						</DropdownMenuItem>
 						<DropdownMenuItem
-							onSelect={() =>
+							onClick={() =>
 								toggleList(editor, {
 									listStyleType: ListStyleType.LowerAlpha,
 								})
@@ -153,7 +153,7 @@ export function NumberedListToolbarButton() {
 							Lower Alpha (a, b, c)
 						</DropdownMenuItem>
 						<DropdownMenuItem
-							onSelect={() =>
+							onClick={() =>
 								toggleList(editor, {
 									listStyleType: ListStyleType.UpperAlpha,
 								})
@@ -162,7 +162,7 @@ export function NumberedListToolbarButton() {
 							Upper Alpha (A, B, C)
 						</DropdownMenuItem>
 						<DropdownMenuItem
-							onSelect={() =>
+							onClick={() =>
 								toggleList(editor, {
 									listStyleType: ListStyleType.LowerRoman,
 								})
@@ -171,7 +171,7 @@ export function NumberedListToolbarButton() {
 							Lower Roman (i, ii, iii)
 						</DropdownMenuItem>
 						<DropdownMenuItem
-							onSelect={() =>
+							onClick={() =>
 								toggleList(editor, {
 									listStyleType: ListStyleType.UpperRoman,
 								})

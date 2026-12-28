@@ -1,4 +1,7 @@
-import { toast } from "@ryu/ui/components/sileo";
+import { translate as tl } from "@ryu/i18n/core";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { z } from "zod";
+import { formatLocalDateTime } from "./locale-format.ts";
 
 /** Minimal message shape accepted by the transcript formatter. */
 export interface TranscriptMessage {
@@ -27,33 +30,29 @@ export interface MarkdownTranscriptOptions extends TranscriptOptions {
 	title?: string;
 }
 
+// Only the text-part projection is consumed by the clipboard formatter. Other
+// native SDK parts remain untouched and are omitted from the transcript.
+const transcriptTextPartSchema = z.object({
+	type: z.literal("text"),
+	text: z.string(),
+});
 function textFromMessage(message: TranscriptMessage): string {
 	if (Array.isArray(message.parts) && message.parts.length > 0) {
 		return message.parts
-			.filter(
-				(part): part is { type: string; text?: string } =>
-					typeof part === "object" &&
-					part !== null &&
-					(part as { type?: string }).type === "text" &&
-					typeof (part as { text?: string }).text === "string"
-			)
-			.map((part) => part.text ?? "")
+			.flatMap((part) => {
+				const parsed = transcriptTextPartSchema.safeParse(part);
+				return parsed.success ? [parsed.data.text] : [];
+			})
 			.join("\n\n")
 			.trim();
 	}
-	return typeof message.content === "string" ? message.content.trim() : "";
+	const content = z.string().safeParse(message.content);
+	return content.success ? content.data.trim() : "";
 }
 
+/** The turn's date and time in the UI language ("Jul 27, 2026, 12:33 PM"). */
 function formatTimestampForTranscript(date: Date): string {
-	const day = date.getDate();
-	const month = date.getMonth() + 1;
-	const year = date.getFullYear();
-	const hours = date.getHours();
-	const minutes = date.getMinutes();
-	const ampm = hours >= 12 ? "pm" : "am";
-	const displayHours = hours % 12 || 12;
-	const displayMinutes = minutes.toString().padStart(2, "0");
-	return `${day}/${month}/${year}, ${displayHours}:${displayMinutes} ${ampm}`;
+	return formatLocalDateTime(date);
 }
 
 function getAuthorLabel(
@@ -61,7 +60,7 @@ function getAuthorLabel(
 	defaultUserName?: string
 ): string {
 	if (message.role === "assistant") {
-		return "Assistant";
+		return tl("Assistant");
 	}
 	if (message.role === "user") {
 		const author = message.metadata?.author;
@@ -69,7 +68,7 @@ function getAuthorLabel(
 		if (name) {
 			return name;
 		}
-		return defaultUserName || "User";
+		return defaultUserName || tl("User");
 	}
 	return message.role.charAt(0).toUpperCase() + message.role.slice(1);
 }
@@ -149,7 +148,7 @@ export async function copyChatTranscript(
 	options?: TranscriptOptions
 ): Promise<void> {
 	try {
-		const messages = typeof source === "function" ? await source() : source;
+		const messages = Array.isArray(source) ? source : await source();
 		const transcript = formatChatTranscript(messages, options);
 		if (!transcript) {
 			toast.info("Nothing to copy");
@@ -168,7 +167,7 @@ export async function copyChatTranscriptAsMarkdown(
 	options?: MarkdownTranscriptOptions
 ): Promise<void> {
 	try {
-		const messages = typeof source === "function" ? await source() : source;
+		const messages = Array.isArray(source) ? source : await source();
 		const transcript = formatChatTranscriptAsMarkdown(messages, options);
 		if (!transcript) {
 			toast.info("Nothing to copy");

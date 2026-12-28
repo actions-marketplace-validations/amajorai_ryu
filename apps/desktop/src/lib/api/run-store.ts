@@ -1,5 +1,11 @@
+import type { LiteralMessage } from "@ryu/i18n/react";
 import type { RunSummary } from "@/src/hooks/useRuns.ts";
 import { abortableDelay } from "../abortable-delay.ts";
+import {
+	resolveNotificationSender,
+	showOsNotification,
+} from "../notifications/os-notify.ts";
+import { playSound } from "../sounds/play-sound.ts";
 import type { ApiTarget } from "./client.ts";
 import { type RunStreamFrame, streamRuns } from "./runStream.ts";
 
@@ -10,6 +16,8 @@ interface RunFeed {
 	loaded: boolean;
 	runs: RunSummary[];
 	statuses: Map<string, string>;
+	/** The latest run-list subscriber's translator, for OS notification titles. */
+	tl: LiteralMessage | null;
 }
 const feeds = new Map<string, RunFeed>();
 const EMPTY_RUNS: RunSummary[] = [];
@@ -49,22 +57,36 @@ function receive(feed: RunFeed, frame: RunStreamFrame) {
 		const status = run.run_status ?? "";
 		if (
 			feed.listeners.size > 0 &&
+			feed.tl &&
 			feed.statuses.get(run.id) === "running" &&
 			(status === "completed" || status === "failed")
 		) {
-			fireRunNotification(run, status, () => !feed.controller.signal.aborted);
+			// The cue sits beside the banner, not inside it, so turning OS banners
+			// off keeps the sound. `run:<id>` dedupes against the foreground chat.
+			playSound(status === "completed" ? "run-complete" : "run-failed", {
+				key: `run:${run.id}`,
+				source: "stream",
+			});
+			fireRunNotification(
+				run,
+				status,
+				() => !feed.controller.signal.aborted,
+				feed.tl
+			);
 		}
 		if (status) {
 			feed.statuses.set(run.id, status);
 		}
 	}
 	feed.loaded = true;
-	for (const listener of [...feed.frames]) {
+	const frameCallbacks = [...feed.frames];
+	for (const listener of frameCallbacks) {
 		if (feed.frames.has(listener)) {
 			listener(frame);
 		}
 	}
-	for (const listener of [...feed.listeners]) {
+	const changeCallbacks = [...feed.listeners];
+	for (const listener of changeCallbacks) {
 		if (feed.listeners.has(listener)) {
 			listener();
 		}
@@ -81,7 +103,8 @@ async function connect(feed: RunFeed, target: ApiTarget) {
 			);
 			backoff = 500;
 		} catch {
-			/* Retry while observed. */
+			// The loop below retries with backoff while observed, and the list
+			// keeps its last snapshot (or stays unloaded) meanwhile.
 		}
 		await abortableDelay(backoff, feed.controller.signal);
 		backoff = Math.min(backoff * 2, 10_000);
@@ -99,6 +122,7 @@ function acquire(target: ApiTarget) {
 			listeners: new Set(),
 			runs: EMPTY_RUNS,
 			statuses: new Map(),
+			tl: null,
 		};
 		feeds.set(scope, feed);
 	}
@@ -117,9 +141,11 @@ function release(scope: string, feed: RunFeed) {
 }
 export function subscribeRuns(
 	target: ApiTarget,
-	listener: () => void
+	listener: () => void,
+	tl: LiteralMessage
 ): () => void {
 	const { scope, feed, start } = acquire(target);
+	feed.tl = tl;
 	const notify = () => listener();
 	feed.listeners.add(notify);
 	if (start) {
@@ -159,45 +185,51 @@ export function subscribeRunFrames(
 function fireRunNotification(
 	run: RunSummary,
 	status: string,
-	isCurrent: () => boolean
+	isCurrent: () => boolean,
+	tl: LiteralMessage
 ) {
-	if (!("Notification" in window)) {
+	if (!isCurrent()) {
 		return;
 	}
-
-	const title = status === "completed" ? "Run completed" : "Run failed";
+	const completed = status === "completed";
 	const folder = run.folder_path?.split(PATH_SEPARATOR_RE).pop() ?? "";
 	const branch = run.branch ?? "";
 	const body = [
 		run.title,
-		folder && `folder: ${folder}`,
-		branch && `branch: ${branch}`,
+		folder && tl("folder: {folder}", { folder }),
+		branch && tl("branch: {branch}", { branch }),
 	]
 		.filter(Boolean)
 		.join(" · ");
 
-	const fire = () => {
-		if (!isCurrent()) {
-			return;
-		}
-		const n = new Notification(title, { body, tag: run.id });
-		n.onclick = () => {
-			window.focus();
-			window.dispatchEvent(
-				new CustomEvent("ryu:run-notification-click", {
-					detail: { runId: run.id },
-				})
-			);
-		};
-	};
-
-	if (Notification.permission === "granted") {
-		fire();
-	} else if (Notification.permission === "default") {
-		Notification.requestPermission().then((perm) => {
-			if (perm === "granted") {
-				fire();
+	resolveNotificationSender(run.agent_id)
+		.then((sender) => {
+			// Like other chat apps, a reply is announced by the agent that wrote
+			// it: its name is the title and its avatar the image. Unknown agents
+			// keep the run-centric titles.
+			let title: string;
+			if (sender) {
+				title = completed
+					? sender.name
+					: tl("{name} · Run failed", { name: sender.name });
+			} else {
+				title = completed ? tl("Run completed") : tl("Run failed");
 			}
-		});
-	}
+			return showOsNotification({
+				title,
+				body,
+				tag: run.id,
+				sender,
+				onClick: () => {
+					window.dispatchEvent(
+						new CustomEvent("ryu:run-notification-click", {
+							detail: { runId: run.id },
+						})
+					);
+				},
+			});
+		})
+		// The OS banner is an extra cue: the run's new status is already in the
+		// list, so a denied or failed banner loses nothing.
+		.catch(() => undefined);
 }

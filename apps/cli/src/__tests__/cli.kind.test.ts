@@ -1,9 +1,11 @@
+import { appResponseValueSchema } from "@ryuhq/core-client/app-request-json";
+import { z } from "zod";
 // Tests for the app-vs-plugin classification the `ryu` CLI exposes (cli/kind.ts)
 // and its two consumers, `ryu list` and `ryu catalog`.
 //
 // Two invariants are load-bearing here and each has a test that fails loudly if it
 // regresses: (1) the DEFAULT is "all", because both commands have always printed
-// apps and plugins together — narrowing the default would silently drop rows from
+// apps and plugins together, narrowing the default would silently drop rows from
 // scripts that predate `--kind`; (2) the predicate matches Core's `is_app` and the
 // desktop's split (explicit `type`, else a Companion runnable/kind), so a row is
 // labelled the same in the terminal as it is in the Store.
@@ -26,7 +28,23 @@ import { type CliIO, type CoreApi, UsageError } from "../cli/types.ts";
 
 // ── Fixtures + fakes ──────────────────────────────────────────────────────────
 
-function makeIo(): { io: CliIO; out: () => string; err: () => string } {
+interface CapturedCliIO {
+	err: () => string;
+	io: CliIO;
+	out: () => string;
+}
+interface ClassifiedCatalogFixture extends CatalogEntry {
+	type: "app" | "plugin";
+}
+const classifiedIdOutputFields = z.array(z.looseObject({ id: z.string() }));
+const classifiedIdOutputObservationSchema = z.custom<
+	z.infer<typeof classifiedIdOutputFields>
+>(
+	(value) =>
+		appResponseValueSchema.safeParse(value).success &&
+		classifiedIdOutputFields.safeParse(value).success
+);
+function makeIo(): CapturedCliIO {
 	let outBuf = "";
 	let errBuf = "";
 	return {
@@ -96,7 +114,7 @@ const baseEntry: CatalogEntry = {
 
 /** Catalog APP with Core's explicit `type` discriminator (the modern wire). Core
  *  does not declare `type` on core-client's CatalogEntry yet, so it is attached
- *  the same way the wire delivers it — as an extra field on the JSON object. */
+ *  the same way the wire delivers it, as an extra field on the JSON object. */
 const catalogApp = {
 	...baseEntry,
 	id: "whiteboard",
@@ -105,7 +123,7 @@ const catalogApp = {
 	kinds: ["companion"],
 	tags: ["draw"],
 	type: "app",
-} as CatalogEntry;
+} satisfies ClassifiedCatalogFixture;
 
 /** Catalog PLUGIN, also explicitly typed. */
 const catalogPlugin = {
@@ -116,7 +134,7 @@ const catalogPlugin = {
 	kinds: ["tool"],
 	tags: ["review"],
 	type: "plugin",
-} as CatalogEntry;
+} satisfies ClassifiedCatalogFixture;
 
 const sampleRecord: AppRecord = {
 	approvedGrants: [],
@@ -127,7 +145,7 @@ const sampleRecord: AppRecord = {
 	version: "1.0.0",
 };
 
-/** A CoreApi whose every method rejects — override just the one under test. */
+/** A CoreApi whose every method rejects, override just the one under test. */
 function stubApi(overrides: Partial<CoreApi> = {}): CoreApi {
 	const notCalled = () => Promise.reject(new Error("unexpected CoreApi call"));
 	return {
@@ -152,13 +170,13 @@ const bothEntries = () => Promise.resolve([catalogApp, catalogPlugin]);
 test("catalogEntryKind prefers Core's explicit type discriminator", () => {
 	expect(catalogEntryKind(catalogApp)).toBe("app");
 	expect(catalogEntryKind(catalogPlugin)).toBe("plugin");
-	// An explicit "plugin" wins even when the legacy kinds say companion — the
+	// An explicit "plugin" wins even when the legacy kinds say companion, the
 	// same precedence the desktop/marketplace helper applies.
 	const conflicted = {
 		...baseEntry,
 		kinds: ["companion"],
 		type: "plugin",
-	} as CatalogEntry;
+	} satisfies ClassifiedCatalogFixture;
 	expect(catalogEntryKind(conflicted)).toBe("plugin");
 });
 
@@ -235,7 +253,9 @@ test("list --kind app --json: the filter applies to the machine output too", asy
 		api: stubApi({ fetchApps: bothApps }),
 	});
 	expect(code).toBe(0);
-	const parsed = JSON.parse(cap.out()) as AppInfo[];
+	const parsed = classifiedIdOutputObservationSchema.parse(
+		JSON.parse(cap.out())
+	);
 	expect(parsed.map((a) => a.id)).toEqual(["whiteboard"]);
 });
 
@@ -293,7 +313,7 @@ test("search <query> --kind: the query and the kind filter compose", async () =>
 		api: stubApi({ fetchAppsCatalog: bothEntries }),
 	});
 	expect(code).toBe(0);
-	// "draw" matches the whiteboard's tag, but it is an app — so nothing survives.
+	// "draw" matches the whiteboard's tag, but it is an app, so nothing survives.
 	expect(cap.out()).toContain("No matching plugins.");
 });
 
@@ -304,7 +324,9 @@ test("catalog --kind app --json: filtered entries, unreshaped", async () => {
 		api: stubApi({ fetchAppsCatalog: bothEntries }),
 	});
 	expect(code).toBe(0);
-	const parsed = JSON.parse(cap.out()) as CatalogEntry[];
+	const parsed = classifiedIdOutputObservationSchema.parse(
+		JSON.parse(cap.out())
+	);
 	expect(parsed.map((e) => e.id)).toEqual(["whiteboard"]);
 });
 

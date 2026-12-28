@@ -1,0 +1,20 @@
+declare const styles: {
+	readonly asleep: string;
+	readonly awake: string;
+	readonly base: string;
+	readonly fill: string;
+	readonly handoff: string;
+	readonly led: string;
+	readonly lid: string;
+	readonly moon: string;
+	readonly node: string;
+	readonly result: string;
+	readonly root: string;
+	readonly rule: string;
+	readonly runA: string;
+	readonly runB: string;
+	readonly runC: string;
+	readonly screen: string;
+	readonly track: string;
+};
+export default styles;

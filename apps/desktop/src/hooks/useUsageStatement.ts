@@ -2,7 +2,7 @@
 //
 // The org's credit usage statement, from the control plane (lib/api/credits.ts).
 //
-// Plain state + manual refresh, NOT TanStack Query — the same reasoning as
+// Plain state + manual refresh, NOT TanStack Query, the same reasoning as
 // `useCreditsWallet`: this targets :3000 (session-authed) rather than the active
 // Core node, so it sits outside the node-scoped query cache every other hook in
 // this app shares. Using `useQuery` here would key a control-plane read against a
@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-	type CreditsError,
+	CreditsError,
 	fetchUsage,
 	type LedgerEntry,
 	type UsageFilters,
@@ -79,7 +79,14 @@ export function useUsageStatement(): UseUsageStatement {
 					!controller.signal.aborted &&
 					latestOrgId.current === requestOrgId
 				) {
-					setError(err as CreditsError);
+					setError(
+						err instanceof CreditsError
+							? err
+							: new CreditsError(
+									"unknown",
+									err instanceof Error ? err.message : "Could not load usage."
+								)
+					);
 				}
 			} finally {
 				if (
@@ -120,7 +127,14 @@ export function useUsageStatement(): UseUsageStatement {
 					!controller.signal.aborted &&
 					latestOrgId.current === requestOrgId
 				) {
-					setError(err as CreditsError);
+					setError(
+						err instanceof CreditsError
+							? err
+							: new CreditsError(
+									"unknown",
+									err instanceof Error ? err.message : "Could not load usage."
+								)
+					);
 				}
 			})
 			.finally(() => {

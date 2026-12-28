@@ -1,11 +1,11 @@
 "use client";
 
 import {
-	ArrowDownIcon,
-	ArrowLeftIcon,
-	ArrowRightIcon,
-} from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+	useDisplayCalendarText,
+	useDisplayToday,
+} from "@ryu/ui/components/calendar.tsx";
+import { CalendarChevron } from "@ryu/ui/components/calendar-chevron.tsx";
+import { useDirection } from "@ryu/ui/components/direction.tsx";
 import {
 	Button,
 	buttonVariants,
@@ -25,22 +25,36 @@ function Calendar({
 	showOutsideDays = true,
 	captionLayout = "label",
 	buttonVariant = "ghost",
-	locale,
-	formatters,
+	locale: localeProp,
+	labels: labelsProp,
+	formatters: formattersProp,
 	components,
 	...props
 }: ComponentProps<typeof DayPicker> & {
 	buttonVariant?: ComponentProps<typeof Button>["variant"];
 }) {
 	const defaultClassNames = getDefaultClassNames();
+	// The same display-language default the shared Calendar has: German names
+	// and a Monday-first week under a German display language, DayPicker's
+	// English otherwise, and a caller's own locale, labels or formatters win.
+	const { formatters, labels, locale } = useDisplayCalendarText({
+		formatters: formattersProp,
+		labels: labelsProp,
+		locale: localeProp,
+	});
+	// Today in the display time zone, not the computer's, as the shared Calendar.
+	const displayToday = useDisplayToday();
+	// DayPicker reads its own `dir` for ArrowLeft/ArrowRight and the month
+	// chevrons; the reading direction comes from the surrounding provider unless
+	// the caller names one.
+	const contextDirection = useDirection();
+	const dir = props.dir ?? contextDirection;
 
 	return (
 		<DayPicker
 			captionLayout={captionLayout}
 			className={cn(
 				"group/calendar bg-background in-data-[slot=card-content]:bg-transparent in-data-[slot=popover-content]:bg-transparent p-3 [--cell-radius:var(--radius-4xl)] [--cell-size:--spacing(8)]",
-				String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
-				String.raw`rtl:**:[.rdp-button\_previous>svg]:rotate-180`,
 				className
 			)}
 			classNames={{
@@ -143,38 +157,13 @@ function Calendar({
 						/>
 					);
 				},
-				Chevron: ({ className, orientation, ...props }) => {
-					if (orientation === "left") {
-						return (
-							<HugeiconsIcon
-								className={cn("size-4", className)}
-								icon={ArrowLeftIcon}
-								strokeWidth={2}
-								{...props}
-							/>
-						);
-					}
-
-					if (orientation === "right") {
-						return (
-							<HugeiconsIcon
-								className={cn("size-4", className)}
-								icon={ArrowRightIcon}
-								strokeWidth={2}
-								{...props}
-							/>
-						);
-					}
-
-					return (
-						<HugeiconsIcon
-							className={cn("size-4", className)}
-							icon={ArrowDownIcon}
-							strokeWidth={2}
-							{...props}
-						/>
-					);
-				},
+				Chevron: (chevronProps) => (
+					<CalendarChevron
+						dir={dir}
+						navLayout={props.navLayout}
+						{...chevronProps}
+					/>
+				),
 				DayButton: ({ ...props }) => (
 					<CalendarDayButton locale={locale} {...props} />
 				),
@@ -189,13 +178,18 @@ function Calendar({
 				},
 				...components,
 			}}
+			dir={dir}
 			formatters={{
 				formatMonthDropdown: (date) =>
 					date.toLocaleString(locale?.code, { month: "short" }),
 				...formatters,
 			}}
+			labels={labels}
 			locale={locale}
 			showOutsideDays={showOutsideDays}
+			// A caller's `timeZone` makes DayPicker own today in that zone, and a
+			// caller's own `today` (spread below) wins.
+			today={props.timeZone ? undefined : displayToday}
 			{...props}
 		/>
 	);
@@ -220,7 +214,7 @@ function CalendarDayButton({
 	return (
 		<Button
 			className={cn(
-				"relative isolate z-10 flex aspect-square size-auto w-full min-w-(--cell-size) flex-col gap-1 border-0 font-normal leading-none data-[range-end=true]:rounded-(--cell-radius) data-[range-middle=true]:rounded-none data-[range-start=true]:rounded-(--cell-radius) data-[range-start=true]:rounded-s-(--cell-radius) data-[range-end=true]:rounded-e-(--cell-radius) data-[range-end=true]:bg-primary data-[range-middle=true]:bg-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-middle=true]:text-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 group-data-[focused=true]/day:border-ring group-data-[focused=true]/day:ring-[3px] group-data-[focused=true]/day:ring-ring/50 dark:hover:text-foreground [&>span]:text-xs [&>span]:opacity-70",
+				"relative isolate z-10 flex aspect-square size-auto w-full min-w-(--cell-size) flex-col gap-1 border-0 font-normal leading-none data-[range-end=true]:rounded-(--cell-radius) data-[range-middle=true]:rounded-none data-[range-start=true]:rounded-(--cell-radius) data-[range-start=true]:rounded-s-(--cell-radius) data-[range-end=true]:rounded-e-(--cell-radius) data-[range-end=true]:bg-primary data-[range-middle=true]:bg-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-middle=true]:text-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 group-data-[focused=true]/day:border-ring group-data-[focused=true]/day:ring-3 group-data-[focused=true]/day:ring-ring dark:hover:text-foreground [&>span]:text-xs [&>span]:opacity-70",
 				defaultClassNames.day,
 				className
 			)}

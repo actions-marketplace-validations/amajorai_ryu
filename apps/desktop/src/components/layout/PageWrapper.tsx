@@ -2,6 +2,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils.ts";
 import { invokeWhenReady, isTauriReady } from "@/src/lib/tauri-ready.ts";
+import layoutStyles from "./PageWrapper.module.css";
 
 interface PageWrapperProps {
 	children: React.ReactNode;
@@ -37,6 +38,8 @@ export function PageWrapper({ children }: PageWrapperProps) {
 			invokeWhenReady("set_window_corner_radius", {
 				radius: effectiveRadius,
 			}).catch(() => {
+				// Cosmetic only: forget the value so the next style or size change
+				// retries the native corner radius.
 				previous = -1;
 			});
 		};
@@ -73,7 +76,8 @@ export function PageWrapper({ children }: PageWrapperProps) {
 					setEdgeToEdge(isMax || isFull);
 				}
 			} catch {
-				// ignore — non-Tauri/browser context
+				// Cosmetic only: a failed window query keeps the current corners, and
+				// the next resize event syncs again.
 			}
 		};
 
@@ -89,7 +93,7 @@ export function PageWrapper({ children }: PageWrapperProps) {
 			unlistenPromise
 				.then((unlisten) => unlisten())
 				.catch(() => {
-					// ignore — listener may already be gone
+					// ignore: listener may already be gone
 				});
 		};
 	}, []);
@@ -117,13 +121,13 @@ export function PageWrapper({ children }: PageWrapperProps) {
 	return (
 		<div
 			className={cn(
-				"relative flex h-screen w-full overflow-hidden bg-background backdrop-blur-xl",
+				"relative flex h-screen w-full overflow-hidden bg-background",
 				// Maximized/fullscreen sits flush against the screen edges, where a
 				// hairline would read as a stray line rather than a window edge, so
 				// the border rides with the rounded corners.
 				edgeToEdge
 					? "rounded-none"
-					: "rounded-[var(--ryu-window-radius-base,2rem)] border border-border/30"
+					: cn("border border-border", layoutStyles.authored1)
 			)}
 			data-ryu-window-root="true"
 			ref={rootRef}

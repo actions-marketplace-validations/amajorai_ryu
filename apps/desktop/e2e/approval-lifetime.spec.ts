@@ -1,5 +1,6 @@
-import path from "node:path";
 import { expect, type Route, test } from "@playwright/test";
+import { LOGIN_APPROVAL_EXPIRES_IN_SECONDS } from "@ryu/auth/lib/login-approval-contract";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 test("account replacement cancels pending snapshots and unmount closes the stream", async ({
 	page,
@@ -45,28 +46,29 @@ test("account replacement cancels pending snapshots and unmount closes the strea
 			requests: [
 				{
 					clientId: "ryu-desktop",
-					createdAt: "2026-09-13T00:00:00.000Z",
+					createdAt: new Date(Date.now()).toISOString(),
 					deviceLabel: "Performance fixture device",
-					expiresAt: "2099-01-01T00:00:00.000Z",
+					expiresAt: new Date(
+						Date.now() + LOGIN_APPROVAL_EXPIRES_IN_SECONDS * 1000
+					).toISOString(),
 					id: "fixture-approval",
 					ipAddress: null,
 					status: "pending",
 					surface: "desktop",
 					userAgent: "Performance test",
-					userCode: "ABCD2345",
 				},
 			],
 		},
 	});
-	await expect(page.getByRole("dialog")).toBeVisible();
+	// The prompt is a lazy chunk; a cold dev server compiles it on first use.
+	await expect(page.getByRole("dialog")).toBeVisible({ timeout: 30_000 });
 	await expect(
 		page.getByText("Performance fixture device", { exact: true })
 	).toBeVisible();
 	await expect.poll(() => streams.length).toBe(2);
 	await page.screenshot({
-		path: path.resolve(
-			import.meta.dirname,
-			"../../../docs/proof/performance-sweep/approval-lifetime-completed.png"
+		path: proofEvidencePath(
+			"performance-sweep/approval-lifetime-completed.png"
 		),
 		fullPage: true,
 		animations: "disabled",

@@ -1,11 +1,12 @@
+import { humanizeError } from "../core/native-errors.ts";
 /* @jsxImportSource @opentui/react */
-// Plugins tab — the REAL plugin lifecycle surface, backed by Core's `/api/plugins`
+// Plugins tab, the REAL plugin lifecycle surface, backed by Core's `/api/plugins`
 // (a manifest.json bundle + its installed/enabled record), NOT the sidecar catalog
 // that `apps.tsx` browses (`/api/catalog` + `/api/setup`). It mirrors apps/desktop's
 // Extensions page (useApps) over the terminal:
 //   - data:      GET /api/plugins -> AppInfo[] (manifests merged with lifecycle state;
 //                includes not-yet-installed manifests, which is the install-from-catalog
-//                path — install a row with installed===false).
+//                path, install a row with installed===false).
 //   - install:   POST /api/plugins/:id/install   (row not installed)
 //   - enable:    POST /api/plugins/:id/enable     (installed, disabled)
 //   - disable:   POST /api/plugins/:id/disable    (installed, enabled)
@@ -13,9 +14,11 @@
 //   - update:    POST /api/plugins/:id/update     (installed)
 //   - keys:      j/k or ↑/↓ navigate · i install · e enable/disable · D uninstall ·
 //                u update · C cascade the last blocked destructive action · r refresh
+//   - D and C are destructive, so they open an inline ConfirmPrompt first (Cancel is
+//     the default; y confirms, n/Esc cancels) and nothing is sent until confirmed.
 //
-// Typed refusals are surfaced READABLY: the core-client already folds
-// describeDependencyError() into `err.message`, so a `blocked_by_dependents` disable
+// Typed refusals are surfaced READABLY: lifecycleRefusalText rebuilds the sentence
+// from the typed fields in the CLI's language, so a `blocked_by_dependents` disable
 // prints "X is needed by Y. Disable Y first." and a built-in uninstall prints Core's
 // message; we branch only to OFFER the follow-up (C to cascade, or "disable instead").
 // Because the tui set X-Ryu-Surface=cli at entry, this list is already surface-filtered
@@ -25,8 +28,6 @@
 import { useKeyboard } from "@opentui/react";
 import {
 	type AppInfo,
-	type AppLifecycleError,
-	type DependencyError,
 	disableApp,
 	enableApp,
 	fetchApps,
@@ -37,68 +38,29 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTheme } from "@/components/ui/theme-provider.tsx";
 import { useCore } from "../core/CoreContext.tsx";
+import { tf, trMessage } from "../i18n/translate.ts";
+import { ConfirmPrompt } from "../ui/ConfirmPrompt.tsx";
 import { ErrorView } from "../ui/ErrorView.tsx";
 import { Loading } from "../ui/Loading.tsx";
 import { useToast } from "../ui/toast.tsx";
+import {
+	asLifecycleError,
+	blockedByDependents,
+	type LifecycleErrorLike,
+	type PendingCascade,
+	type PendingConfirm,
+} from "./plugins-lifecycle.ts";
+import {
+	cascadeConfirmLabel,
+	cascadeOfferText,
+	cascadeTitleText,
+	type LifecycleVerb,
+	lifecycleDoneText,
+	lifecycleFailedText,
+} from "./plugins-lifecycle-copy.ts";
+import { lifecycleRefusalText } from "./plugins-lifecycle-refusal.ts";
+import { PluginList } from "./plugins-list.tsx";
 import type { TabProps } from "./types.ts";
-
-const NAME_WIDTH = 20;
-const STATE_WIDTH = 12;
-const LIST_HEIGHT = 16;
-
-type ThemeValue = ReturnType<typeof useTheme>;
-
-// A destructive action the dependency graph refused, remembered so pressing C can
-// retry the SAME action with cascade:true (disable/uninstall the dependents too).
-interface PendingCascade {
-	id: string;
-	kind: "disable" | "uninstall";
-	name: string;
-}
-
-// The shape core-client throws: `Object.assign(new Error(msg), AppLifecycleError)`.
-// We read the typed fields to decide which follow-up to OFFER (the readable line is
-// already `err.message`), never by string-parsing prose.
-type LifecycleErrorLike = Partial<AppLifecycleError> & { message: string };
-
-function asLifecycleError(err: unknown): LifecycleErrorLike {
-	if (err instanceof Error) {
-		const e = err as Error & Partial<AppLifecycleError>;
-		return {
-			message: e.message,
-			builtIn: e.builtIn,
-			dependencyError: e.dependencyError ?? null,
-			hint: e.hint ?? null,
-			gatewayUnreachable: e.gatewayUnreachable,
-			grantsDenied: e.grantsDenied,
-		};
-	}
-	return { message: String(err) };
-}
-
-/** True when the refusal was a 409 `blocked_by_dependents` — the one case a cascade
- *  retry resolves. */
-function blockedByDependents(err: LifecycleErrorLike): boolean {
-	const dep: DependencyError | null | undefined = err.dependencyError;
-	return dep?.code === "blocked_by_dependents";
-}
-
-// ── State labelling ───────────────────────────────────────────────────────────
-
-interface StateChip {
-	color: (t: ThemeValue) => string;
-	label: string;
-}
-
-function chipFor(app: AppInfo): StateChip {
-	if (!app.installed) {
-		return { label: "available", color: (t) => t.colors.mutedForeground };
-	}
-	if (app.enabled) {
-		return { label: "enabled", color: (t) => t.colors.success };
-	}
-	return { label: "disabled", color: (t) => t.colors.muted };
-}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
@@ -132,7 +94,7 @@ export function PluginsTab({ active }: TabProps) {
 				setIndex((i) => (next.length === 0 ? 0 : Math.min(i, next.length - 1)));
 				setLoaded(true);
 			})
-			.catch((err: unknown) => {
+			.catch((err) => {
 				if (reqRef.current !== reqId) {
 					return;
 				}
@@ -157,23 +119,35 @@ export function PluginsTab({ active }: TabProps) {
 	// Surface a typed refusal readably and, when a cascade would resolve it, remember
 	// the action so C can retry it. Returns nothing; callers already cleared busy.
 	const reportFailure = useCallback(
-		(verb: string, app: AppInfo, err: unknown) => {
-			const e = asLifecycleError(err);
+		(verb: LifecycleVerb, app: AppInfo, e: LifecycleErrorLike) => {
 			pendingCascade.current = null;
 			if (
 				blockedByDependents(e) &&
 				(verb === "disable" || verb === "uninstall")
 			) {
-				pendingCascade.current = { id: app.id, kind: verb, name: app.name };
-				notify(`${e.message} — press C to ${verb} dependents too.`, "warning");
+				const dep = e.dependencyError;
+				pendingCascade.current = {
+					dependents:
+						dep?.code === "blocked_by_dependents" ? dep.dependents : [],
+					id: app.id,
+					kind: verb,
+					name: app.name,
+				};
+				notify(cascadeOfferText(verb, lifecycleRefusalText(e)), "warning");
 				return;
 			}
 			if (e.builtIn) {
-				notify(`${e.message} — it is built in; disable it instead.`, "warning");
+				notify(
+					tf("{message} — it is built in; disable it instead.", {
+						message: lifecycleRefusalText(e),
+					}),
+					"warning"
+				);
 				return;
 			}
-			const hint = e.hint ? ` (${e.hint})` : "";
-			notify(`${verb} failed: ${e.message}${hint}`, "error");
+			const reason = lifecycleRefusalText(e);
+			const error = e.hint ? `${reason} (${trMessage(e.hint)})` : reason;
+			notify(lifecycleFailedText(verb, error), "error");
 		},
 		[notify]
 	);
@@ -181,11 +155,11 @@ export function PluginsTab({ active }: TabProps) {
 	// Run a lifecycle mutation against `app`, clearing any stale cascade offer on a
 	// fresh (non-cascade) action, refreshing on success, and reporting typed refusals.
 	const mutate = useCallback(
-		(
-			verb: string,
+		<T,>(
+			verb: LifecycleVerb,
 			app: AppInfo,
-			run: () => Promise<unknown>,
-			opts?: { keepCascade?: boolean; onOk?: (result: unknown) => void }
+			run: () => Promise<T>,
+			opts?: { keepCascade?: boolean; onOk?: (result: T) => void }
 		) => {
 			if (!opts?.keepCascade) {
 				pendingCascade.current = null;
@@ -195,11 +169,11 @@ export function PluginsTab({ active }: TabProps) {
 				.then((result) => {
 					opts?.onOk?.(result);
 					if (!opts?.onOk) {
-						notify(`${verb} ${app.name}`, "success");
+						notify(lifecycleDoneText(verb, app.name), "success");
 					}
 					runLoad();
 				})
-				.catch((err: unknown) => reportFailure(verb, app, err))
+				.catch((err) => reportFailure(verb, app, asLifecycleError(err)))
 				.finally(() => setBusy(null));
 		},
 		[notify, runLoad, reportFailure]
@@ -208,7 +182,7 @@ export function PluginsTab({ active }: TabProps) {
 	const doInstall = useCallback(
 		(app: AppInfo) => {
 			if (app.installed) {
-				notify(`${app.name} is already installed`, "info");
+				notify(tf("{name} is already installed", { name: app.name }), "info");
 				return;
 			}
 			mutate("install", app, () => installApp(target, app.id));
@@ -219,7 +193,12 @@ export function PluginsTab({ active }: TabProps) {
 	const doToggle = useCallback(
 		(app: AppInfo) => {
 			if (!app.installed) {
-				notify(`${app.name} is not installed — press i to install`, "info");
+				notify(
+					tf("{name} is not installed — press i to install", {
+						name: app.name,
+					}),
+					"info"
+				);
 				return;
 			}
 			if (app.enabled) {
@@ -234,23 +213,22 @@ export function PluginsTab({ active }: TabProps) {
 	const doUninstall = useCallback(
 		(app: AppInfo) => {
 			if (!app.installed) {
-				notify(`${app.name} is not installed`, "info");
+				notify(tf("{name} is not installed", { name: app.name }), "info");
 				return;
 			}
 			mutate("uninstall", app, () => uninstallApp(target, app.id), {
 				onOk: (result) => {
-					const r = result as {
-						disabled?: string[];
-						externallyManaged?: boolean;
-						notice?: string;
-					};
+					const r = result;
 					if (r.externallyManaged && r.notice) {
 						notify(r.notice, "warning");
 					} else {
-						const also = r.disabled?.length
-							? ` (disabled ${r.disabled.join(", ")})`
-							: "";
-						notify(`Uninstalled ${app.name}${also}`, "success");
+						const message = r.disabled?.length
+							? tf("Uninstalled {name} (disabled {disabled})", {
+									name: app.name,
+									disabled: r.disabled.join(", "),
+								})
+							: tf("Uninstalled {name}", { name: app.name });
+						notify(message, "success");
 					}
 				},
 			});
@@ -261,7 +239,7 @@ export function PluginsTab({ active }: TabProps) {
 	const doUpdate = useCallback(
 		(app: AppInfo) => {
 			if (!app.installed) {
-				notify(`${app.name} is not installed`, "info");
+				notify(tf("{name} is not installed", { name: app.name }), "info");
 				return;
 			}
 			mutate("update", app, () => updateApp(target, app.id));
@@ -301,6 +279,10 @@ export function PluginsTab({ active }: TabProps) {
 		pendingCascade.current = null;
 	}, [apps, target, notify, mutate]);
 
+	// A destructive action waiting on the inline ConfirmPrompt. While it is set, the
+	// tab's own keys are ignored so y/n/r reach only the prompt.
+	const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+
 	const selected = apps[index];
 
 	const activate = (run: (app: AppInfo) => void) => {
@@ -309,8 +291,61 @@ export function PluginsTab({ active }: TabProps) {
 		}
 	};
 
+	const askUninstall = () => {
+		if (!selected || busy) {
+			return;
+		}
+		if (!selected.installed) {
+			notify(tf("{name} is not installed", { name: selected.name }), "info");
+			return;
+		}
+		const app = selected;
+		setConfirm({
+			title: tf("Uninstall {name}?", { name: app.name }),
+			consequence: tf(
+				"{name} will be removed from this node. Reinstall it to use it again.",
+				{ name: app.name }
+			),
+			confirmLabel: "Uninstall",
+			run: () => doUninstall(app),
+		});
+	};
+
+	const askCascade = () => {
+		if (busy) {
+			return;
+		}
+		const pending = pendingCascade.current;
+		if (!pending) {
+			notify("Nothing to cascade", "info");
+			return;
+		}
+		const disabling = pending.kind === "disable";
+		const dependents = pending.dependents.join(", ");
+		let consequence: string;
+		if (pending.dependents.length > 0) {
+			consequence = disabling
+				? tf("Also disables {dependents}.", { dependents })
+				: tf("Also uninstalls {dependents}.", { dependents });
+		} else {
+			consequence = disabling
+				? tf("Also disables every plugin that depends on {name}.", {
+						name: pending.name,
+					})
+				: tf("Also uninstalls every plugin that depends on {name}.", {
+						name: pending.name,
+					});
+		}
+		setConfirm({
+			title: cascadeTitleText(pending.kind, pending.name),
+			consequence,
+			confirmLabel: cascadeConfirmLabel(pending.kind),
+			run: doCascade,
+		});
+	};
+
 	useKeyboard((key) => {
-		if (!active) {
+		if (!active || confirm) {
 			return;
 		}
 		const { name } = key;
@@ -325,11 +360,9 @@ export function PluginsTab({ active }: TabProps) {
 		} else if (name === "u") {
 			activate(doUpdate);
 		} else if (name === "D" || (name === "d" && key.shift)) {
-			activate(doUninstall);
+			askUninstall();
 		} else if (name === "C" || (name === "c" && key.shift)) {
-			if (!busy) {
-				doCascade();
-			}
+			askCascade();
 		} else if (name === "r") {
 			runLoad();
 		}
@@ -339,12 +372,20 @@ export function PluginsTab({ active }: TabProps) {
 		return <Loading label="Loading plugins…" />;
 	}
 	if (error) {
-		return <ErrorView message={error} />;
+		return (
+			<ErrorView message={humanizeError(error, { url: target.url })} onRetry />
+		);
 	}
 
 	return (
-		<box flexDirection="column" flexGrow={1} paddingLeft={1} paddingTop={1}>
-			<box paddingBottom={1}>
+		<box
+			flexDirection="column"
+			flexGrow={1}
+			minHeight={0}
+			paddingLeft={1}
+			paddingTop={1}
+		>
+			<box flexShrink={0} paddingBottom={1}>
 				<text fg={theme.colors.foreground}>
 					<b>Plugins</b>
 				</text>
@@ -356,91 +397,28 @@ export function PluginsTab({ active }: TabProps) {
 			) : (
 				<PluginList apps={apps} busy={busy} index={index} theme={theme} />
 			)}
-			<box paddingTop={1}>
-				<text fg={theme.colors.mutedForeground}>
-					↑↓ navigate · i install · e enable/disable · D uninstall · u update ·
-					C cascade · r refresh
-				</text>
-			</box>
-		</box>
-	);
-}
-
-function PluginRow({
-	app,
-	selected,
-	busy,
-	theme,
-}: {
-	app: AppInfo;
-	busy: boolean;
-	selected: boolean;
-	theme: ThemeValue;
-}) {
-	const chip = chipFor(app);
-	const name = app.name.padEnd(NAME_WIDTH);
-	const stateText = (busy ? "working" : chip.label).padEnd(STATE_WIDTH);
-	const version = app.installedVersion ?? app.version ?? "";
-	return (
-		<box flexDirection="row" gap={1}>
-			<text fg={selected ? theme.colors.primary : theme.colors.muted}>
-				{selected ? "›" : " "}
-			</text>
-			<text fg={selected ? theme.colors.primary : theme.colors.foreground}>
-				{selected ? <b>{name}</b> : name}
-			</text>
-			<text fg={busy ? theme.colors.info : chip.color(theme)}>{stateText}</text>
-			{app.builtIn ? (
-				<text fg={theme.colors.mutedForeground}>[built-in]</text>
-			) : null}
-			{version ? (
-				<text fg={theme.colors.mutedForeground}>{version}</text>
-			) : null}
-		</box>
-	);
-}
-
-function PluginList({
-	apps,
-	index,
-	busy,
-	theme,
-}: {
-	apps: AppInfo[];
-	busy: string | null;
-	index: number;
-	theme: ThemeValue;
-}) {
-	// Window the rows so the selection stays visible without a focus-capturing
-	// scrollbox (which would fight the shell for arrow keys) — parity with apps.tsx.
-	const start = Math.max(
-		0,
-		Math.min(
-			index - Math.floor(LIST_HEIGHT / 2),
-			Math.max(0, apps.length - LIST_HEIGHT)
-		)
-	);
-	const visible = apps.slice(start, start + LIST_HEIGHT);
-
-	return (
-		<box flexDirection="column">
-			{visible.map((app, i) => {
-				const absolute = start + i;
-				return (
-					<PluginRow
-						app={app}
-						busy={busy === app.id}
-						key={app.id}
-						selected={absolute === index}
-						theme={theme}
+			{confirm ? (
+				<box flexShrink={0} paddingTop={1}>
+					<ConfirmPrompt
+						active={active}
+						confirmLabel={confirm.confirmLabel}
+						consequence={confirm.consequence}
+						onCancel={() => setConfirm(null)}
+						onConfirm={() => {
+							setConfirm(null);
+							confirm.run();
+						}}
+						title={confirm.title}
 					/>
-				);
-			})}
-			{apps.length > visible.length ? (
-				<text fg={theme.colors.mutedForeground}>
-					{`${index + 1}/${apps.length}`}
-				</text>
-			) : null}
+				</box>
+			) : (
+				<box flexShrink={0} paddingTop={1}>
+					<text fg={theme.colors.mutedForeground}>
+						↑↓ navigate · i install · e enable/disable · D uninstall · u update
+						· C cascade · r refresh
+					</text>
+				</box>
+			)}
 		</box>
 	);
 }

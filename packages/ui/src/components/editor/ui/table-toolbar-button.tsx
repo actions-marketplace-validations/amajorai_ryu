@@ -10,7 +10,7 @@ import {
 	DropdownMenuSubContent,
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/editor/ui/dropdown-menu.tsx";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import {
 	ArrowDown,
@@ -75,7 +75,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!mergeState.canMerge}
-								onSelect={() => {
+								onClick={() => {
 									tf.table.merge();
 									editor.tf.focus();
 								}}
@@ -86,7 +86,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!mergeState.canSplit}
-								onSelect={() => {
+								onClick={() => {
 									tf.table.split();
 									editor.tf.focus();
 								}}
@@ -109,7 +109,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.insert.tableRow({ before: true });
 									editor.tf.focus();
 								}}
@@ -120,7 +120,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.insert.tableRow();
 									editor.tf.focus();
 								}}
@@ -131,7 +131,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.remove.tableRow();
 									editor.tf.focus();
 								}}
@@ -154,29 +154,29 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.insert.tableColumn({ before: true });
 									editor.tf.focus();
 								}}
 							>
-								<ArrowLeft />
+								<ArrowLeft className="rtl:-scale-x-100" />
 								Insert column before
 							</DropdownMenuItem>
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.insert.tableColumn();
 									editor.tf.focus();
 								}}
 							>
-								<ArrowRight />
+								<ArrowRight className="rtl:-scale-x-100" />
 								Insert column after
 							</DropdownMenuItem>
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								disabled={!tableSelected}
-								onSelect={() => {
+								onClick={() => {
 									tf.remove.tableColumn();
 									editor.tf.focus();
 								}}
@@ -190,7 +190,7 @@ export function TableToolbarButton(props: ComponentProps<typeof DropdownMenu>) {
 					<DropdownMenuItem
 						className="min-w-[180px]"
 						disabled={!tableSelected}
-						onSelect={() => {
+						onClick={() => {
 							tf.remove.table();
 							editor.tf.focus();
 						}}

@@ -1,12 +1,25 @@
 "use client";
 
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import {
 	ToolApproval,
 	type ToolApprovalChoice,
-	ToolApprovalCode,
-} from "@ryu/ui/components/agents/tool-approval";
-import { cn } from "@ryu/ui/lib/utils";
+} from "@ryu/ui/components/agents/tool-approval.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { memo, useMemo } from "react";
+import {
+	PermissionCallRows,
+	permissionOptionLabel,
+} from "./permission-call-rows.tsx";
+import {
+	standingChoice,
+	summarizePermissionCall,
+} from "./permission-call-summary.ts";
+import { readPermissionToolFields } from "./permission-contract.ts";
+import { type PermissionI18n, readPermissionI18n } from "./permission-i18n.ts";
+
+export { activePermissionSchema } from "./permission-contract.ts";
+
 import type { AcpPermissionOption } from "@/src/lib/api/acp.ts";
 
 export interface ActivePermission {
@@ -24,65 +37,65 @@ export interface PermissionPromptProps {
 	showTechnicalDetails?: boolean;
 }
 
-interface ToolCallShape {
-	fields?: ToolCallShape;
-	kind?: string;
-	locations?: { line?: number; path?: string }[];
-	rawInput?: Record<string, unknown>;
-	title?: string;
+const ALLOW_KINDS = new Set(["allow_once", "allow_always"]);
+
+function approvalQuestion(title: string, tl: LiteralMessage): string {
+	const action = title.trim().replace(/[?!.]+$/u, "");
+	if (!action) {
+		return tl("Can I run this tool?");
+	}
+	return tl("Can I {action}?", {
+		action: `${action.slice(0, 1).toLowerCase()}${action.slice(1)}`,
+	});
 }
 
-/** Best-effort human label for the tool the agent wants to run. */
-function toolTitle(toolCall: unknown): string {
-	const tc = toolCall as ToolCallShape | null | undefined;
-	return tc?.title ?? tc?.fields?.title ?? "run a tool";
+interface PromptCopy {
+	description: string;
+	question: string;
+	tool: string;
 }
 
 /**
- * `ToolCallUpdate` carries its mutable fields behind a flattened `fields`
- * object in some agents' output and inline in others, so read through both.
+ * The prompt's sentences. Ryu's own prompts carry whole localized sentences
+ * (`toolCall.i18n`); a third-party agent's prompt keeps its own title inside the
+ * localized frame; a prompt with no title gets whole sentences of its own.
  */
-function toolFields(toolCall: unknown): ToolCallShape {
-	const tc = (toolCall ?? {}) as ToolCallShape;
-	return { ...tc.fields, ...tc };
-}
-
-/** The shell command an exec-kind call wants to run, if it named one. */
-function toolCommand(fields: ToolCallShape): string | null {
-	const raw = fields.rawInput;
-	if (!raw) {
-		return null;
+function promptCopy(
+	i18n: PermissionI18n | null,
+	fields: ReturnType<typeof readPermissionToolFields>,
+	showTechnicalDetails: boolean,
+	tl: LiteralMessage
+): PromptCopy {
+	const withKind = (text: string) =>
+		showTechnicalDetails && fields.kind ? `${fields.kind} · ${text}` : text;
+	if (i18n) {
+		return {
+			description: showTechnicalDetails
+				? tl("The agent is asking for permission to do this.")
+				: tl("Ryu wants to do this. Review the details before it runs."),
+			question: i18n.title,
+			tool: withKind(i18n.title),
+		};
 	}
-	for (const key of ["command", "cmd", "script"]) {
-		const value = raw[key];
-		if (typeof value === "string" && value.trim()) {
-			return value;
-		}
+	const title = fields.title?.trim();
+	if (!title) {
+		return {
+			description: showTechnicalDetails
+				? tl("The agent is asking to run a tool.")
+				: tl("Ryu wants to run a tool. Review the details before it runs."),
+			question: tl("Can I run this tool?"),
+			tool: showTechnicalDetails && fields.kind ? fields.kind : tl("Tool"),
+		};
 	}
-	return null;
-}
-
-const HIDDEN_PARAMETER_KEYS = new Set(["command", "cmd", "script"]);
-const MAX_PARAMETER_LENGTH = 200;
-
-function formatParameterValue(value: unknown): string {
-	const text = typeof value === "string" ? value : JSON.stringify(value);
-	if (!text) {
-		return "";
-	}
-	return text.length > MAX_PARAMETER_LENGTH
-		? `${text.slice(0, MAX_PARAMETER_LENGTH)}…`
-		: text;
-}
-
-const ALLOW_KINDS = new Set(["allow_once", "allow_always"]);
-
-function approvalQuestion(title: string): string {
-	const action = title.trim().replace(/[?!.]+$/u, "");
-	const firstPersonAction = action
-		? `${action.slice(0, 1).toLowerCase()}${action.slice(1)}`
-		: "run this tool";
-	return `Can I ${firstPersonAction}?`;
+	return {
+		description: showTechnicalDetails
+			? tl("The agent is asking to {title}.", { title })
+			: tl("Ryu wants to {title}. Review the details before it runs.", {
+					title,
+				}),
+		question: approvalQuestion(title, tl),
+		tool: withKind(title),
+	};
 }
 
 function toneForKind(kind: string): ToolApprovalChoice["tone"] {
@@ -108,40 +121,34 @@ export const PermissionPrompt = memo(function PermissionPrompt({
 	onRespond,
 	showTechnicalDetails = true,
 }: PermissionPromptProps) {
-	const title = useMemo(
-		() => toolTitle(permission.toolCall),
-		[permission.toolCall]
-	);
+	const tl = useLiteralMessages();
 	const fields = useMemo(
-		() => toolFields(permission.toolCall),
+		() => readPermissionToolFields(permission.toolCall),
 		[permission.toolCall]
 	);
-	const command = useMemo(() => toolCommand(fields), [fields]);
-
-	const parameters = useMemo(() => {
-		const raw = fields.rawInput;
-		if (!raw) {
-			return [];
-		}
-		return Object.entries(raw)
-			.filter(([key]) => !HIDDEN_PARAMETER_KEYS.has(key))
-			.map(([key, value]) => ({
-				id: key,
-				label: key,
-				value: formatParameterValue(value),
-			}))
-			.filter((row) => row.value !== "");
-	}, [fields]);
+	const i18n = useMemo(
+		() => readPermissionI18n(permission.toolCall, tl),
+		[permission.toolCall, tl]
+	);
+	const copy = promptCopy(i18n, fields, showTechnicalDetails, tl);
+	// What the call is: the endpoint and the fields that decide what it does are
+	// always on the card, at every interface level (permission-call-summary.ts).
+	const summary = useMemo(
+		() => summarizePermissionCall(i18n?.detail ?? null, fields.rawInput),
+		[fields, i18n]
+	);
+	const { command } = summary;
+	const standing = standingChoice(summary, permission.options);
 
 	const choices = useMemo<ToolApprovalChoice[]>(
 		() =>
 			permission.options.map((option) => ({
 				id: option.optionId,
-				label: option.name,
+				label: permissionOptionLabel(option, i18n, tl),
 				tone: toneForKind(option.kind),
 				onSelect: () => onRespond(option.optionId),
 			})),
-		[onRespond, permission.options]
+		[i18n, onRespond, permission.options, tl]
 	);
 
 	return (
@@ -154,27 +161,24 @@ export const PermissionPrompt = memo(function PermissionPrompt({
 		>
 			<ToolApproval
 				choices={choices}
-				description={
-					showTechnicalDetails
-						? `The agent is asking to ${title}.`
-						: `Ryu wants to ${title}. Review the details before it runs.`
-				}
-				parameters={parameters}
-				question={approvalQuestion(title)}
+				description={copy.description}
+				parameters={summary.details}
+				question={copy.question}
 				status="pending"
 				title={
 					showTechnicalDetails
-						? "Permission required"
-						: "Ryu wants to take an action"
+						? tl("Permission required")
+						: tl("Ryu wants to take an action")
 				}
-				tool={
-					showTechnicalDetails && fields.kind
-						? `${fields.kind} · ${title}`
-						: title
-				}
+				tool={copy.tool}
 			>
-				{showTechnicalDetails && command ? (
-					<ToolApprovalCode code={command} language="bash" />
+				{command || summary.call.length > 0 ? (
+					<PermissionCallRows
+						standingLabel={
+							standing ? permissionOptionLabel(standing, i18n, tl) : null
+						}
+						summary={summary}
+					/>
 				) : null}
 			</ToolApproval>
 		</div>

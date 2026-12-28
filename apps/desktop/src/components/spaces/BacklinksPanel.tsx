@@ -1,12 +1,14 @@
 import { Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { useEffect, useState } from "react";
-import { useTabsContext } from "@/src/contexts/TabsContext.tsx";
+import { useTabSelector } from "@/src/contexts/TabsContext.tsx";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { fetchBacklinks, type SpaceDocLink } from "@/src/lib/api/spaces.ts";
+import { spaceDisplayTitle } from "@/src/lib/spaces/display-title.ts";
 
 /**
- * "Linked references" — the documents that link to this page (Obsidian/Notion
+ * "Linked references": the documents that link to this page (Obsidian/Notion
  * backlinks). Rendered under the editor; hidden when there are none. Clicking a
  * reference opens the linking document.
  */
@@ -17,11 +19,12 @@ export function BacklinksPanel({
 	spaceId: string;
 	documentId: string;
 }) {
+	const tl = useLiteralMessages();
 	const node = useActiveNode();
 	const { url } = node;
 	const token = node.token ?? null;
 	const userJwt = node.userJwt ?? null;
-	const { openTab } = useTabsContext();
+	const openTab = useTabSelector((state) => state.openTab);
 	const [links, setLinks] = useState<SpaceDocLink[]>([]);
 
 	useEffect(() => {
@@ -47,24 +50,30 @@ export function BacklinksPanel({
 	}
 
 	return (
-		<section className="shrink-0 border-t bg-muted/20 px-4 py-3">
-			<h2 className="mb-2 flex items-center gap-1.5 font-medium text-muted-foreground text-xs uppercase tracking-wide">
+		<section className="shrink-0 bg-muted/30 px-4 py-3">
+			<h2 className="mb-1 flex h-7 items-center gap-1.5 text-detail text-muted-foreground">
 				<HugeiconsIcon className="size-3.5" icon={Link01Icon} />
-				{links.length} linked reference{links.length === 1 ? "" : "s"}
+				{tl(
+					"{referenceCount, plural, one {# linked reference} other {# linked references}}",
+					{ referenceCount: links.length }
+				)}
 			</h2>
 			<ul className="flex flex-col gap-1">
 				{links.map((link) => (
 					<li key={`${link.srcDocId}:${link.kind}`}>
 						<button
-							className="w-full rounded-md px-2 py-1.5 text-left hover:bg-accent"
+							className="w-full rounded-lg px-2 py-1.5 text-start transition-colors duration-150 hover:bg-muted hover:duration-0"
 							onClick={() => openTab(`/spaces/${spaceId}/doc/${link.srcDocId}`)}
 							type="button"
 						>
 							<span className="block font-medium text-sm">
-								{link.srcTitle || "Untitled"}
+								{spaceDisplayTitle(link.srcTitle, tl)}
 							</span>
 							{link.snippet ? (
-								<span className="block truncate text-muted-foreground text-xs">
+								<span
+									className="block truncate text-muted-foreground text-xs"
+									title={link.snippet}
+								>
 									{link.snippet}
 								</span>
 							) : null}

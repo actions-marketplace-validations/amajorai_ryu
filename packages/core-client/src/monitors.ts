@@ -1,8 +1,14 @@
-// Typed client and canonical wire model for the Core website-monitoring API
-// (`/api/monitors/*`). Field
-// names are snake_case to match Core's serde shapes exactly (the Rust structs
-// use no rename). The alert SSE stream uses fetch + ReadableStream rather than
-// EventSource so the bearer token can be attached.
+// Typed client for the Core website-monitoring API (`/api/monitors/*`). The
+// canonical wire model (snake_case, as Core's serde shapes) is in
+// monitors-types.ts and re-exported here. The alert SSE stream uses fetch +
+// ReadableStream rather than EventSource so the bearer token can be attached.
+//
+// Monitors is an app that Core serves through a mount: Core decodes the path
+// tail once and matches the decoded path against the routes of
+// apps-store/monitors/manifest.json. Every monitor id therefore goes through
+// encodeMountPathId with MONITOR_ROUTE_NAMES, so a slash, a backslash, a dot
+// segment or a static route name cannot steer a request onto another route of
+// the app.
 
 import {
 	type ApiTarget,
@@ -11,100 +17,102 @@ import {
 	makeHeaders,
 	request,
 } from "./client.ts";
+import {
+	type Alert,
+	alertSchema,
+	alertsResponseSchema,
+	type CheckStatus,
+	type Monitor,
+	type MonitorInput,
+	monitorResponseSchema,
+	monitorsResponseSchema,
+	okResponseSchema,
+	type ProviderUsageSnapshot,
+	providersResponseSchema,
+	runResponseSchema,
+	type Snapshot,
+	snapshotsResponseSchema,
+	type UsageProviderOption,
+	usageResponseSchema,
+} from "./monitors-types.ts";
+import { encodeMountPathId, encodePathId } from "./path-id.ts";
 
-export type FetchBackend = "http" | "spider" | "agentbrowser";
+export type {
+	Alert,
+	CheckStatus,
+	CheckType,
+	FetchBackend,
+	Monitor,
+	MonitorInput,
+	NotifyTarget,
+	NumComparator,
+	ProviderUsageSnapshot,
+	PublicNotifyTarget,
+	Snapshot,
+	UsageMeterTarget,
+	UsageMeterValueTarget,
+	UsageProviderAccountOption,
+	UsageProviderOption,
+	UsageWindowTarget,
+} from "./monitors-types.ts";
+export { monitorNotifyTargetsInputSchema } from "./monitors-types.ts";
 
-export type NumComparator =
-	| "changed"
-	| "less_than"
-	| "greater_than"
-	| "drops_by_pct"
-	| "rises_by_pct";
+/**
+ * The one-segment static routes of apps-store/monitors/manifest.json beside
+ * `/:id` (`GET /alerts`, `POST /list`, `POST /run`). A monitor id equal to one
+ * of them would reach that route instead of the monitor. monitors-path-id.test.ts
+ * reads the manifest and fails when this list and the manifest differ.
+ */
+export const MONITOR_ROUTE_NAMES: readonly string[] = ["alerts", "list", "run"];
 
-// Internally-tagged union mirroring Core's `CheckType` (`{ "type": ... }`).
-export type CheckType =
-	| { type: "uptime"; expect_status?: number[] }
-	| {
-			type: "keyword";
-			pattern: string;
-			is_regex?: boolean;
-			case_sensitive?: boolean;
-			alert_when_present?: boolean;
-	  }
-	| { type: "content_diff"; region_regex?: string | null }
-	| {
-			type: "price";
-			extract_regex: string;
-			comparator?: NumComparator;
-			threshold?: number | null;
-	  }
-	| {
-			type: "stock";
-			in_stock_pattern: string;
-			is_regex?: boolean;
-			alert_when_in_stock?: boolean;
-	  };
-
-export type NotifyTarget =
-	| { kind: "webhook"; url: string }
-	| { kind: "telegram"; bot_token: string; chat_id: string }
-	| { kind: "expo_push"; token: string }
-	| { kind: "email"; to: string };
-
-export type CheckStatus = "ok" | "triggered" | "error";
-
-export interface Monitor {
-	backend: FetchBackend;
-	check: CheckType;
-	created_at: string;
-	enabled: boolean;
-	id: string;
-	interval: string;
-	last_check_at?: string | null;
-	last_status?: CheckStatus | null;
-	last_value?: string | null;
-	name: string;
-	notify: NotifyTarget[];
-	updated_at: string;
-	url: string;
+/** A monitor id as one path segment under the monitors mount. */
+function monitorPath(id: string): string {
+	return `/api/monitors/${encodeMountPathId(id, MONITOR_ROUTE_NAMES)}`;
 }
 
-export interface Snapshot {
-	checked_at: string;
-	content_hash?: string | null;
-	http_status?: number | null;
-	id: number;
-	latency_ms?: number | null;
-	monitor_id: string;
-	note?: string | null;
-	status: CheckStatus;
-	value?: string | null;
+/** Providers with a supported normalized usage reader for reset monitoring. */
+export async function listUsageProviders(
+	target: ApiTarget
+): Promise<UsageProviderOption[]> {
+	const json = await request(
+		target,
+		"/api/monitors/usage/providers",
+		undefined,
+		providersResponseSchema
+	);
+	return json.providers ?? [];
 }
 
-export interface Alert {
-	acknowledged: boolean;
-	created_at: string;
-	id: number;
-	kind: string;
-	message: string;
-	monitor_id: string;
-	monitor_name: string;
-	title: string;
-}
-
-/** The fields needed to create or update a monitor. */
-export interface MonitorInput {
-	backend: FetchBackend;
-	check: CheckType;
-	enabled: boolean;
-	interval: string;
-	name: string;
-	notify: NotifyTarget[];
-	url: string;
+/**
+ * Read a provider's usage windows and credit meters. Without `accountId` Core
+ * reads the active account; with it, exactly that saved account (an unknown id
+ * reads `account_not_found`, never another account).
+ */
+export async function queryProviderUsage(
+	target: ApiTarget,
+	providerId: string,
+	accountId?: string
+): Promise<ProviderUsageSnapshot> {
+	return request(
+		target,
+		"/api/monitors/usage/query",
+		{
+			method: "POST",
+			body: accountId
+				? { provider_id: providerId, account_id: accountId }
+				: { provider_id: providerId },
+		},
+		usageResponseSchema
+	);
 }
 
 export async function listMonitors(target: ApiTarget): Promise<Monitor[]> {
-	const json = await request<{ monitors?: Monitor[] }>(target, "/api/monitors");
+	const json = await request(
+		target,
+		"/api/monitors",
+		undefined,
+		monitorsResponseSchema
+	);
 	return json.monitors ?? [];
 }
 
@@ -112,9 +120,11 @@ export async function getMonitor(
 	target: ApiTarget,
 	id: string
 ): Promise<Monitor> {
-	const json = await request<{ monitor?: Monitor; error?: string }>(
+	const json = await request(
 		target,
-		`/api/monitors/${id}`
+		monitorPath(id),
+		undefined,
+		monitorResponseSchema
 	);
 	if (!json.monitor) {
 		throw new Error(json.error ?? "monitor not found");
@@ -126,10 +136,11 @@ export async function createMonitor(
 	target: ApiTarget,
 	data: MonitorInput
 ): Promise<Monitor> {
-	const json = await request<{ monitor?: Monitor; error?: string }>(
+	const json = await request(
 		target,
 		"/api/monitors",
-		{ method: "POST", body: data }
+		{ method: "POST", body: data },
+		monitorResponseSchema
 	);
 	if (!json.monitor) {
 		throw new Error(json.error ?? "failed to create monitor");
@@ -142,10 +153,11 @@ export async function updateMonitor(
 	id: string,
 	data: MonitorInput
 ): Promise<Monitor> {
-	const json = await request<{ monitor?: Monitor; error?: string }>(
+	const json = await request(
 		target,
-		`/api/monitors/${id}`,
-		{ method: "PUT", body: data }
+		monitorPath(id),
+		{ method: "PUT", body: data },
+		monitorResponseSchema
 	);
 	if (!json.monitor) {
 		throw new Error(json.error ?? "failed to update monitor");
@@ -157,17 +169,23 @@ export async function deleteMonitor(
 	target: ApiTarget,
 	id: string
 ): Promise<void> {
-	await request(target, `/api/monitors/${id}`, { method: "DELETE" });
+	await request(
+		target,
+		monitorPath(id),
+		{ method: "DELETE" },
+		okResponseSchema
+	);
 }
 
 export async function runMonitor(
 	target: ApiTarget,
 	id: string
 ): Promise<CheckStatus> {
-	const json = await request<{ status?: CheckStatus; error?: string }>(
+	const json = await request(
 		target,
-		`/api/monitors/${id}/run`,
-		{ method: "POST" }
+		`${monitorPath(id)}/run`,
+		{ method: "POST" },
+		runResponseSchema
 	);
 	if (!json.status) {
 		throw new Error(json.error ?? "check failed");
@@ -180,9 +198,11 @@ export async function listSnapshots(
 	id: string,
 	limit = 50
 ): Promise<Snapshot[]> {
-	const json = await request<{ snapshots?: Snapshot[] }>(
+	const json = await request(
 		target,
-		`/api/monitors/${id}/snapshots?limit=${limit}`
+		`${monitorPath(id)}/snapshots?limit=${limit}`,
+		undefined,
+		snapshotsResponseSchema
 	);
 	return json.snapshots ?? [];
 }
@@ -192,9 +212,11 @@ export async function listMonitorAlerts(
 	id: string,
 	limit = 100
 ): Promise<Alert[]> {
-	const json = await request<{ alerts?: Alert[] }>(
+	const json = await request(
 		target,
-		`/api/monitors/${id}/alerts?limit=${limit}`
+		`${monitorPath(id)}/alerts?limit=${limit}`,
+		undefined,
+		alertsResponseSchema
 	);
 	return json.alerts ?? [];
 }
@@ -203,15 +225,22 @@ export async function listAllAlerts(
 	target: ApiTarget,
 	limit = 100
 ): Promise<Alert[]> {
-	const json = await request<{ alerts?: Alert[] }>(
+	const json = await request(
 		target,
-		`/api/monitors/alerts?limit=${limit}`
+		`/api/monitors/alerts?limit=${limit}`,
+		undefined,
+		alertsResponseSchema
 	);
 	return json.alerts ?? [];
 }
 
 export async function ackAlert(target: ApiTarget, id: number): Promise<void> {
-	await request(target, `/api/monitors/alerts/${id}/ack`, { method: "POST" });
+	await request(
+		target,
+		`/api/monitors/alerts/${encodePathId(String(id))}/ack`,
+		{ method: "POST" },
+		okResponseSchema
+	);
 }
 
 const SSE_FRAME_SEPARATOR = "\n\n";
@@ -257,7 +286,7 @@ export async function streamMonitorAlerts(
 				.join("\n");
 			if (data) {
 				try {
-					onAlert(JSON.parse(data) as Alert);
+					onAlert(alertSchema.parse(JSON.parse(data)));
 				} catch {
 					// Ignore malformed frames; the next event self-heals the feed.
 				}

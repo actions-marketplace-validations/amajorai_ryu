@@ -1,3 +1,8 @@
+import { translate as tl } from "@ryu/i18n/core";
+import {
+	passportControlDetails,
+	passportGatewayDetails,
+} from "@/src/lib/agent-passport-details.ts";
 import type { AuditEntry } from "@/src/lib/api/gateway.ts";
 import type {
 	OrganizationAuditEntry,
@@ -27,29 +32,31 @@ export interface PassportActivityRow {
 	timestamp: string;
 }
 
-const ACTION_LABELS: Record<string, string> = {
-	"agent.auth.account-remove": "Agent account removed",
-	"agent.auth.account-switch": "Agent account switched",
-	"agent.auth.login": "Agent authenticated",
-	"agent.auth.logout": "Agent signed out",
-	"agent.capabilities.update": "Agent capabilities changed",
-	"agent.create": "Agent created",
-	"agent.delete": "Agent deleted",
-	"agent.import": "Agent imported",
-	"agent.migrate": "Agent migrated",
-	"agent.prompt-version.create": "Prompt version saved",
-	"agent.prompt-version.restore": "Prompt version restored",
-	"agent.published.install": "Published agent installed",
-	"agent.runtime.update": "Agent runtime updated",
-	"agent.session.delete": "Agent session deleted",
-	"agent.session.load": "Agent session loaded",
-	"agent.setup.import": "Agent setup imported",
-	"agent.thread.import": "Agent thread imported",
-	"agent.update": "Agent configuration changed",
-	"gateway.doctor.fix": "Gateway safety fix applied",
-	"gateway.restart": "Gateway restarted",
-	"policy.update": "Policy updated",
-};
+const ACTION_LABELS = new Map(
+	Object.entries({
+		"agent.auth.account-remove": "Agent account removed",
+		"agent.auth.account-switch": "Agent account switched",
+		"agent.auth.login": "Agent authenticated",
+		"agent.auth.logout": "Agent signed out",
+		"agent.capabilities.update": "Agent capabilities changed",
+		"agent.create": "Agent created",
+		"agent.delete": "Agent deleted",
+		"agent.import": "Agent imported",
+		"agent.migrate": "Agent migrated",
+		"agent.prompt-version.create": "Prompt version saved",
+		"agent.prompt-version.restore": "Prompt version restored",
+		"agent.published.install": "Published agent installed",
+		"agent.runtime.update": "Agent runtime updated",
+		"agent.session.delete": "Agent session deleted",
+		"agent.session.load": "Agent session loaded",
+		"agent.setup.import": "Agent setup imported",
+		"agent.thread.import": "Agent thread imported",
+		"agent.update": "Agent configuration changed",
+		"gateway.doctor.fix": "Gateway safety fix applied",
+		"gateway.restart": "Gateway restarted",
+		"policy.update": "Policy updated",
+	})
+);
 
 function actionKey(action: string): string {
 	return action.split(":", 1)[0]?.trim() ?? action;
@@ -57,7 +64,7 @@ function actionKey(action: string): string {
 
 export function passportActionLabel(action: string): string {
 	const key = actionKey(action);
-	const known = ACTION_LABELS[key];
+	const known = ACTION_LABELS.get(key);
 	if (known) {
 		return known;
 	}
@@ -96,74 +103,11 @@ function compactId(value: string | null | undefined): string | null {
 	return value.length > 20 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value;
 }
 
-function detailsFromGateway(entry: {
-	backend: string | null;
-	command: string | null;
-	costMicroUsd?: number | null;
-	durationMs: number | null;
-	error: string | null;
-	eventType: string;
-	feature: string | null;
-	inputTokens: number;
-	latencyMs: number;
-	model: string;
-	outputTokens: number;
-	provider: string;
-}): string {
-	const parts: string[] = [];
-	if (entry.eventType === "model_call") {
-		parts.push(`${entry.provider} · ${entry.model}`);
-		parts.push(`tokens ${entry.inputTokens + entry.outputTokens}`);
-		parts.push(`latency ${entry.latencyMs}ms`);
-	} else {
-		if (entry.backend) {
-			parts.push(entry.backend);
-		}
-		if (entry.command) {
-			parts.push(entry.command);
-		}
-		if (entry.durationMs !== null) {
-			parts.push(`duration ${entry.durationMs}ms`);
-		}
-	}
-	if (entry.feature) {
-		parts.push(`surface ${entry.feature}`);
-	}
-	if (entry.costMicroUsd !== undefined && entry.costMicroUsd !== null) {
-		parts.push(`cost ${entry.costMicroUsd}µUSD`);
-	}
-	if (entry.error) {
-		parts.push(`error: ${entry.error}`);
-	}
-	return parts.join(" · ") || "No additional metadata";
-}
-
-function detailsFromControl(entry: OrganizationAuditEntry): string {
-	const parts: string[] = [];
-	if (entry.feature) {
-		parts.push(`surface ${entry.feature}`);
-	}
-	for (const [key, value] of Object.entries(entry.details)) {
-		if (value === null || value === undefined) {
-			continue;
-		}
-		if (typeof value === "string" || typeof value === "number") {
-			parts.push(`${key}: ${value}`);
-		} else if (typeof value === "boolean") {
-			parts.push(`${key}: ${value ? "yes" : "no"}`);
-		}
-	}
-	if (entry.error) {
-		parts.push(`error: ${entry.error}`);
-	}
-	return parts.join(" · ") || "Change accepted by the control plane";
-}
-
 function userLabel(
 	name: string | null | undefined,
 	id: string | null | undefined
 ): string | null {
-	return name ?? (id ? `User ${compactId(id)}` : null);
+	return name ?? (id ? tl("User {id}", { id: compactId(id) }) : null);
 }
 
 export function passportRowFromGateway(
@@ -179,7 +123,7 @@ export function passportRowFromGateway(
 		actorLabel: isControl ? (initiatedBy ?? "Gateway admin") : agentName,
 		actorType: isControl ? (entry.user_id ? "user" : "gateway") : "agent",
 		agentAction: !isControl,
-		details: detailsFromGateway({
+		details: passportGatewayDetails({
 			backend: entry.backend,
 			command: entry.command,
 			costMicroUsd: entry.cost_micro_usd,
@@ -221,7 +165,7 @@ export function passportRowFromOrganizationActivity(
 		actorLabel: agentName,
 		actorType: "agent",
 		agentAction: true,
-		details: detailsFromGateway(entry),
+		details: passportGatewayDetails(entry),
 		eventLabel: eventLabel(type),
 		eventType: type,
 		id: `org-activity:${entry.id}`,
@@ -242,7 +186,9 @@ export function passportRowFromOrganizationControl(
 	const actorLabel =
 		entry.actor.name ??
 		entry.actor.email ??
-		(entry.actor.id ? `User ${compactId(entry.actor.id)}` : "System");
+		(entry.actor.id
+			? tl("User {id}", { id: compactId(entry.actor.id) })
+			: tl("System"));
 	const isAgentAction =
 		entry.agentId !== null ||
 		entry.target.startsWith("agent:") ||
@@ -253,7 +199,7 @@ export function passportRowFromOrganizationControl(
 		actorLabel,
 		actorType: entry.actor.type,
 		agentAction: false,
-		details: detailsFromControl(entry),
+		details: passportControlDetails(entry),
 		eventLabel: passportActionLabel(entry.action),
 		eventType: entry.eventType || "control_change",
 		id: `org-control:${entry.id}`,

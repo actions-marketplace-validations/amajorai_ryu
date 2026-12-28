@@ -2,12 +2,13 @@
 
 import { useEquationElement, useEquationInput } from "@platejs/math/react";
 import { BlockSelectionPlugin } from "@platejs/selection/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/editor/ui/button.tsx";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
-} from "@ryu/ui/components/editor/ui/popover.tsx";
+} from "@ryu/ui/components/popover.tsx";
 import { inlineSuggestionVariants } from "@ryu/ui/lib/suggestion.ts";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { CornerDownLeftIcon, RadicalIcon } from "lucide-react";
@@ -27,15 +28,14 @@ import TextareaAutosize, {
 	type TextareaAutosizeProps,
 } from "react-textarea-autosize";
 
-export function EquationElement(props: PlateElementProps<TEquationElement>) {
+export function EquationElement(
+	props: PlateElementProps<TEquationElement> & { lineBreakBadge?: ReactNode }
+) {
 	const selected = useSelected();
 	const [open, setOpen] = useState(selected);
 	const katexRef = useRef<HTMLDivElement | null>(null);
-	const lineBreakBadge = (
-		props as PlateElementProps<TEquationElement> & {
-			lineBreakBadge?: ReactNode;
-		}
-	).lineBreakBadge;
+	const lineBreakBadge = props.lineBreakBadge;
+	const tl = useLiteralMessages();
 
 	useEquationElement({
 		element: props.element,
@@ -76,7 +76,7 @@ export function EquationElement(props: PlateElementProps<TEquationElement>) {
 					) : (
 						<div className="flex h-7 w-full items-center gap-2 whitespace-nowrap text-muted-foreground text-sm">
 							<RadicalIcon className="size-6 text-muted-foreground/80" />
-							<div>Add a Tex equation</div>
+							<div>{tl("Add a Tex equation")}</div>
 						</div>
 					)}
 					{lineBreakBadge}
@@ -108,6 +108,7 @@ export function InlineEquationElement(
 		[]
 	);
 	const [open, setOpen] = useState(selected && isCollapsed);
+	const tl = useLiteralMessages();
 
 	useEffect(() => {
 		if (selected && isCollapsed) {
@@ -135,9 +136,9 @@ export function InlineEquationElement(
 	return (
 		<PlateElement
 			{...props}
-			className={cn(
+			className={
 				"mx-1 inline-block select-none rounded-sm [&_.katex-display]:my-0!"
-			)}
+			}
 		>
 			<Popover modal={false} onOpenChange={setOpen} open={open}>
 				<PopoverTrigger
@@ -148,9 +149,9 @@ export function InlineEquationElement(
 								"h-6",
 								inlineSuggestionVariants(),
 								((element.texExpression.length > 0 && open) || selected) &&
-									"after:bg-brand/15",
+									"after:bg-primary/15",
 								element.texExpression.length === 0 &&
-									"text-muted-foreground after:bg-neutral-500/10"
+									"text-muted-foreground after:bg-muted-foreground/10"
 							)}
 							contentEditable={false}
 						/>
@@ -166,7 +167,7 @@ export function InlineEquationElement(
 					{element.texExpression.length === 0 && (
 						<span>
 							<RadicalIcon className="me-1 inline-block h-[19px] w-4 py-[1.5px] align-text-bottom" />
-							New equation
+							{tl("New equation")}
 						</span>
 					)}
 				</PopoverTrigger>
@@ -220,6 +221,9 @@ const EquationPopoverContent = ({
 		if (isInline) {
 			editor.tf.select(element, { focus: true, next: true });
 		} else {
+			// SAFETY: Native blockSelection.set normalizes an array to its entries
+			// and a scalar to a one-entry Set. Keep that existing behavior without
+			// claiming the raw node identity satisfies its narrower string type.
 			editor
 				.getApi(BlockSelectionPlugin)
 				.blockSelection.set(element.id as string);

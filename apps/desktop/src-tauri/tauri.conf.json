@@ -3,12 +3,13 @@
   "productName": "Ryu",
   "mainBinaryName": "Ryu",
   "identifier": "ai.amajor.ryu.desktop",
-  "version": "0.4.0",
+  "version": "0.5.5",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
     "beforeDevCommand": "bun run dev:vite",
-    "beforeBuildCommand": "bun run build:vite"
+    "beforeBuildCommand": "bun run build:vite",
+    "beforeBundleCommand": "bun scripts/dmg-background.mjs"
   },
   "app": {
     "withGlobalTauri": false,
@@ -37,6 +38,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "A Major Pte. Ltd.",
+    "copyright": "Copyright © 2026 A Major Pte. Ltd.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -44,7 +47,63 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "dmg": {
+        "background": "macos/dmg-background.tiff",
+        "windowSize": { "width": 660, "height": 428 },
+        "appPosition": { "x": 170, "y": 196 },
+        "applicationFolderPosition": { "x": 490, "y": 196 }
+      },
+      "files": {
+        "Resources/en.lproj/InfoPlist.strings": "locales/en.lproj/InfoPlist.strings",
+        "Resources/ar.lproj/InfoPlist.strings": "locales/ar.lproj/InfoPlist.strings",
+        "Resources/de.lproj/InfoPlist.strings": "locales/de.lproj/InfoPlist.strings",
+        "Resources/es.lproj/InfoPlist.strings": "locales/es.lproj/InfoPlist.strings",
+        "Resources/fr.lproj/InfoPlist.strings": "locales/fr.lproj/InfoPlist.strings",
+        "Resources/hi.lproj/InfoPlist.strings": "locales/hi.lproj/InfoPlist.strings",
+        "Resources/it.lproj/InfoPlist.strings": "locales/it.lproj/InfoPlist.strings",
+        "Resources/ja.lproj/InfoPlist.strings": "locales/ja.lproj/InfoPlist.strings",
+        "Resources/ko.lproj/InfoPlist.strings": "locales/ko.lproj/InfoPlist.strings",
+        "Resources/pl.lproj/InfoPlist.strings": "locales/pl.lproj/InfoPlist.strings",
+        "Resources/pt-BR.lproj/InfoPlist.strings": "locales/pt-BR.lproj/InfoPlist.strings",
+        "Resources/ru.lproj/InfoPlist.strings": "locales/ru.lproj/InfoPlist.strings",
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "locales/zh-Hans.lproj/InfoPlist.strings"
+      }
+    },
+    "windows": {
+      "nsis": {
+        "languages": [
+          "English",
+          "Arabic",
+          "German",
+          "Spanish",
+          "French",
+          "Hindi",
+          "Italian",
+          "Japanese",
+          "Korean",
+          "Polish",
+          "PortugueseBR",
+          "Russian",
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false,
+        "customLanguageFiles": {
+          "Hindi": "nsis/Hindi.nsh",
+          "Polish": "nsis/Polish.nsh"
+        },
+        "installerHooks": "nsis/installer-hooks.nsh",
+        "installerIcon": "windows/installer-icon.ico",
+        "sidebarImage": "windows/installer-sidebar.bmp",
+        "headerImage": "windows/installer-header.bmp"
+      },
+      "wix": {
+        "language": "en-US",
+        "bannerPath": "windows/wix-banner.bmp",
+        "dialogImagePath": "windows/wix-dialog.bmp"
+      }
+    }
   },
   "plugins": {
     "deep-link": {

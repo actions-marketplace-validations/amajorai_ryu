@@ -1,6 +1,11 @@
 "use client";
+import { z } from "zod";
+import {
+	isNativeFunction,
+	isNativeText,
+} from "../lib/native-primitive-observation.ts";
 
-// svgl.app brand marks, resolved by id — the colour half of the icon story.
+// svgl.app brand marks, resolved by id, the colour half of the icon story.
 //
 // {@link iconToUrl} (icon.tsx) covers Iconify: 200k+ *monochrome* glyphs, painted
 // with a CSS mask so they inherit `currentColor`. That is exactly wrong for a brand
@@ -8,7 +13,7 @@
 // single-colour silhouette. So branded listings resolve through here instead and
 // render as a real `<img>`, in the brand's own colours.
 //
-// An id is `svgl:<slug>` — the slug svgl serves at `/library/<slug>.svg`. A brand
+// An id is `svgl:<slug>`, the slug svgl serves at `/library/<slug>.svg`. A brand
 // whose mark needs a different treatment per theme can spell both out,
 // `svgl:<light>|<dark>`; otherwise {@link useSvglRoute} fills the dark variant in
 // from svgl's own API, which is where the per-brand `route` (a string, or a
@@ -36,8 +41,8 @@ export function svglLibraryUrl(slug: string): string {
 }
 
 /** True for an id this module owns (`svgl:brave`). */
-export function isSvglIcon(icon: string | null | undefined): boolean {
-	return typeof icon === "string" && icon.trim().startsWith(SVGL_PREFIX);
+export function isSvglIcon(icon: string | null | undefined): icon is string {
+	return isNativeText(icon) && icon.trim().startsWith(SVGL_PREFIX);
 }
 
 /**
@@ -54,7 +59,7 @@ export function parseSvglIcon(
 	if (!isSvglIcon(icon)) {
 		return null;
 	}
-	const body = (icon as string).trim().slice(SVGL_PREFIX.length);
+	const body = icon.trim().slice(SVGL_PREFIX.length);
 	const [light, dark] = body.split("|", 2).map((s) => s.trim());
 	if (!isSafeSlug(light)) {
 		return null;
@@ -65,17 +70,29 @@ export function parseSvglIcon(
 const SAFE_SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 
 function isSafeSlug(value: string | undefined): value is string {
-	return Boolean(value) && SAFE_SLUG.test(value as string);
+	return Boolean(value) && SAFE_SLUG.test(value!);
 }
 
 // ---------------------------------------------------------------------------
 // The svgl index: one lazy fetch per session, shared by every card.
 // ---------------------------------------------------------------------------
 
-interface SvglApiEntry {
-	route?: string | { dark?: string; light?: string };
-	title?: string;
-}
+// Only the native JSON fields consumed to choose a brand route are projected;
+// this does not validate or describe the complete SVGL provider response.
+const svglRouteSelectionSchema = z.object({
+	route: z
+		.union([
+			z.string(),
+			z.object({
+				dark: z.string().nullish(),
+				light: z.string().nullish(),
+			}),
+		])
+		.nullish(),
+	title: z.string().nullish(),
+});
+const svglRouteIndexSchema = z.array(svglRouteSelectionSchema);
+type SvglApiEntry = z.infer<typeof svglRouteSelectionSchema>;
 
 let index: Map<string, SvglRoute> | null = null;
 let inFlight: Promise<void> | null = null;
@@ -98,11 +115,11 @@ function buildIndex(entries: SvglApiEntry[]): Map<string, SvglRoute> {
 	const map = new Map<string, SvglRoute>();
 	for (const entry of entries) {
 		const route = entry.route;
-		let light: string | undefined;
+		let light: string | null | undefined;
 		let dark: string | null = null;
-		if (typeof route === "string") {
+		if (isNativeText(route)) {
 			light = route;
-		} else if (route && typeof route === "object") {
+		} else if (route) {
 			light = route.light;
 			dark = route.dark ?? null;
 		}
@@ -116,7 +133,7 @@ function buildIndex(entries: SvglApiEntry[]): Map<string, SvglRoute> {
 		}
 		if (entry.title) {
 			const key = normalizeTitle(entry.title);
-			// A slug is the more precise key — never let a title collision shadow one.
+			// A slug is the more precise key, never let a title collision shadow one.
 			if (key && !map.has(key)) {
 				map.set(key, resolved);
 			}
@@ -127,15 +144,18 @@ function buildIndex(entries: SvglApiEntry[]): Map<string, SvglRoute> {
 
 /** Fetch the index once. Failure is silent and permanent for the session: every
  *  `svgl:` id still resolves through {@link svglLibraryUrl}, so a card shows the
- *  brand's light mark rather than nothing. */
+ *  brand's light mark rather than nothing. Malformed consumed route/title fields
+ *  reject the index as a whole and use the same silent light-mark fallback. */
 function ensureIndex(): void {
-	if (index || inFlight || typeof fetch !== "function") {
+	if (index || inFlight || !isNativeFunction(globalThis.fetch)) {
 		return;
 	}
 	inFlight = fetch(SVGL_API)
 		.then((res) => (res.ok ? res.json() : []))
-		.then((json: unknown) => {
-			index = buildIndex(Array.isArray(json) ? (json as SvglApiEntry[]) : []);
+		.then((json) => {
+			index = buildIndex(
+				Array.isArray(json) ? svglRouteIndexSchema.parse(json) : []
+			);
 		})
 		.catch(() => {
 			index = new Map();
@@ -151,8 +171,8 @@ function ensureIndex(): void {
 /**
  * Resolve one `svgl:` id to its brand mark.
  *
- * The direct `/library/<slug>.svg` URL is returned immediately — nothing waits on
- * the network — and svgl's API index, once it lands, only ever ADDS the dark
+ * The direct `/library/<slug>.svg` URL is returned immediately, nothing waits on
+ * the network, and svgl's API index, once it lands, only ever ADDS the dark
  * variant for brands whose mark needs one. An explicit `svgl:<light>|<dark>` in
  * the manifest always wins over what the index says.
  */
@@ -183,7 +203,7 @@ function subscribe(listen: () => void): () => void {
 }
 
 /** The module-level index IS the snapshot: it is replaced exactly once (or never),
- *  so its identity is a stable, correct `getSnapshot` — no per-render allocation
+ *  so its identity is a stable, correct `getSnapshot`, no per-render allocation
  *  and no tearing. */
 function getIndex(): Map<string, SvglRoute> | null {
 	return index;
@@ -196,7 +216,7 @@ function getServerIndex(): null {
 
 /**
  * Subscribe to the svgl index, kicking off its one fetch on first use. Returns
- * null until it lands (and forever if it fails) — callers must stay useful then.
+ * null until it lands (and forever if it fails), callers must stay useful then.
  *
  * `useSyncExternalStore` rather than local state: the index is process-wide, so a
  * grid of cards shares one fetch and one snapshot, and a card that mounts in the

@@ -1,0 +1,303 @@
+/*
+ * Agent (Console) card motion, one 9s loop that starts and ends on the still
+ * (support just filed, research waiting on approval, triage queued).
+ *   support   its steps reset and run again left to right (staggered by
+ *             --delay); at 62-70% it files a new entry into the history
+ *   research  approved at 16-20%, finishes its last two steps, then runs
+ *             again and is back waiting at the gate by 84%
+ *   triage    advances two steps and returns to the queue
+ * Base rules are the still; keyframes animate transform and opacity only.
+ */
+
+.track {
+	stroke: currentColor;
+	stroke-opacity: 0.22;
+	stroke-width: 1;
+}
+
+.supportStep,
+.early,
+.lit,
+.supportDone,
+.researchDone {
+	fill: var(--scene-accent);
+}
+
+.late,
+.triageA,
+.triageB,
+.pending {
+	opacity: 0.25;
+	fill: currentColor;
+}
+
+.ring {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-width: 1.2;
+}
+
+.researchDone {
+	opacity: 0;
+}
+
+.queued {
+	opacity: 0.4;
+	fill: currentColor;
+}
+
+.gate {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1.2;
+}
+
+.approved {
+	opacity: 0;
+}
+
+.tag {
+	fill: var(--background);
+	stroke: var(--scene-accent);
+	stroke-width: 1;
+}
+
+.panel {
+	fill: var(--background);
+	stroke: currentColor;
+	stroke-opacity: 0.42;
+	stroke-width: 1;
+}
+
+.entry {
+	opacity: 0.45;
+	fill: currentColor;
+}
+
+.incoming {
+	opacity: 0;
+}
+
+@keyframes support-step {
+	0%,
+	8%,
+	38%,
+	100% {
+		opacity: 1;
+	}
+	12%,
+	34% {
+		opacity: 0.25;
+	}
+}
+
+@keyframes support-done {
+	0%,
+	8%,
+	62%,
+	100% {
+		opacity: 1;
+	}
+	12%,
+	58% {
+		opacity: 0;
+	}
+}
+
+@keyframes list {
+	0%,
+	62% {
+		transform: translateY(0);
+	}
+	70%,
+	100% {
+		transform: translateY(16px);
+	}
+}
+
+@keyframes incoming {
+	0%,
+	62% {
+		opacity: 0;
+	}
+	70%,
+	100% {
+		opacity: 1;
+	}
+}
+
+@keyframes outgoing {
+	0%,
+	62% {
+		opacity: 1;
+	}
+	68%,
+	100% {
+		opacity: 0;
+	}
+}
+
+@keyframes early {
+	0%,
+	56%,
+	74%,
+	100% {
+		opacity: 1;
+	}
+	60%,
+	70% {
+		opacity: 0.25;
+	}
+}
+
+@keyframes late {
+	0%,
+	22%,
+	60%,
+	100% {
+		opacity: 0.25;
+	}
+	26%,
+	56% {
+		opacity: 1;
+	}
+}
+
+@keyframes gate {
+	0%,
+	16%,
+	84%,
+	100% {
+		opacity: 1;
+	}
+	20%,
+	80% {
+		opacity: 0;
+	}
+}
+
+@keyframes approved {
+	0%,
+	16%,
+	60%,
+	100% {
+		opacity: 0;
+	}
+	20%,
+	56% {
+		opacity: 1;
+	}
+}
+
+@keyframes ask {
+	0%,
+	14%,
+	86%,
+	100% {
+		opacity: 1;
+	}
+	18%,
+	82% {
+		opacity: 0;
+	}
+}
+
+@keyframes research-done {
+	0%,
+	30%,
+	60%,
+	100% {
+		opacity: 0;
+	}
+	34%,
+	56% {
+		opacity: 1;
+	}
+}
+
+@keyframes triage-a {
+	0%,
+	40%,
+	84%,
+	100% {
+		opacity: 0.25;
+	}
+	44%,
+	80% {
+		opacity: 1;
+	}
+}
+
+@keyframes triage-b {
+	0%,
+	52%,
+	84%,
+	100% {
+		opacity: 0.25;
+	}
+	56%,
+	80% {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.root[data-inview] * {
+		animation-duration: 9s;
+		animation-timing-function: ease-in-out;
+		animation-delay: var(--delay, 0s);
+		animation-iteration-count: infinite;
+	}
+
+	.root[data-inview] .supportStep {
+		animation-name: support-step;
+	}
+
+	.root[data-inview] .supportDone {
+		animation-name: support-done;
+	}
+
+	.root[data-inview] .list {
+		animation-name: list;
+	}
+
+	.root[data-inview] .incoming {
+		animation-name: incoming;
+	}
+
+	.root[data-inview] .outgoing {
+		animation-name: outgoing;
+	}
+
+	.root[data-inview] .early {
+		animation-name: early;
+	}
+
+	.root[data-inview] .late {
+		animation-name: late;
+	}
+
+	.root[data-inview] .gate {
+		animation-name: gate;
+	}
+
+	.root[data-inview] .approved {
+		animation-name: approved;
+	}
+
+	.root[data-inview] .ask {
+		animation-name: ask;
+	}
+
+	.root[data-inview] .researchDone {
+		animation-name: research-done;
+	}
+
+	.root[data-inview] .triageA {
+		animation-name: triage-a;
+	}
+
+	.root[data-inview] .triageB {
+		animation-name: triage-b;
+	}
+}

@@ -11,6 +11,8 @@ export default defineConfig({
 	optimizeDeps: {
 		entries: ["extension-health-performance-proof.html"],
 		include: ["lucide-react"],
+
+		esbuildOptions: { target: "esnext" },
 	},
 	resolve: {
 		dedupe: ["react", "react-dom"],
@@ -28,6 +30,9 @@ export default defineConfig({
 		},
 	},
 	build: {
+		// esbuild 0.28 refuses to lower destructuring for Vite's default build
+		// targets, which fails the proof build; target what Chromium runs.
+		target: "esnext",
 		rollupOptions: {
 			input: path.resolve(
 				import.meta.dirname,

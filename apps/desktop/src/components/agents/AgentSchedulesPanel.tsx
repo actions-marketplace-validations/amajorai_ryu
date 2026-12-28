@@ -1,15 +1,20 @@
-import { Delete01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import {
+	Delete01Icon,
+	PlusSignIcon,
+	Time04Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	NativeSelect,
 	NativeSelectOption,
-} from "@ryu/ui/components/native-select";
-import { Switch } from "@ryu/ui/components/switch";
-import { Textarea } from "@ryu/ui/components/textarea";
+} from "@ryu/ui/components/native-select.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
+import { Textarea } from "@ryu/ui/components/textarea.tsx";
+import { QuietEmpty } from "@/src/components/agents/shared/quiet-empty.tsx";
 import {
 	SettingsCard,
 	SettingsSection,
@@ -52,6 +57,7 @@ export function AgentSchedulesPanel({
 	schedules,
 	upgradeRequired = false,
 }: AgentSchedulesPanelProps) {
+	const tl = useLiteralMessages();
 	const update = (index: number, patch: Partial<AgentScheduleDraft>) => {
 		onChange(
 			schedules.map((schedule, currentIndex) =>
@@ -70,7 +76,7 @@ export function AgentSchedulesPanel({
 
 	return (
 		<SettingsSection
-			caption="Each entry becomes its own heartbeat job. Give every firing custom instructions so the same agent can do different work throughout the day."
+			caption="Each entry is its own heartbeat job with its own instructions."
 			headerAction={
 				<Button
 					disabled={disabled || upgradeRequired}
@@ -88,29 +94,31 @@ export function AgentSchedulesPanel({
 				<SettingsCard className="flex items-center justify-between gap-3">
 					<div>
 						<p className="font-medium text-sm">Background runs are locked</p>
-						<p className="text-muted-foreground text-xs">
+						<p className="text-detail text-muted-foreground">
 							Unlock background runs to let this agent run on its schedules.
 						</p>
 					</div>
-					<Button onClick={onRequestUpgrade} size="sm" variant="secondary">
+					<Button onClick={onRequestUpgrade} size="sm" variant="outline">
 						Unlock
 					</Button>
 				</SettingsCard>
 			) : null}
 
 			{!upgradeRequired && schedules.length === 0 ? (
-				<SettingsCard>
-					<p className="text-muted-foreground text-sm">
-						No schedules yet. Add one for a recurring run with custom
-						instructions.
-					</p>
-				</SettingsCard>
+				<QuietEmpty
+					description="Add one for a recurring run with its own instructions."
+					icon={Time04Icon}
+					title="No schedules yet"
+				/>
 			) : null}
 
 			{upgradeRequired
 				? null
 				: schedules.map((entry, index) => (
-						<SettingsCard className="mb-2.5 flex flex-col gap-4" key={entry.id}>
+						<SettingsCard
+							className="mt-2 flex flex-col gap-4 rounded-xl bg-muted/40 p-4 first:mt-0"
+							key={entry.id}
+						>
 							<div className="flex items-start gap-3">
 								<div className="min-w-0 flex-1">
 									<Label htmlFor={`agent-schedule-name-${entry.id}`}>
@@ -123,12 +131,20 @@ export function AgentSchedulesPanel({
 										onChange={(event) =>
 											update(index, { name: event.target.value })
 										}
-										placeholder={`Schedule ${index + 1}`}
+										placeholder={tl("Schedule {number}", {
+											number: String(index + 1),
+										})}
 										value={entry.name}
 									/>
 								</div>
 								<Button
-									aria-label={`Remove ${entry.name || `schedule ${index + 1}`}`}
+									aria-label={
+										entry.name
+											? tl("Remove {name}", { name: entry.name })
+											: tl("Remove schedule {number}", {
+													number: String(index + 1),
+												})
+									}
 									disabled={disabled}
 									onClick={() =>
 										onChange(
@@ -156,7 +172,8 @@ export function AgentSchedulesPanel({
 										onChange={(event) =>
 											updateSchedule(
 												index,
-												event.target.value as "cron" | "every"
+												/* SAFETY: This authored NativeSelect offers only the cron and every schedule kinds. This is a native UI selection, not a decoder for arbitrary synthetic events. */ event
+													.target.value as "cron" | "every"
 											)
 										}
 										value={entry.schedule.kind}
@@ -176,7 +193,7 @@ export function AgentSchedulesPanel({
 											: "Interval"}
 									</Label>
 									<Input
-										className="mt-1.5 font-mono"
+										className="mt-1.5"
 										disabled={disabled}
 										id={`agent-schedule-value-${entry.id}`}
 										onChange={(event) => {
@@ -195,6 +212,7 @@ export function AgentSchedulesPanel({
 											entry.schedule.kind === "cron" ? "0 9 * * 1-5" : "1h"
 										}
 										value={scheduleValue(entry.schedule)}
+										variant="code"
 									/>
 								</div>
 							</div>
@@ -243,7 +261,7 @@ export function AgentSchedulesPanel({
 								/>
 							</div>
 
-							<div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t pt-3">
+							<div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1">
 								<label
 									className="flex items-center gap-2 text-sm"
 									htmlFor={`agent-schedule-enabled-${entry.id}`}
@@ -274,9 +292,9 @@ export function AgentSchedulesPanel({
 										</p>
 									</div>
 								</div>
-								<Badge className="ml-auto" variant="secondary">
+								<span className="ms-auto text-muted-foreground text-xs">
 									{entry.schedule.kind === "cron" ? "Cron" : "Interval"}
-								</Badge>
+								</span>
 							</div>
 						</SettingsCard>
 					))}

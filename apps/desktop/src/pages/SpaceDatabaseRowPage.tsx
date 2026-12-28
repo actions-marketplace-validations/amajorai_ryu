@@ -1,7 +1,9 @@
 import { LibraryIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
-import { Checkbox } from "@ryu/ui/components/checkbox";
+import { jsonResponseValueSchema } from "@ryu/app-host/json-values";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+
 import {
 	Empty,
 	EmptyContent,
@@ -9,14 +11,15 @@ import {
 	EmptyHeader,
 	EmptyMedia,
 	EmptyTitle,
-} from "@ryu/ui/components/empty";
-import { Input } from "@ryu/ui/components/input";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Textarea } from "@ryu/ui/components/textarea";
-import { getOptionColorClass } from "@ryu/ui/lib/data-grid";
-import { cn } from "@ryu/ui/lib/utils";
-import type { CellSelectOption } from "@ryu/ui/types/data-grid";
+} from "@ryu/ui/components/empty.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
+
+import { computeFormulaColumns } from "@ryu/ui/lib/data-grid-formula.ts";
+import { isNativeText } from "@ryu/ui/lib/native-primitive-observation.ts";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
 import { MarkdownEditor } from "@/src/components/editor/MarkdownEditor.tsx";
 import { useSpacesContext } from "@/src/contexts/SpacesContext.tsx";
 import {
@@ -33,151 +36,21 @@ import {
 	type DatabaseDoc,
 	type DbColumn,
 	type DbRow,
+	type DbView,
 	parseDatabaseDoc,
 	setRowPageId,
 } from "@/src/lib/realtime/yjs-database.ts";
-
-const SAVE_DEBOUNCE_MS = 800;
-
-/** Drop the reserved collaborative `__id` before serializing to JSON. */
-function stripRowIds(rows: DbRow[]): DbRow[] {
-	return rows.map(({ __id, ...rest }) => rest);
-}
-
-/** Colored option pills for a select / multi-select property. */
-function OptionPills({
-	options,
-	selected,
-	onToggle,
-	readOnly,
-}: {
-	options: CellSelectOption[];
-	selected: Set<string>;
-	onToggle: (value: string) => void;
-	readOnly: boolean;
-}) {
-	return (
-		<div className="flex flex-wrap gap-1">
-			{options.map((option) => {
-				const isSelected = selected.has(option.value);
-				return (
-					<button
-						className={cn(
-							"rounded-full px-2 py-0.5 text-xs",
-							isSelected
-								? getOptionColorClass(option.color) || "bg-secondary"
-								: "border text-muted-foreground hover:bg-accent"
-						)}
-						disabled={readOnly}
-						key={option.value}
-						onClick={() => onToggle(option.value)}
-						type="button"
-					>
-						{option.label}
-					</button>
-				);
-			})}
-		</div>
-	);
-}
-
-/** One editable property field, dispatched by the column's cell type. */
-function PropertyField({
-	column,
-	value,
-	readOnly,
-	onChange,
-}: {
-	column: DbColumn;
-	value: unknown;
-	readOnly: boolean;
-	onChange: (value: unknown) => void;
-}) {
-	const { cell } = column;
-	if (cell.variant === "checkbox") {
-		return (
-			<Checkbox
-				checked={value === true}
-				disabled={readOnly}
-				onCheckedChange={(checked) => onChange(checked === true)}
-			/>
-		);
-	}
-	if (cell.variant === "long-text") {
-		return (
-			<Textarea
-				className="min-h-16"
-				disabled={readOnly}
-				onChange={(e) => onChange(e.target.value)}
-				value={typeof value === "string" ? value : ""}
-			/>
-		);
-	}
-	if (cell.variant === "number") {
-		return (
-			<Input
-				disabled={readOnly}
-				onChange={(e) =>
-					onChange(e.target.value === "" ? null : Number(e.target.value))
-				}
-				type="number"
-				value={typeof value === "number" ? String(value) : ""}
-			/>
-		);
-	}
-	if (cell.variant === "date") {
-		return (
-			<Input
-				disabled={readOnly}
-				onChange={(e) => onChange(e.target.value || null)}
-				type="date"
-				value={typeof value === "string" ? value.slice(0, 10) : ""}
-			/>
-		);
-	}
-	if (cell.variant === "select") {
-		const current = typeof value === "string" ? value : null;
-		return (
-			<OptionPills
-				onToggle={(v) => onChange(current === v ? null : v)}
-				options={cell.options}
-				readOnly={readOnly}
-				selected={new Set(current ? [current] : [])}
-			/>
-		);
-	}
-	if (cell.variant === "multi-select") {
-		const current = Array.isArray(value) ? (value as string[]) : [];
-		return (
-			<OptionPills
-				onToggle={(v) =>
-					onChange(
-						current.includes(v)
-							? current.filter((x) => x !== v)
-							: [...current, v]
-					)
-				}
-				options={cell.options}
-				readOnly={readOnly}
-				selected={new Set(current)}
-			/>
-		);
-	}
-	// short-text / url / fallback
-	return (
-		<Input
-			disabled={readOnly}
-			onChange={(e) => onChange(e.target.value)}
-			type={cell.variant === "url" ? "url" : "text"}
-			value={typeof value === "string" ? value : ""}
-		/>
-	);
-}
+import { spaceDisplayTitle } from "@/src/lib/spaces/display-title.ts";
+import {
+	PropertyField,
+	SAVE_DEBOUNCE_MS,
+	stripRowIds,
+} from "./SpaceDatabaseRowPage.fields.tsx";
 
 /**
  * A Notion-style database "row page": the row's columns rendered as an editable
  * properties panel (synced live through the database's CRDT room, exactly like
- * the grid) plus its own markdown body — a real child `kind:"page"` document
+ * the grid) plus its own markdown body, a real child `kind:"page"` document
  * created on first open and embedded/searchable like any page. The first column
  * is the row's title.
  */
@@ -190,6 +63,7 @@ export default function SpaceDatabaseRowPage({
 	databaseId: string;
 	rowId: string;
 }) {
+	const tl = useLiteralMessages();
 	const { getDocument, saveDocument, createPage } = useSpacesContext();
 	const openTab = useTabSelector((state) => state.openTab);
 	const updateTabTitle = useTabSelector((state) => state.updateTabTitle);
@@ -205,6 +79,9 @@ export default function SpaceDatabaseRowPage({
 	const columnsRef = useRef<DbColumn[]>([]);
 	const rowsRef = useRef<DbRow[]>([]);
 	const dbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const viewsRef = useRef<DbView[] | undefined>(undefined);
+	const [dbSaveError, setDbSaveError] = useState<string | null>(null);
+	const [savingDb, setSavingDb] = useState(false);
 
 	// Body (child page document) state.
 	const [bodyDocId, setBodyDocId] = useState<string | null>(null);
@@ -225,6 +102,7 @@ export default function SpaceDatabaseRowPage({
 				dbTitleRef.current = doc.title;
 				columnsRef.current = parsed.columns;
 				rowsRef.current = parsed.rows;
+				viewsRef.current = parsed.views;
 				setColumns(parsed.columns);
 				setRow(parsed.rows.find((r) => r.__id === rowId) ?? null);
 				setDbLoaded(true);
@@ -243,6 +121,7 @@ export default function SpaceDatabaseRowPage({
 		(snapshot: DatabaseSnapshot) => {
 			columnsRef.current = snapshot.columns;
 			rowsRef.current = snapshot.rows;
+			viewsRef.current = snapshot.views;
 			setColumns(snapshot.columns);
 			setRow(snapshot.rows.find((r) => r.__id === rowId) ?? null);
 		},
@@ -253,6 +132,7 @@ export default function SpaceDatabaseRowPage({
 		(): DatabaseDoc => ({
 			columns: columnsRef.current,
 			rows: stripRowIds(rowsRef.current),
+			views: viewsRef.current,
 		}),
 		[]
 	);
@@ -268,27 +148,45 @@ export default function SpaceDatabaseRowPage({
 	});
 	const readOnly = access === "read";
 
+	const flushDb = useCallback(async () => {
+		if (readOnly) {
+			return;
+		}
+		if (dbTimerRef.current) {
+			clearTimeout(dbTimerRef.current);
+			dbTimerRef.current = null;
+		}
+		setSavingDb(true);
+		const source = JSON.stringify({
+			columns: columnsRef.current,
+			rows: rowsRef.current,
+			views: viewsRef.current,
+		} satisfies DatabaseDoc);
+		try {
+			await saveDocument(spaceId, databaseId, dbTitleRef.current, source);
+			setDbSaveError(null);
+		} catch {
+			setDbSaveError("Couldn't save row changes. Your edits are still here.");
+		} finally {
+			setSavingDb(false);
+		}
+	}, [readOnly, saveDocument, spaceId, databaseId]);
+
 	const scheduleDbSave = useCallback(() => {
 		if (dbTimerRef.current) {
 			clearTimeout(dbTimerRef.current);
 		}
-		dbTimerRef.current = setTimeout(() => {
-			const source = JSON.stringify({
-				columns: columnsRef.current,
-				rows: stripRowIds(rowsRef.current),
-			} satisfies DatabaseDoc);
-			saveDocument(spaceId, databaseId, dbTitleRef.current, source).catch(
-				() => {
-					// Non-fatal: the embed engine may be down; local state is intact.
-				}
-			);
-		}, SAVE_DEBOUNCE_MS);
-	}, [saveDocument, spaceId, databaseId]);
+		dbTimerRef.current = setTimeout(() => void flushDb(), SAVE_DEBOUNCE_MS);
+	}, [flushDb]);
 
-	// Write one cell — live through the CRDT when collaborative, else local + save.
+	// Write one cell: live through the CRDT when collaborative, else local + save.
 	const setCell = useCallback(
-		(columnId: string, value: unknown) => {
-			if (readOnly) {
+		(
+			columnId: string,
+			value: Parameters<typeof applyCellEdits>[1][number]["value"]
+		) => {
+			const target = columns.find((column) => column.id === columnId);
+			if (readOnly || target?.cell.variant === "formula") {
 				return;
 			}
 			const doc = getCollabDoc();
@@ -296,24 +194,33 @@ export default function SpaceDatabaseRowPage({
 				applyCellEdits(doc, [{ rowId, columnId, value }]);
 				return;
 			}
+			const parsedValue = jsonResponseValueSchema.parse(value);
 			const nextRows = rowsRef.current.map((r) =>
-				r.__id === rowId ? { ...r, [columnId]: value } : r
+				r.__id === rowId ? { ...r, [columnId]: parsedValue } : r
 			);
 			rowsRef.current = nextRows;
 			setRow(nextRows.find((r) => r.__id === rowId) ?? null);
 			scheduleDbSave();
 		},
-		[readOnly, getCollabDoc, rowId, scheduleDbSave]
+		[readOnly, getCollabDoc, rowId, scheduleDbSave, columns]
+	);
+
+	// Formula columns are computed for display; storage keeps only the inputs.
+	const displayRow = useMemo(
+		() => (row ? (computeFormulaColumns([row], columns)[0] ?? row) : null),
+		[row, columns]
 	);
 
 	const titleColumnId = columns[0]?.id;
+	// A formula first property is computed, so the title shows it read-only.
+	const titleIsFormula = columns[0]?.cell.variant === "formula";
 	const titleValue =
-		titleColumnId && row ? String(row[titleColumnId] ?? "") : "";
+		titleColumnId && displayRow ? String(displayRow[titleColumnId] ?? "") : "";
 
 	// Resolve (or lazily create) the row's body page document, exactly once. Keyed
 	// on [dbLoaded, rowId] (not `row`) and reading from refs, so a CRDT snapshot
 	// arriving mid-creation can't cancel the in-flight create/fetch.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: run-once; reads refs + stable fns.
+	// run-once; reads refs + stable fns.
 	useEffect(() => {
 		if (!dbLoaded || bodyInitRef.current) {
 			return;
@@ -327,13 +234,16 @@ export default function SpaceDatabaseRowPage({
 		(async () => {
 			try {
 				let pageId =
-					typeof target.__page === "string" && target.__page
-						? target.__page
-						: null;
+					isNativeText(target.__page) && target.__page ? target.__page : null;
 				if (!pageId) {
+					if (readOnly) {
+						return;
+					}
 					const nameColumnId = columnsRef.current[0]?.id;
-					const name = nameColumnId ? String(target[nameColumnId] ?? "") : "";
-					pageId = await createPage(spaceId, name || "Untitled", databaseId);
+					const named =
+						computeFormulaColumns([target], columnsRef.current)[0] ?? target;
+					const name = nameColumnId ? String(named[nameColumnId] ?? "") : "";
+					pageId = await createPage(spaceId, name, databaseId);
 					const doc = getCollabDoc();
 					if (doc) {
 						setRowPageId(doc, rowId, pageId);
@@ -371,7 +281,7 @@ export default function SpaceDatabaseRowPage({
 				saveDocument(
 					spaceId,
 					bodyDocId,
-					titleValue || "Untitled",
+					titleValue,
 					bodyMarkdownRef.current
 				).catch(() => {
 					// Non-fatal (embed engine may be down).
@@ -382,10 +292,13 @@ export default function SpaceDatabaseRowPage({
 
 	const onBodyChange = useCallback(
 		(markdown: string) => {
+			if (readOnly) {
+				return;
+			}
 			bodyMarkdownRef.current = markdown;
 			scheduleBodySave();
 		},
-		[scheduleBodySave]
+		[readOnly, scheduleBodySave]
 	);
 
 	// Flush pending saves on unmount.
@@ -431,11 +344,7 @@ export default function SpaceDatabaseRowPage({
 	}
 
 	if (!dbLoaded) {
-		return (
-			<div className="flex h-full items-center justify-center">
-				<Spinner />
-			</div>
-		);
+		return <SkeletonRows rows={6} spacing="library" />;
 	}
 
 	if (!row) {
@@ -467,26 +376,42 @@ export default function SpaceDatabaseRowPage({
 
 	return (
 		<div className="flex h-full flex-col overflow-hidden">
-			<div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-auto px-8 py-6">
+			<div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-auto px-6 pt-6">
+				{dbSaveError && (
+					<div
+						className="mb-3 flex items-center justify-between gap-3 text-sm text-status-destructive"
+						role="alert"
+					>
+						<span>{dbSaveError}</span>
+						<Button
+							disabled={savingDb || readOnly}
+							onClick={() => void flushDb()}
+							size="sm"
+							variant="outline"
+						>
+							Retry save
+						</Button>
+					</div>
+				)}
 				{/* Title = the first column (the row's "Name"). */}
 				<Input
 					aria-label="Row title"
-					className="h-auto border-none bg-transparent px-0 font-medium text-2xl shadow-none focus-visible:ring-0"
-					disabled={readOnly || !titleColumnId}
+					disabled={readOnly || !titleColumnId || titleIsFormula}
 					onChange={(e) => {
 						if (titleColumnId) {
 							setCell(titleColumnId, e.target.value);
 						}
 						if (tabId) {
-							updateTabTitle(tabId, e.target.value || "Untitled");
+							updateTabTitle(tabId, spaceDisplayTitle(e.target.value, tl));
 						}
 					}}
 					placeholder="Untitled"
+					purpose="space-row-title"
 					value={titleValue}
 				/>
 
 				{propertyColumns.length > 0 && (
-					<div className="mt-4 flex flex-col gap-2 border-b pb-4">
+					<div className="mt-4 flex flex-col gap-2 pb-4">
 						{propertyColumns.map((column) => (
 							<div className="flex items-start gap-3" key={column.id}>
 								<span className="w-32 shrink-0 pt-1.5 text-muted-foreground text-sm">
@@ -497,7 +422,7 @@ export default function SpaceDatabaseRowPage({
 										column={column}
 										onChange={(value) => setCell(column.id, value)}
 										readOnly={readOnly}
-										value={row[column.id]}
+										value={displayRow?.[column.id]}
 									/>
 								</div>
 							</div>
@@ -511,11 +436,15 @@ export default function SpaceDatabaseRowPage({
 							initialMarkdown={bodyInitial}
 							key={bodyDocId}
 							onChangeMarkdown={onBodyChange}
+							readOnly={readOnly}
+							toolbar="two-row"
 						/>
+					) : readOnly ? (
+						<p className="text-muted-foreground text-sm">
+							This row has no page yet.
+						</p>
 					) : (
-						<div className="flex items-center gap-2 text-muted-foreground text-sm">
-							<Spinner className="size-4" /> Preparing page…
-						</div>
+						<SkeletonRows label="Preparing page…" spacing="comfortable" />
 					)}
 				</div>
 			</div>

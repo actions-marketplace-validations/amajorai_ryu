@@ -6,12 +6,13 @@
 // scroll, it is a short list of rows that PUSH a sub-page with a back button.
 // This file is that half.
 //
-// - `SettingsIconTile` — the rounded-square tinted glyph Apple puts left of every
-//   Settings row. Purely decorative: it is a landmark for the eye, so a row is
+// - `SettingsIconTile`: the glyph left of a settings row. Plain by default: a
+//   muted 16px icon that follows the row's foreground. `tone="tint"` opts back
+//   into Apple's coloured rounded square. Purely decorative either way: a row is
 //   still fully described by its label alone.
-// - `SettingsNavRow` — a `SettingsItem`-shaped row that navigates: tile, title,
+// - `SettingsNavRow`: a `SettingsItem`-shaped row that navigates: tile, title,
 //   optional right-hand value, chevron.
-// - `SettingsSubpages` — the index/detail switch. Give it pages; it renders the
+// - `SettingsSubpages`: the index/detail switch. Give it pages; it renders the
 //   index list, and pushes one page at a time with a back button above it.
 //
 // WHY THE PAGES ARE NODES AND NOT ROUTES: a settings pane is inside a modal that
@@ -22,7 +23,7 @@
 // SEARCH INTERACTION (load-bearing): a row inside a closed sub-page is NOT in the
 // DOM, and the desktop settings search reveals a row by polling the content pane
 // for its anchor, then silently giving up. So a sub-paged row would land the user
-// on the right section with nothing highlighted. `revealPageId` is the fix — the
+// on the right section with nothing highlighted. `revealPageId` is the fix, the
 // host passes the sub-page a pending search result names, and this component
 // opens it before the reveal poll expires. Keep `SettingsEntry.subpage` in
 // `settings-index.ts` in step with the page ids used here.
@@ -31,9 +32,14 @@ import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useLocalizedString } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button";
+import { DirectionalIcon } from "@ryu/ui/components/directional-icon.tsx";
 import { cn } from "@ryu/ui/lib/utils";
 import { type ReactNode, useEffect, useState } from "react";
-import { SettingsGroup, SettingsItem, SettingsSection } from "./settings-items";
+import {
+	SettingsGroup,
+	SettingsItem,
+	SettingsSection,
+} from "./settings-items.tsx";
 
 /**
  * The tint of a row's icon tile. Named rather than free-form so a surface cannot
@@ -55,7 +61,7 @@ export type SettingsTint =
 // Fixed 500-weight fills with white glyphs, in both themes deliberately: Apple's
 // Settings tiles do not dim in dark mode either, and a tile that follows the
 // theme stops being the constant landmark it exists to be.
-const TINT_CLASS: Record<SettingsTint, string> = {
+const TINT_CLASS = {
 	blue: "bg-blue-500",
 	gray: "bg-zinc-500",
 	green: "bg-emerald-500",
@@ -66,18 +72,25 @@ const TINT_CLASS: Record<SettingsTint, string> = {
 	red: "bg-red-500",
 	teal: "bg-teal-500",
 	yellow: "bg-amber-500",
-};
+} satisfies Record<SettingsTint, string>;
 
 interface SettingsIconTileProps {
 	className?: string;
 	icon: IconSvgElement;
-	/** `sm` for a sidebar row, `md` for a pane's nav list. */
+	/** `sm` for a sidebar row, `md` for a pane's nav list. Tinted tiles only. */
 	size?: "md" | "sm";
+	/** The tile colour under `tone="tint"`; ignored by a plain tile. */
 	tint?: SettingsTint;
+	/**
+	 * `plain` (default): no fill, a muted 16px glyph that turns foreground when
+	 * its sidebar row is hovered or active. `tint`: the coloured tile, opt-in.
+	 */
+	tone?: "plain" | "tint";
 }
 
 /**
- * The tinted rounded square that sits left of a settings row's label.
+ * The glyph that sits left of a settings row's label: a plain muted icon by
+ * default, or the tinted rounded square under `tone="tint"`.
  *
  * `aria-hidden` and no label of its own: every caller renders a text title next
  * to it, so announcing the glyph too would just double every row for a screen
@@ -87,24 +100,41 @@ export const SettingsIconTile = ({
 	className,
 	icon,
 	size = "md",
+	tone = "plain",
 	tint = "gray",
-}: SettingsIconTileProps) => (
-	<span
-		aria-hidden="true"
-		className={cn(
-			"flex shrink-0 items-center justify-center text-white",
-			size === "sm" ? "size-[18px] rounded-[5px]" : "size-6 rounded-[7px]",
-			TINT_CLASS[tint],
-			className
-		)}
-	>
-		<HugeiconsIcon
-			className={size === "sm" ? "size-3" : "size-4"}
-			icon={icon}
-			strokeWidth={2}
-		/>
-	</span>
-);
+}: SettingsIconTileProps) =>
+	tone === "plain" ? (
+		<span
+			aria-hidden="true"
+			className={cn(
+				"flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover/menu-button:text-foreground group-data-active/menu-button:text-foreground",
+				className
+			)}
+		>
+			<HugeiconsIcon className="size-4!" icon={icon} size={16} />
+		</span>
+	) : (
+		<span
+			aria-hidden="true"
+			className={cn(
+				"flex shrink-0 items-center justify-center text-white",
+				size === "sm"
+					? "size-[18px] rounded-(--radius-artwork-compact)"
+					: "size-6 rounded-sm",
+				TINT_CLASS[tint],
+				className
+			)}
+		>
+			{/* Important: a sidebar row sizes every descendant svg (`[&_svg]:size-4`),
+		    which would blow the glyph up to fill the tile and lose its inset. */}
+			<HugeiconsIcon
+				className={size === "sm" ? "size-2.5!" : "size-4!"}
+				icon={icon}
+				size={size === "sm" ? 10 : 16}
+				strokeWidth={2}
+			/>
+		</span>
+	);
 
 interface SettingsNavRowProps {
 	className?: string;
@@ -114,7 +144,7 @@ interface SettingsNavRowProps {
 	onClick: () => void;
 	tint?: SettingsTint;
 	title: ReactNode;
-	/** Optional muted right-hand text — the current value, iOS-style. */
+	/** Optional muted right-hand text, the current value, iOS-style. */
 	value?: ReactNode;
 }
 
@@ -134,12 +164,12 @@ export const SettingsNavRow = ({
 }: SettingsNavRowProps) => (
 	<SettingsItem
 		actions={
-			<span className="flex items-center gap-1.5">
+			<span className="flex items-center gap-2">
 				{value ? (
 					<span className="text-muted-foreground text-sm">{value}</span>
 				) : null}
-				<HugeiconsIcon
-					className="size-4 text-muted-foreground/70"
+				<DirectionalIcon
+					className="size-4 text-muted-foreground"
 					icon={ArrowRight01Icon}
 				/>
 			</span>
@@ -148,20 +178,27 @@ export const SettingsNavRow = ({
 			// `relative` is load-bearing: the title button's full-row overlay below
 			// positions against this row, not against whatever ancestor happens to be
 			// positioned.
-			"relative cursor-pointer transition-colors hover:bg-foreground/[0.04]",
+			"relative cursor-pointer",
 			className
 		)}
 		description={description}
+		navigation
 		title={
 			<button
-				className="flex w-full items-center gap-2.5 text-left"
+				className="flex w-full items-center gap-2 text-start"
 				onClick={onClick}
 				type="button"
 			>
-				{icon ? <SettingsIconTile icon={icon} tint={tint} /> : null}
+				{/* Tagged so the group's inset hairline starts past the tile, at the
+				    title, where Apple starts it. */}
+				{icon ? (
+					<span className="contents" data-slot="settings-icon-tile">
+						<SettingsIconTile icon={icon} tint={tint} />
+					</span>
+				) : null}
 				<span className="min-w-0 truncate">{title}</span>
-				{/* Stretches the button across the row so the whole row — chevron and
-				    value included — is one click target, without nesting those nodes
+				{/* Stretches the button across the row so the whole row, chevron and
+				    value included, is one click target, without nesting those nodes
 				    inside the button (a button may not contain a button). */}
 				<span aria-hidden="true" className="absolute inset-0" />
 			</button>
@@ -176,7 +213,7 @@ export interface SettingsSubpage {
 	/** One plain sentence under the sub-page's title, once opened. */
 	hint?: string;
 	icon?: IconSvgElement;
-	/** Stable id — also the value `SettingsEntry.subpage` stores. Never rename. */
+	/** Stable id: also the value `SettingsEntry.subpage` stores. Never rename. */
 	id: string;
 	tint?: SettingsTint;
 	title: string;
@@ -188,7 +225,7 @@ interface SettingsSubpagesProps {
 	/** Label of the back button. Defaults to the pane's own name if given. */
 	backLabel?: string;
 	className?: string;
-	/** Rendered above the index list — the one or two settings worth surfacing. */
+	/** Rendered above the index list, the one or two settings worth surfacing. */
 	intro?: ReactNode;
 	/** Section header above the index list. */
 	label?: string;
@@ -197,7 +234,7 @@ interface SettingsSubpagesProps {
 	openId?: string | null;
 	/**
 	 * Rendered BELOW the index list. For the trailing content of a pane that is
-	 * not a setting and does not deserve a row of its own — a plain-English
+	 * not a setting and does not deserve a row of its own, a plain-English
 	 * summary, a "learn more" block, a legal note.
 	 */
 	outro?: ReactNode;
@@ -232,6 +269,7 @@ export const SettingsSubpages = ({
 	const current = pages.find((p) => p.id === currentId) ?? null;
 	const localizedCurrentTitle = useLocalizedString(current?.title);
 	const localizedCurrentHint = useLocalizedString(current?.hint);
+	const localizedBackLabel = useLocalizedString(backLabel);
 
 	const setPage = (id: string | null) => {
 		if (!controlled) {
@@ -248,7 +286,7 @@ export const SettingsSubpages = ({
 	// render (the page bodies are inline JSX), so depending on it would re-fire
 	// this on every keystroke in any field inside a sub-page and trap the user on
 	// whichever page the last search named.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: see above — pages is a fresh array every render
+
 	useEffect(() => {
 		if (revealPageId && pages.some((p) => p.id === revealPageId)) {
 			if (!controlled) {
@@ -262,23 +300,24 @@ export const SettingsSubpages = ({
 		return (
 			<div className={cn("flex flex-col gap-4", className)}>
 				<div className="flex flex-col gap-1">
-					<Button
-						className="-ml-2 h-7 w-fit gap-1 px-2 text-muted-foreground"
-						onClick={() => setPage(null)}
-						size="sm"
-						variant="ghost"
-					>
-						<HugeiconsIcon className="size-4" icon={ArrowLeft01Icon} />
-						{backLabel}
-					</Button>
-					<div className="flex items-center gap-2.5 px-0.5">
-						{current.icon ? (
-							<SettingsIconTile icon={current.icon} tint={current.tint} />
-						) : null}
-						<h3 className="font-medium text-base">{localizedCurrentTitle}</h3>
+					{/* One back row: the back control and the page's single title. The
+					    pane's own name is the button's accessible label. */}
+					<div className="-ms-2 flex items-center gap-1">
+						<Button
+							aria-label={localizedBackLabel}
+							onClick={() => setPage(null)}
+							size="icon-sm"
+							title={localizedBackLabel}
+							variant="ghost-muted"
+						>
+							<DirectionalIcon className="size-4" icon={ArrowLeft01Icon} />
+						</Button>
+						<h3 className="font-semibold text-lg tracking-tight">
+							{localizedCurrentTitle}
+						</h3>
 					</div>
 					{localizedCurrentHint ? (
-						<p className="px-0.5 text-muted-foreground text-sm leading-snug">
+						<p className="text-detail text-muted-foreground">
 							{localizedCurrentHint}
 						</p>
 					) : null}

@@ -1,35 +1,36 @@
 "use client";
 
+import { useRichLiteralMessages } from "@ryu/i18n/react";
 import { AwardBadge } from "@ryu/ui/components/award-badge";
 import { buttonVariants } from "@ryu/ui/components/button";
 import { ChromaticTextReveal } from "@ryu/ui/components/motion/chromatic-text-reveal";
-import PageHeader from "@ryu/ui/components/page-header";
 import { StaggerReveal } from "@ryu/ui/components/stagger-reveal";
 import { cn } from "@ryu/ui/lib/utils";
 import { Library } from "lucide-react";
 import Link from "next/link";
 import { DEMO_HREF } from "./data/resources.tsx";
 import HeroDesktopDemo from "./hero-desktop-demo.tsx";
-import { landingHeadlineClass } from "./landing-typography.ts";
 
 const DECOSMIC_HREF = "https://decosmic.com";
+const CREDIT_LINK_CLASS =
+	"inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 transition-colors hover:text-foreground/80 hover:underline";
 const AMAJOR_HREF = "https://amajor.ai";
-/** Placeholder — swap for the real Product Hunt post URL before flipping the flag. */
+/** Placeholder: swap for the real Product Hunt post URL before flipping the flag. */
 const PRODUCT_HUNT_HREF = "https://www.producthunt.com/products/ryu";
 
 /**
  * The Product Hunt badge is staged, not live: flip this to `true` on the day the
  * award is actually won. It gates the *render*, not a `hidden` class, because a
- * CSS-hidden badge still ships in the DOM — crawlers, scrapers and view-source
+ * CSS-hidden badge still ships in the DOM, crawlers, scrapers and view-source
  * would all find us claiming an award we have not won yet.
  */
 const SHOW_AWARD_BADGE = false;
 
 /**
- * The homepage is the Bot launch page. Console and Platform stay in the product
+ * The homepage is the Bot launch page. Agent and Platform stay in the product
  * navigation; this hero only needs to make the managed Bot concrete.
  */
-const HERO_TITLE = "Meet Ryu Bot.";
+const HERO_TITLE = "Meet Bot.";
 
 /**
  * The headline gets the same chromatic sweep every section header on this page
@@ -37,11 +38,11 @@ const HERO_TITLE = "Meet Ryu Bot.";
  * moving clipped gradient.
  *
  * It is composed here rather than handing the whole string to `ChromaticTextReveal`
- * because that component wraps its own `prefix` in `whitespace-nowrap` — fine for a
+ * because that component wraps its own `prefix` in `whitespace-nowrap`, fine for a
  * three-word section header, but it would force this two-line headline onto one
  * unbreakable line. So the prefix stays ordinary wrapping text inside the heading and
  * only the last word goes through the sweep, with the component's own leading NBSP as
- * the separator (hence no JSX space here — one would double it).
+ * the separator (hence no JSX space here, one would double it).
  */
 const HERO_TITLE_LAST_SPACE = HERO_TITLE.lastIndexOf(" ");
 // Guarded the same way `SectionTitle` guards it: a one-word headline has no space,
@@ -63,6 +64,7 @@ const HERO_TITLE_LAST_WORD =
 const HERO_SWEEP_DELAY_S = 0.3;
 
 export default function Hero() {
+	const tlRich = useRichLiteralMessages();
 	return (
 		<div
 			className="flex flex-col items-center gap-8 overflow-x-clip pt-14 pb-0 md:pt-20"
@@ -73,7 +75,7 @@ export default function Hero() {
 					<div className="space-y-8">
 						<StaggerReveal>
 							{/* Wrapped so StaggerReveal's cloned className/style land on a real
-							    DOM node — AwardBadge takes className but not style. */}
+							    DOM node, AwardBadge takes className but not style. */}
 							{SHOW_AWARD_BADGE && (
 								<div>
 									<AwardBadge
@@ -85,56 +87,61 @@ export default function Hero() {
 							)}
 
 							<p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground text-xs tracking-tight md:text-sm">
-								From the team behind{" "}
-								<a
-									className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 transition-colors hover:text-foreground/80 hover:underline"
-									href={DECOSMIC_HREF}
-									rel="noopener noreferrer"
-									target="_blank"
-								>
-									<span className="inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] bg-[#0099ff] text-white">
-										<Library
-											aria-hidden="true"
-											className="size-2.5"
-											strokeWidth={2.25}
-										/>
-									</span>
-									Decosmic
-								</a>
-								<span aria-hidden="true">&</span>
-								<a
-									className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 transition-colors hover:text-foreground/80 hover:underline"
-									href={AMAJOR_HREF}
-									rel="noopener noreferrer"
-									target="_blank"
-								>
-									<img
-										alt=""
-										className="size-4 shrink-0 rounded-[5px] object-cover"
-										src="/logos/amajor.png"
-									/>
-									A Major
-								</a>
+								{tlRich(
+									// The flex gap spaces the parts, so no spaces between the tags.
+									"From the team behind <decosmic>Decosmic</decosmic><and>&</and><amajor>A Major</amajor>",
+									{},
+									{
+										amajor: (chunks) => (
+											<a
+												className={CREDIT_LINK_CLASS}
+												href={AMAJOR_HREF}
+												rel="noopener noreferrer"
+												target="_blank"
+											>
+												<img
+													alt=""
+													className="size-4 shrink-0 rounded-(--radius-artwork-compact) object-cover"
+													src="/logos/amajor.png"
+												/>
+												{chunks}
+											</a>
+										),
+										and: (chunks) => <span aria-hidden="true">{chunks}</span>,
+										decosmic: (chunks) => (
+											<a
+												className={CREDIT_LINK_CLASS}
+												href={DECOSMIC_HREF}
+												rel="noopener noreferrer"
+												target="_blank"
+											>
+												<span className="inline-flex size-4 shrink-0 items-center justify-center rounded-(--radius-artwork-compact) bg-info text-white">
+													<Library
+														aria-hidden="true"
+														className="size-2.5"
+														strokeWidth={2.25}
+													/>
+												</span>
+												{chunks}
+											</a>
+										),
+									}
+								)}
 							</p>
 
-							<PageHeader
-								className="max-w-2xl whitespace-pre-line"
-								stagger={false}
-								title={
-									<>
-										{HERO_TITLE_PREFIX}
-										<ChromaticTextReveal
-											delay={HERO_SWEEP_DELAY_S}
-											loop={false}
-											once
-											prefix=""
-											startOnView
-											words={[HERO_TITLE_LAST_WORD]}
-										/>
-									</>
-								}
-								titleClassName={landingHeadlineClass}
-							/>
+							<div className="max-w-2xl whitespace-pre-line">
+								<h1 className="text-balance font-heading font-medium text-3xl text-foreground leading-tight tracking-tight md:text-4xl">
+									{HERO_TITLE_PREFIX}
+									<ChromaticTextReveal
+										delay={HERO_SWEEP_DELAY_S}
+										loop={false}
+										once
+										prefix=""
+										startOnView
+										words={[HERO_TITLE_LAST_WORD]}
+									/>
+								</h1>
+							</div>
 
 							<p className="max-w-lg text-muted-foreground text-sm leading-relaxed">
 								Managed AI you can give real work to. It has its own computer,
@@ -144,10 +151,10 @@ export default function Hero() {
 
 							<div className="flex flex-col gap-3 sm:flex-row">
 								<Link
-									className={cn(buttonVariants({ variant: "default" }))}
+									className={cn(buttonVariants({ variant: "mono" }))}
 									href="/download"
 								>
-									Get Ryu Bot
+									Get Bot
 								</Link>
 								<Link
 									className={cn(buttonVariants({ variant: "ghost" }))}

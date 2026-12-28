@@ -1,8 +1,8 @@
 // packages/marketplace/src/catalog/chrome/community-trust-notice.tsx
 //
 // The one "not reviewed by Ryu" disclosure, shared by desktop and web. Community
-// listings are discovered automatically from public GitHub topics — anyone can tag
-// a repo `ryu-app` / `ryu-plugin` and appear here — so every surface that shows one
+// listings are discovered automatically from public GitHub topics, anyone can tag
+// a repo `ryu-app` / `ryu-plugin` and appear here, so every surface that shows one
 // must also show this.
 //
 // It reads `openExternal` off the catalog host itself, so no caller threads a
@@ -11,12 +11,12 @@
 
 import { Alert02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useRichLiteralMessages } from "@ryu/i18n/react";
 import {
 	Alert,
 	AlertDescription,
 	AlertTitle,
 } from "@ryu/ui/components/alert.tsx";
-import { cn } from "@ryu/ui/lib/utils.ts";
 import { useCatalogHost } from "../host.tsx";
 
 /** The GitHub topics Core's `github-topic` catalog source discovers. Kept in sync
@@ -40,7 +40,7 @@ const BOTH_TOPICS = `${COMMUNITY_TOPICS.app} / ${COMMUNITY_TOPICS.plugin}`;
  *
  * `tone="banner"` sits above the card grid; `tone="inline"` sits in the detail
  * panel directly above the install/affordance block, which is the load-bearing
- * placement — it is unavoidable in the reading path before any install action, in
+ * placement, it is unavoidable in the reading path before any install action, in
  * both the side-pane and the dialog preview.
  */
 export default function CommunityTrustNotice({
@@ -54,26 +54,30 @@ export default function CommunityTrustNotice({
 	tone?: "banner" | "inline";
 }) {
 	const host = useCatalogHost();
+	const tlRich = useRichLiteralMessages();
 	const topicLabel = topic?.trim() ? topic.trim() : BOTH_TOPICS;
 
 	return (
 		<Alert
-			className={cn(
-				"border-warning/30 bg-warning/5 text-foreground",
-				tone === "inline" && "px-3 py-2.5",
-				className
-			)}
+			appearance="community-trust"
+			className={className}
 			data-testid="community-trust-notice"
+			inset={tone === "inline" ? "community-inline" : undefined}
 		>
 			<HugeiconsIcon className="text-status-warning" icon={Alert02Icon} />
 			<AlertTitle>Not reviewed by Ryu</AlertTitle>
 			<AlertDescription>
-				Listings are discovered automatically from the GitHub topic{" "}
-				<code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
-					{topicLabel}
-				</code>
-				. They are published by third parties and are not reviewed by Ryu, so
-				install at your own discretion.{" "}
+				{tlRich(
+					"Third-party listings from the GitHub topic <code>{topic}</code>. Install at your own discretion.",
+					{ topic: topicLabel },
+					{
+						code: (children) => (
+							<code className="rounded-lg bg-muted px-1 py-0.5 font-mono text-xs">
+								{children}
+							</code>
+						),
+					}
+				)}{" "}
 				<button
 					className="underline underline-offset-3 hover:text-foreground"
 					onClick={() => host.openExternal(COMMUNITY_TRUST_DOC_URL)}

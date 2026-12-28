@@ -6,13 +6,13 @@
 // This file is a FRAGMENT, not an ES module: Core splices it into an async IIFE
 // (crates/core/tool-exec `build_capability_adapter_program`) and it `return`s the
 // canonical result. That is why a top-level `return` is correct here, and why
-// plugins-store/*/*/adapters is excluded from Biome — a module parser rejects it.
+// plugins-store/*/*/adapters is excluded from Biome, a module parser rejects it.
 //
-// WHY THIS NEEDS AN ADAPTER AT ALL — three reasons, none of them cosmetic:
+// WHY THIS NEEDS AN ADAPTER AT ALL, three reasons, none of them cosmetic:
 //   1. Parallel search takes TWO required inputs (`objective` + `search_queries`),
 //      and the canonical verb supplies ONE (`query`). A declarative `args` map is
 //      1:1, so it cannot fan one input out to both.
-//   2. There is NO result-count parameter anywhere in Parallel's search — not in
+//   2. There is NO result-count parameter anywhere in Parallel's search, not in
 //      the REST body (`V1SearchRequest` is `additionalProperties: false`, so
 //      inventing one is a 4xx) and not in the MCP tool. `limit` therefore has to
 //      be applied client-side, here.
@@ -23,12 +23,15 @@
 // The MCP tool requires `objective`; the REST body only requires `search_queries`.
 // Sending both on both paths keeps the two paths returning comparable results,
 // which is the whole point of a fallback nobody notices.
+if (parsePrimitiveText(input?.query) === undefined || input.query.trim().length === 0) {
+	throw new Error("Parallel web.search requires a non-empty string 'query'.");
+}
 const objective = input.query;
 const search_queries = [input.query];
 
 // `fail_open` turns a 401/403 into {available:false,...}, which IS the no-key
-// signal and the only condition worth retrying. Anything else — a 5xx, a rate
-// limit, a transport failure — is passed straight through, so a broken key costs
+// signal and the only condition worth retrying. Anything else, a 5xx, a rate
+// limit, a transport failure, is passed straight through, so a broken key costs
 // ONE request rather than two.
 const keyed = await callTool({ objective, search_queries });
 
@@ -36,10 +39,10 @@ const keyed = await callTool({ objective, search_queries });
 // Guarded for undefined: the canonical arg is optional and slicing at `undefined`
 // would return nothing.
 const cap = (list) =>
-	typeof input.limit === "number" && input.limit > 0
+	parsePrimitiveNumber(input.limit) !== undefined && input.limit > 0
 		? list.slice(0, input.limit)
 		: list;
-const shape = (items, provider) => ({
+const searchResponse = (items, provider) => ({
 	results: cap(items || []).map((r) => ({
 		title: r.title || undefined,
 		url: r.url,
@@ -53,7 +56,7 @@ const shape = (items, provider) => ({
 	via: provider,
 });
 if (keyed && Array.isArray(keyed.results)) {
-	return shape(keyed.results, "api.parallel.ai");
+	return searchResponse(keyed.results, "api.parallel.ai");
 }
 if (!(keyed && keyed.available === false)) {
 	// Not a missing key: a real failure envelope. Pass it through untouched rather
@@ -61,7 +64,7 @@ if (!(keyed && keyed.available === false)) {
 	return { raw: keyed };
 }
 // No key. Parallel's public Search MCP endpoint is free and accepts a STATELESS
-// `tools/call` — no `initialize`, no session id, and (verified) no Accept header,
+// `tools/call`, no `initialize`, no session id, and (verified) no Accept header,
 // unlike exa's MCP endpoint which 406s without one.
 //
 // `session_id` and `model_name` are deliberately NOT sent. `session_id` is what
@@ -86,11 +89,11 @@ const free = await callNamed("parallel.free_search", {
 const parse = (text) => {
 	try {
 		return JSON.parse(text);
-	} catch (e) {
+	} catch  {
 		return null;
 	}
 };
-const rpc = typeof free === "string" ? parse(free) : free;
+const rpc = parsePrimitiveText(free) !== undefined ? parse(free) : free;
 const result = rpc ? rpc.result : null;
 if (rpc?.error || result?.isError) {
 	return { raw: free };
@@ -100,11 +103,32 @@ if (rpc?.error || result?.isError) {
 let payload = result ? result.structuredContent : null;
 if (!payload && result && result.content && result.content[0]) {
 	payload =
-		typeof result.content[0].text === "string"
+		parsePrimitiveText(result.content[0].text) !== undefined
 			? parse(result.content[0].text)
 			: null;
 }
 if (!(payload && Array.isArray(payload.results))) {
 	return { raw: free };
 }
-return shape(payload.results, "search.parallel.ai (free tier, no key)");
+return searchResponse(payload.results, "search.parallel.ai (free tier, no key)");
+
+// Decode with the native String internal-slot check; boxed strings remain
+// non-text inputs. This flat sandbox fragment needs no module imports.
+function parsePrimitiveText(value) {
+	try {
+		const parsed = String.prototype.valueOf.call(value);
+		return parsed === value ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+// Decode the native Number slot without coercing user-controlled objects.
+function parsePrimitiveNumber(value) {
+	try {
+		const parsed = Number.prototype.valueOf.call(value);
+		return Object.is(parsed, value) ? parsed : undefined;
+	} catch {
+		return undefined;
+	}
+}

@@ -1,7 +1,7 @@
 // The v2 infinite-canvas dashboard view (@xyflow/react). A free-form alternative
 // to the v1 grid (DashboardGrid.tsx): widgets are draggable/resizable nodes on a
 // pannable, zoomable plane with a minimap. v1 stays the default; the two views
-// share the SAME widget renderer (WidgetCard) and the SAME live-state/SSE feed —
+// share the SAME widget renderer (WidgetCard) and the SAME live-state/SSE feed,
 // HomePage owns `widgets`/`live` and hands both views identical props, so this file
 // never re-implements the data layer. Canvas position/size persists per widget via
 // the additive `canvas` layout field, leaving the grid arrangement untouched.
@@ -9,7 +9,11 @@
 // base.css is imported once in index.css (see the WorkflowCanvas note there); the
 // controls reuse the shared `.workflow-controls` styling.
 
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useChatDisplayPrefs } from "@ryu/blocks/desktop/agent-elements/chat-display-prefs.tsx";
+import { useReactFlowAriaLabels } from "@ryu/blocks/desktop/react-flow-labels.ts";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Background,
 	Controls,
@@ -24,7 +28,6 @@ import {
 	useNodesState,
 	useReactFlow,
 } from "@xyflow/react";
-import { PlusIcon } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { usePrefersReducedMotion } from "@/src/hooks/usePrefersReducedMotion.ts";
 import type { CanvasLayoutRect, Widget } from "@/src/lib/api/dashboard.ts";
@@ -56,17 +59,29 @@ function rectFor(widget: Widget): CanvasLayoutRect {
 	};
 }
 
-interface WidgetNodeData {
-	error?: string | null;
-	motionEnabled: boolean;
-	onRefresh: () => void;
-	onRemove: () => void;
-	/** Persist this node's current geometry (called on drag/resize settle). */
-	persist: () => void;
-	value: unknown;
-	widget: Widget;
-	[key: string]: unknown;
+function widgetNodeData(
+	widget: Widget,
+	liveState: WidgetLiveState | undefined,
+	motionEnabled: boolean,
+	onRefresh: (id: string) => void,
+	onRemove: (id: string) => void,
+	persist: (id: string) => void
+) {
+	return {
+		widget,
+		value:
+			liveState && liveState.value !== undefined
+				? liveState.value
+				: widget.last_value,
+		error: liveState?.error ?? widget.last_error,
+		motionEnabled,
+		onRefresh: () => onRefresh(widget.id),
+		onRemove: () => onRemove(widget.id),
+		persist: () => persist(widget.id),
+	};
 }
+
+type WidgetNodeData = ReturnType<typeof widgetNodeData>;
 
 type WidgetNode = Node<WidgetNodeData, "widget">;
 
@@ -76,7 +91,7 @@ function WidgetNodeView({ data, dragging, selected }: NodeProps<WidgetNode>) {
 	return (
 		<>
 			<NodeResizer
-				handleClassName="!size-2 !rounded-[3px] !border-background !bg-primary"
+				handleClassName="!size-2 !rounded-glyph-compact !border-background !bg-primary"
 				isVisible={selected}
 				lineClassName="!border-primary/40"
 				minHeight={MIN_NODE_H}
@@ -124,6 +139,7 @@ function CanvasInner({
 	onAddWidget,
 	onViewportCenterChange,
 }: DashboardCanvasProps) {
+	const ariaLabels = useReactFlowAriaLabels();
 	const [nodes, setNodes, onNodesChange] = useNodesState<WidgetNode>([]);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const rf = useReactFlow();
@@ -189,21 +205,14 @@ function CanvasInner({
 		setNodes((prev) => {
 			const byId = new Map(prev.map((n) => [n.id, n]));
 			return widgets.map((w) => {
-				const liveState = live[w.id];
-				const value =
-					liveState && liveState.value !== undefined
-						? liveState.value
-						: w.last_value;
-				const error = liveState?.error ?? w.last_error;
-				const data: WidgetNodeData = {
-					widget: w,
-					value,
-					error,
-					onRefresh: () => onRefresh(w.id),
-					onRemove: () => onRemove(w.id),
-					persist: () => persist(w.id),
+				const data = widgetNodeData(
+					w,
+					live[w.id],
 					motionEnabled,
-				};
+					onRefresh,
+					onRemove,
+					persist
+				);
 				const existing = byId.get(w.id);
 				if (existing) {
 					// Preserve live geometry; refresh only the render data.
@@ -243,6 +252,7 @@ function CanvasInner({
 	return (
 		<div className="h-full w-full" ref={containerRef}>
 			<ReactFlow
+				ariaLabelConfig={ariaLabels}
 				deleteKeyCode={null}
 				fitView
 				fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
@@ -259,18 +269,15 @@ function CanvasInner({
 				<Background />
 				<Controls className="workflow-controls" showInteractive={false} />
 				<MiniMap
-					className="!bottom-2 !right-2 !rounded-lg !bg-muted/40"
+					className="!bottom-2 !right-2 !rounded-lg !bg-muted"
 					pannable
 					zoomable
 				/>
 				<Panel position="top-right">
-					<button
-						className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-popover/90 px-2.5 py-1.5 font-medium text-xs shadow-sm backdrop-blur transition-colors hover:bg-accent"
-						onClick={onAddWidget}
-						type="button"
-					>
-						<PlusIcon className="size-3.5" /> Add widget
-					</button>
+					<Button onClick={onAddWidget} size="sm" variant="outline">
+						<HugeiconsIcon className="size-4" icon={PlusSignIcon} />
+						Add widget
+					</Button>
 				</Panel>
 			</ReactFlow>
 		</div>

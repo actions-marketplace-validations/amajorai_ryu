@@ -1,13 +1,13 @@
-//! `ryu-learning` — the standalone, out-of-process continual-learning sidecar.
+//! `ryu-learning`: the standalone, out-of-process continual-learning sidecar.
 //!
 //! Runs the extracted `ryu_learning` capability crate (the SQLite
 //! [`ExperienceStore`], the MetaClaw-style learning engine, and the `/api/learn/*`
 //! + `/api/experience/list` HTTP surface) as a SEPARATE PROCESS that Core spawns,
-//! health-checks, and proxies to on loopback — the same process shell every other
+//! health-checks, and proxies to on loopback, the same process shell every other
 //! extracted app uses.
 //!
 //! SCAFFOLDING STATUS (important): the learning loop is welded to Core-owned kernel
-//! subsystems it cannot reach from a separate process — the conversation store (to
+//! subsystems it cannot reach from a separate process, the conversation store (to
 //! sweep chats into the experience buffer), the RAG memory + retrieval stores (the
 //! thumbs-feedback sink, which stays Core-side), the approvals inbox (to propose a
 //! synthesized skill), the skills registry (to hot-reload after activation), the
@@ -23,13 +23,12 @@
 //! EVERY `/api/learn/*` route is protected. The gate is FAIL-CLOSED: with no token
 //! configured every protected route rejects with 401. `/health` is the ONE un-gated
 //! route (loopback probe, returns no data), so Core's pre-auth health check
-//! succeeds — mirroring `ryu-finetune`.
+//! succeeds, mirroring `ryu-finetune`.
 //!
-//! Port: `RYU_LEARNING_PORT` env, default `8002`. Data dir: resolved via the inlined
-//! `paths::ryu_dir` (`RYU_DIR`-env-first, injected by Core at spawn), so it opens the
-//! SAME `experience.db` the node uses.
-
-mod paths;
+//! Port: `RYU_LEARNING_PORT` env, default `8002`. Data dir: resolved via
+//! `ryu_sidecar_runtime::ryu_dir` (`RYU_DIR`-env-first, injected by Core at spawn,
+//! then the Storage pointer and the profile default), so it opens the SAME
+//! `db/experience.db` the node uses.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -59,7 +58,7 @@ const DEFAULT_PORT: u16 = 8002;
 /// without a broker-back HTTP surface, so it fails LOUDLY (documented `Err`) rather
 /// than returning a plausible-but-wrong default. Only the preference accessors are
 /// harmless no-ops (returning `None`/`Ok(())`), which makes every gated engine path
-/// resolve to its safe default (learning OFF) — so the surface answers rather than
+/// resolve to its safe default (learning OFF), so the surface answers rather than
 /// panics, but never silently fabricates a learning result.
 struct SidecarLearningHost;
 
@@ -158,15 +157,19 @@ async fn main() -> anyhow::Result<()> {
         "ryu-learning: SCAFFOLDING — the learning loop is welded to Core kernel subsystems and is SERVED IN-PROCESS BY CORE. This sidecar's LearningHost degrades to Err on every welded route until Core exposes broker-back endpoints."
     );
 
-    let ryu_dir = paths::ryu_dir();
+    let ryu_dir = ryu_sidecar_runtime::ryu_dir();
     ryu_learning::init_data_dir(ryu_dir.clone());
+    // `experience.db` seals its texts under the data folder's master key; this
+    // process resolves it like any standalone Ryu tool (`RYU_MASTER_KEY`, or the
+    // file key under `RYU_KEYCHAIN=off`). Without a key the store fails closed.
+    ryu_crypto::install_standalone_host();
 
     let store = ExperienceStore::open_default()?;
     let host: Arc<dyn LearningHost> = Arc::new(SidecarLearningHost);
     let ctx = LearningCtx::new(store.clone(), host, reqwest::Client::new());
 
     // The crate router (absolute `/api/learn/*` paths) with the shared-secret gate
-    // layered over the whole surface — learning has no public route.
+    // layered over the whole surface, learning has no public route.
     let gated_token = token.clone();
     let learn = routes(ctx).layer(from_fn(move |req: Request, next: Next| {
         let expected = gated_token.clone();
@@ -231,7 +234,7 @@ fn bearer_ok(provided: Option<&str>, expected: Option<&str>) -> bool {
     ct_eq(provided.unwrap_or("").as_bytes(), expected.as_bytes())
 }
 
-/// Constant-time byte comparison — no early return on the first mismatched byte.
+/// Constant-time byte comparison: no early return on the first mismatched byte.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

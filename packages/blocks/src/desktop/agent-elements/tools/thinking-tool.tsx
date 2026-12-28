@@ -1,7 +1,12 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { AgentActivity } from "@ryu/ui/components/agents/agent-activity";
+import { isNativeNumber } from "@ryu/ui/lib/native-primitive-observation.ts";
+import { formatCount } from "@ryu/ui/lib/number-format.ts";
 import { memo, useMemo } from "react";
 import { useToolComplete } from "../hooks/use-tool-complete.ts";
+import { formatDurationParts } from "../locale-format.ts";
 import type { StepState, TimelineStep } from "../types/timeline.ts";
+import type { NativeSdkValue } from "../utils/native-sdk-observation.ts";
 import {
 	mapToolInvocationToStep,
 	mapToolStateToStepState,
@@ -12,11 +17,18 @@ import { resolveThinkingStepState } from "./thinking-state.ts";
 function formatDuration(ms: number): string {
 	const totalSec = Math.max(0, Math.round(ms / 1000));
 	if (totalSec < 60) {
-		return `${totalSec}s`;
+		return formatDurationParts([[totalSec, "second"]]);
 	}
 	const minutes = Math.floor(totalSec / 60);
 	const seconds = totalSec % 60;
-	return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+	return formatDurationParts(
+		seconds > 0
+			? [
+					[minutes, "minute"],
+					[seconds, "second"],
+				]
+			: [[minutes, "minute"]]
+	);
 }
 
 export interface ThinkingCollapsedProps {
@@ -24,11 +36,11 @@ export interface ThinkingCollapsedProps {
 	expanded?: boolean;
 	onComplete: () => void;
 	onToggleExpand?: () => void;
-	outputDurationMs?: number;
+	outputDurationMs?: NativeSdkValue;
 	startedAt?: number;
 	state: StepState;
 	step: Extract<TimelineStep, { type: "tool-call" }>;
-	tokenCount?: number;
+	tokenCount?: NativeSdkValue;
 }
 
 export function ThinkingCollapsed({
@@ -39,6 +51,7 @@ export function ThinkingCollapsed({
 	outputDurationMs,
 	tokenCount,
 }: ThinkingCollapsedProps) {
+	const tl = useLiteralMessages();
 	useToolComplete(state === "animating", step.duration, onComplete);
 
 	const isAnimating = state === "animating";
@@ -49,24 +62,34 @@ export function ThinkingCollapsed({
 	// elapsed time measured while streaming. A thought loaded from history with
 	// no reported duration yields null so no bogus badge is shown.
 	const durationLabel = useMemo(() => {
-		if (typeof outputDurationMs === "number" && outputDurationMs > 0) {
+		if (isNativeNumber(outputDurationMs) && outputDurationMs > 0) {
 			return formatDuration(outputDurationMs);
 		}
 		return null;
 	}, [outputDurationMs]);
 
 	const sizeHint = useMemo(() => {
-		if (typeof tokenCount === "number" && tokenCount > 0) {
-			return `${tokenCount} tokens`;
+		if (isNativeNumber(tokenCount) && tokenCount > 0) {
+			return tl(
+				"{count, plural, one {{countText} token} other {{countText} tokens}}",
+				{
+					count: tokenCount,
+					countText: formatCount(tokenCount) ?? String(tokenCount),
+				}
+			);
 		}
 		const trimmed = reasoningText.trim();
 		if (!trimmed) {
 			return null;
 		}
-		return `${trimmed.split(/\s+/).filter(Boolean).length} words`;
-	}, [reasoningText, tokenCount]);
+		return tl("{count, plural, one {# word} other {# words}}", {
+			count: trimmed.split(/\s+/).filter(Boolean).length,
+		});
+	}, [reasoningText, tokenCount, tl]);
 
-	const summary = durationLabel ? `Thought for ${durationLabel}` : "Thought";
+	const summary = durationLabel
+		? tl("Thought for {durationLabel}", { durationLabel })
+		: "Thought";
 
 	const items = useMemo(
 		() => [
@@ -101,7 +124,7 @@ export interface ThinkingToolProps {
 	 * The chat's own status, in `getToolStatus` terms: only `"streaming"` (or
 	 * `"submitted"`) means a thought derived from `part` may still be running.
 	 * Without it a thought whose closing frame never landed (crash, Stop, Core
-	 * restart) shimmers and counts up forever — including when the thread is
+	 * restart) shimmers and counts up forever, including when the thread is
 	 * reopened days later. Every other tool row gets this guard via
 	 * `getToolStatus`; this one was called without it.
 	 */
@@ -128,7 +151,7 @@ export const ThinkingTool = memo(function ThinkingTool({
 	let onComplete: () => void;
 	// Whether `stepState` was derived from the message part or handed down by a
 	// caller that drives this row itself. Only the payload-derived value is
-	// suspect — see the freeze below.
+	// suspect; see the freeze below.
 	let stateFromPart = false;
 
 	if (externalStep && externalState && externalOnComplete) {
@@ -172,12 +195,12 @@ export const ThinkingTool = memo(function ThinkingTool({
 	// (see subagent-tool.tsx): the engine may stamp `startedAt` in provider
 	// metadata and report a final duration / reasoning-token count on the output.
 	const outputDurationMs =
-		(part?.output?.totalDurationMs as number | undefined) ??
-		(part?.output?.duration as number | undefined) ??
-		(part?.output?.duration_ms as number | undefined);
+		part?.output?.totalDurationMs ??
+		part?.output?.duration ??
+		part?.output?.duration_ms;
 	const tokenCount =
-		(part?.output?.reasoningTokens as number | undefined) ??
-		(part?.callProviderMetadata?.custom?.reasoningTokens as number | undefined);
+		part?.output?.reasoningTokens ??
+		part?.callProviderMetadata?.custom?.reasoningTokens;
 
 	return (
 		<ThinkingCollapsed

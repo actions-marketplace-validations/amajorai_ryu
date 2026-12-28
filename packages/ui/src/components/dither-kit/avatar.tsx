@@ -1,6 +1,8 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useLiteralMessages } from "@ryu/i18n/react"
+import { type CSSProperties, useEffect, useRef } from "react"
+import styles from "./dither.module.css"
 import { cn } from "./lib"
 import { rgb } from "./palette"
 import {
@@ -9,6 +11,7 @@ import {
   fnv1a,
   hueFill,
   type PixelBloom,
+  type PixelBloomStyle,
   pixelBloomStyle,
   pixelPrefersReducedMotion,
   xorshift32,
@@ -19,19 +22,23 @@ import {
 const GRID = 8
 const CELL_PX = 4 // backing px per cell → a 32×32 canvas, scaled up pixelated
 
+interface AvatarSizeStyle extends CSSProperties {
+ "--dither-avatar-size"?: string;
+}
+
 export type AvatarMirror = "auto" | "horizontal" | "vertical"
 
 export type AvatarDirection = "auto" | "up" | "down" | "left" | "right"
 
 export type DitherAvatarProps = {
-  /** The seed — same name, same avatar, every time. */
+  /** The seed: same name, same avatar, every time. */
   name: string
   /** Hue override (0–360). Derived from the name when omitted. */
   hue?: number
   /** Direction the dither fades toward transparent. "auto" picks one from the
    * name so each seed fades a different way. */
   direction?: AvatarDirection
-  /** Mirror axis. "auto" picks one from the name — half the avatars fold
+  /** Mirror axis. "auto" picks one from the name, half the avatars fold
    * left/right, half fold top/bottom. */
   mirror?: AvatarMirror
   /** Square size in px. Omit to size via className (e.g. `size-12`). */
@@ -58,13 +65,13 @@ export type DitherAvatarSeedUser = {
 
 /**
  * Canonical dither seed for a human. Every surface that renders a person's
- * dither avatar must derive the seed from THIS precedence — handle, then
- * display name, then email, then id — so one human gets one avatar everywhere.
+ * dither avatar must derive the seed from THIS precedence, handle, then
+ * display name, then email, then id, so one human gets one avatar everywhere.
  *
  * PUBLIC identity first, deliberately. The precedence used to lead with the
  * stable user id, which is the better key in the abstract: ids never collide
  * and never change. But the id is also invisible. Nothing else on screen is
- * derived from it, so the avatar's colour agreed with nothing — most visibly on
+ * derived from it, so the avatar's colour agreed with nothing, most visibly on
  * the membership pass, whose backdrop is seeded off the handle the member
  * chose, leaving a glyph in one hue sitting on a card in another. Seeding off
  * what a person is actually CALLED is what makes the whole surface read as one
@@ -87,7 +94,7 @@ const DRAWN_DIRECTIONS = ["right", "down", "left", "up"] as const
 /**
  * Everything the seed decides, drawn from ONE PRNG stream. It lives apart from
  * `avatarModel` so other surfaces can ask the seed for a single one of its
- * draws — the hue, say — without re-deriving the stream order and silently
+ * draws (the hue, say) without re-deriving the stream order and silently
  * drifting out of step with the avatar the answer is supposed to match.
  */
 function seedDraw(name: string) {
@@ -103,8 +110,8 @@ function seedDraw(name: string) {
 
 /**
  * The hue (0–360) this seed's avatar is drawn in. Exported so a surface that
- * puts something else beside the avatar — the waitlist pass paints its shader
- * backdrop in it — is coloured by the same draw rather than by a second,
+ * puts something else beside the avatar, the waitlist pass paints its shader
+ * backdrop in it, is coloured by the same draw rather than by a second,
  * lookalike hash that would disagree for some seeds.
  */
 export function ditherAvatarHue(name: string): number {
@@ -125,8 +132,8 @@ function avatarModel(
   const hue = hueProp ?? drawnHue
   const direction = directionProp === "auto" ? drawnDirection : directionProp
 
-  const on = new Array<boolean>(GRID * GRID)
-  const density = new Array<number>(GRID * GRID)
+  const on = Array<boolean>(GRID * GRID)
+  const density = Array<number>(GRID * GRID)
   for (let r = 0; r < GRID; r++) {
     for (let c = 0; c < GRID; c++) {
       const i = vertical
@@ -186,7 +193,7 @@ function paintAvatar(
     for (let r = 0; r < GRID; r++) {
       for (let c = 0; c < GRID; c++) {
         if (!model.on[r * GRID + c]) continue
-        // Cells materialize in Bayer order — the entrance is made of the same
+        // Cells materialize in Bayer order, the entrance is made of the same
         // matrix as the texture.
 		const start = (BAYER4[r % 4]?.[c % 4] ?? 0) * 0.7
         const cellAlpha = clamp01((progress - start) / 0.3)
@@ -230,7 +237,7 @@ function paintAvatar(
 }
 
 /**
- * Generative dithered avatar — a mirrored 8×8 pixel glyph derived from a name,
+ * Generative dithered avatar: a mirrored 8×8 pixel glyph derived from a name,
  * rendered with the ordered-dither texture the charts are made of. Same name,
  * same avatar; ~1.5 trillion combinations across pattern, mirror axis, and hue.
  */
@@ -246,6 +253,7 @@ export function DitherAvatar({
   replayToken = 0,
   className,
 }: DitherAvatarProps) {
+  const tl = useLiteralMessages()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const bloomRef = useRef<HTMLCanvasElement>(null)
 
@@ -271,24 +279,31 @@ export function DitherAvatar({
   ])
 
   const bloomStyle = pixelBloomStyle(bloom)
+  const bloomVariables: PixelBloomStyle = {
+    "--dither-bloom-filter": bloomStyle?.["--dither-bloom-filter"],
+    "--dither-bloom-opacity": bloomStyle?.["--dither-bloom-opacity"],
+  };
+
+  const sizeStyle: AvatarSizeStyle = {
+    "--dither-avatar-size": size == null ? undefined : `${size}px`,
+  };
 
   return (
     <div
       role="img"
-      aria-label={`${name} avatar`}
-      className={cn("relative", className)}
-      style={size != null ? { width: size, height: size } : undefined}
+      aria-label={tl("{name} avatar", { name })}
+      className={cn("relative", size != null && styles.avatarSize, className)}
+      style={sizeStyle}
     >
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 h-full w-full"
-        style={{ imageRendering: "pixelated" }}
+        className={cn("absolute inset-0 h-full w-full", styles.pixelated)}
       />
       {bloomStyle && (
         <canvas
           ref={bloomRef}
-          className="pointer-events-none absolute inset-0 h-full w-full"
-          style={bloomStyle}
+          className={cn("pointer-events-none absolute inset-0 h-full w-full", styles.bloom)}
+          style={bloomVariables}
         />
       )}
     </div>

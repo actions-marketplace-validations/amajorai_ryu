@@ -1,7 +1,6 @@
-import { Spinner } from "@ryu/ui/components/spinner";
-import { cn } from "@ryu/ui/lib/utils";
+import { Spinner } from "@ryu/ui/components/spinner.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import {
-	type ComponentType,
 	type CSSProperties,
 	createElement,
 	Suspense,
@@ -16,11 +15,20 @@ import {
 	type AgentBadgeInput,
 	generateAgentBadge,
 } from "@/src/lib/agent-badge.ts";
+import { useAgentBadgeLabels } from "@/src/lib/agent-badge-labels.ts";
+
+interface LanyardFillStyle extends CSSProperties {
+	"--lanyard-height": string;
+}
 
 // Fill the wrapper's height (set on the container) instead of the default 100vh.
-const FILL_HEIGHT = { "--lanyard-height": "100%" } as CSSProperties;
+const FILL_HEIGHT =
+	/* SAFETY: ReactDOM forwards these exact custom properties with style.setProperty; the complete LanyardFillStyle producer checks all standard CSS fields and app slots, which React CSSProperties omits. */ {
+		"--lanyard-height": "100%",
+	} satisfies LanyardFillStyle as CSSProperties;
 
-type LanyardComponent = ComponentType<Record<string, unknown>>;
+type LanyardComponent =
+	typeof import("@ryu/ui/components/lanyard/Lanyard.tsx").default;
 
 function renderLanyard(
 	root: Root,
@@ -62,7 +70,7 @@ export interface AgentLanyardCardProps extends AgentBadgeInput {
  * under React StrictMode's dev mount→unmount→remount, tearing the scene down
  * frees that world and leaves the canvas blank. So we (a) render outside the app
  * tree (no StrictMode wrapper) and (b) cancel the teardown if React remounts in
- * the same tick — the root, and rapier's world, survive. Real unmount still
+ * the same tick, the root, and rapier's world, survive. Real unmount still
  * tears down (the deferred teardown fires when no remount cancels it). Also
  * keeps three.js + the rapier wasm out of the main bundle (dynamic import).
  */
@@ -105,9 +113,10 @@ export function AgentLanyardCard({
 		return () => clearTimeout(id);
 	}, [name, role, engine, version, node, builtIn, description]);
 
+	const badgeLabels = useAgentBadgeLabels();
 	const images: AgentBadgeImages | null = useMemo(
-		() => generateAgentBadge(badgeInput),
-		[badgeInput]
+		() => generateAgentBadge(badgeInput, badgeLabels),
+		[badgeInput, badgeLabels]
 	);
 
 	const hostRef = useRef<HTMLDivElement>(null);
@@ -126,14 +135,14 @@ export function AgentLanyardCard({
 			return;
 		}
 		// A StrictMode remount lands here right after the cleanup below scheduled
-		// a teardown — cancel it so the existing root (and rapier's world) lives.
+		// a teardown, cancel it so the existing root (and rapier's world) lives.
 		if (teardownRef.current) {
 			clearTimeout(teardownRef.current);
 			teardownRef.current = null;
 		}
 
 		if (rootRef.current) {
-			// Reused after a cancelled teardown — repaint with the latest badge.
+			// Reused after a cancelled teardown, repaint with the latest badge.
 			const imgs = imagesRef.current;
 			if (lanyardRef.current && imgs) {
 				renderLanyard(rootRef.current, lanyardRef.current, imgs);
@@ -146,12 +155,12 @@ export function AgentLanyardCard({
 			mountElRef.current = mountEl;
 			const root = createRoot(mountEl);
 			rootRef.current = root;
-			import("@ryu/ui/components/lanyard/Lanyard")
+			import("@ryu/ui/components/lanyard/Lanyard.tsx")
 				.then((mod) => {
 					if (rootRef.current !== root) {
 						return; // torn down before the chunk arrived
 					}
-					lanyardRef.current = mod.default as unknown as LanyardComponent;
+					lanyardRef.current = mod.default;
 					const imgs = imagesRef.current;
 					if (imgs) {
 						renderLanyard(root, lanyardRef.current, imgs);
@@ -159,7 +168,7 @@ export function AgentLanyardCard({
 					}
 				})
 				.catch(() => {
-					/* chunk load failed — leave the fallback spinner in place */
+					/* chunk load failed: leave the fallback spinner in place */
 				});
 		}
 

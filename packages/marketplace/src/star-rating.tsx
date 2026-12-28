@@ -1,3 +1,8 @@
+"use client";
+
+import type { CSSProperties } from "react";
+import visualStyles from "./marketplace-visual.module.css";
+
 // packages/marketplace/src/star-rating.tsx
 //
 // Small star-rating primitives for the Marketplace: a read-only `StarRating`
@@ -8,16 +13,48 @@
 // restrained sparkle acknowledgement, and a keyboard-complete radiogroup rather
 // than a row of unrelated pressed buttons.
 
-"use client";
-
+import { StarIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { activeLocale, numberFormatter } from "@ryu/i18n/lite";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import {
+	isNativeNumber,
+	isNativeText,
+} from "@ryu/ui/lib/native-primitive-observation.ts";
 import { formatNumber } from "@ryu/ui/lib/number-format.ts";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import { Sparkles, Star, StarHalf } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRef, useState } from "react";
+import { formatRatingAverage } from "./rating-format.ts";
 
 const STAR_VALUES = [1, 2, 3, 4, 5] as const;
+const STEP_BY_KEY: Readonly<Record<string, -1 | 1>> = {
+	ArrowDown: -1,
+	ArrowLeft: -1,
+	ArrowRight: 1,
+	ArrowUp: 1,
+};
 const MAX_RATING = 5;
+const AT_MOST_ONE_DECIMAL: Intl.NumberFormatOptions = {
+	maximumFractionDigits: 1,
+};
+
+/** The average inside the accessible name, in the UI language ("4.3", "4,3"),
+ *  with no trailing ".0" so a whole rating still reads "Rated 4 out of 5". */
+function formatRatingLabelValue(rounded: number): string {
+	return numberFormatter(activeLocale(), AT_MOST_ONE_DECIMAL).format(rounded);
+}
+
+/** The rating step for an arrow key. The stars run along the inline axis, so
+ *  under a right-to-left layout ArrowLeft raises the rating and ArrowRight
+ *  lowers it; Up and Down keep their meaning in either direction. */
+function arrowStep(key: string, element: Element): -1 | 0 | 1 {
+	const step = STEP_BY_KEY[key] ?? 0;
+	const horizontal = key === "ArrowLeft" || key === "ArrowRight";
+	if (horizontal && getComputedStyle(element).direction === "rtl") {
+		return step === 1 ? -1 : 1;
+	}
+	return step;
+}
 
 /** One display star for a fractional value: full, half, or empty. */
 function DisplayStar({
@@ -34,20 +71,28 @@ function DisplayStar({
 	if (half) {
 		return (
 			<span className={cn("relative inline-flex", className)}>
-				<Star className="size-full text-muted-foreground/40" />
-				<StarHalf className="absolute inset-0 size-full fill-warning text-status-warning" />
+				<HugeiconsIcon
+					className="size-full text-muted-foreground/70"
+					icon={StarIcon}
+				/>
+				{/* The inline-start half of a filled star over the outline. */}
+				<HugeiconsIcon
+					className="absolute inset-0 size-full fill-warning text-status-warning [clip-path:inset(0_50%_0_0)] rtl:[clip-path:inset(0_0_0_50%)]"
+					icon={StarIcon}
+				/>
 			</span>
 		);
 	}
 	return (
-		<Star
+		<HugeiconsIcon
 			className={cn(
 				"size-full",
 				filled
 					? "fill-warning text-status-warning"
-					: "fill-transparent text-muted-foreground/40",
+					: "fill-transparent text-muted-foreground/70",
 				className
 			)}
+			icon={StarIcon}
 		/>
 	);
 }
@@ -69,11 +114,22 @@ export function StarRating({
 	/** Render the numeric average before the stars. */
 	showValue?: boolean;
 }) {
+	const tl = useLiteralMessages();
 	const rounded = Math.round(value * 10) / 10;
+	const ratingStyle: RatingSizeStyle | undefined = isNativeNumber(size)
+		? { "--marketplace-size": `${size}px` }
+		: undefined;
 	const label =
 		count === undefined
-			? `Rated ${rounded} out of ${MAX_RATING}`
-			: `Rated ${rounded} out of ${MAX_RATING} from ${formatNumber(count)} reviews`;
+			? tl("Rated {rating} out of {maxRating}", {
+					maxRating: MAX_RATING,
+					rating: formatRatingLabelValue(rounded),
+				})
+			: tl("Rated {rating} out of {maxRating} from {reviewCount} reviews", {
+					maxRating: MAX_RATING,
+					rating: formatRatingLabelValue(rounded),
+					reviewCount: formatNumber(count),
+				});
 	return (
 		<span
 			aria-label={label}
@@ -82,19 +138,15 @@ export function StarRating({
 		>
 			{showValue ? (
 				<span className="font-medium text-xs tabular-nums">
-					{rounded.toFixed(1)}
+					{formatRatingAverage(rounded)}
 				</span>
 			) : null}
 			<span aria-hidden="true" className="inline-flex items-center gap-0.5">
 				{STAR_VALUES.map((position) => (
 					<span
-						className={typeof size === "string" ? size : "size-4"}
+						className={isNativeText(size) ? size : visualStyles.size}
 						key={position}
-						style={
-							typeof size === "number"
-								? { height: size, width: size }
-								: undefined
-						}
+						style={ratingStyle}
 					>
 						<DisplayStar position={position} value={value} />
 					</span>
@@ -117,7 +169,7 @@ export function StarRatingInput({
 	className,
 	disabled = false,
 	allowClear = true,
-	label = "Rating",
+	label,
 }: {
 	value: number;
 	onChange: (rating: number) => void;
@@ -125,19 +177,18 @@ export function StarRatingInput({
 	className?: string;
 	disabled?: boolean;
 	allowClear?: boolean;
+	/** Accessible name of the radiogroup; defaults to the translated "Rating". */
 	label?: string;
 }) {
+	const tl = useLiteralMessages();
 	const [hover, setHover] = useState<number | null>(null);
-	const [burst, setBurst] = useState(0);
 	const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-	const reduceMotion = useReducedMotion();
 	const active = hover ?? value;
 	const commit = (next: number) => {
 		if (disabled) {
 			return;
 		}
 		onChange(allowClear && next === value ? 0 : next);
-		setBurst((current) => current + 1);
 	};
 	const move = (position: number, direction: -1 | 1) => {
 		const next = Math.min(MAX_RATING, Math.max(1, position + direction));
@@ -147,7 +198,7 @@ export function StarRatingInput({
 
 	return (
 		<div
-			aria-label={label}
+			aria-label={label ?? tl("Rating")}
 			aria-orientation="horizontal"
 			className={cn("inline-flex items-center gap-1", className)}
 			onMouseLeave={() => setHover(null)}
@@ -159,22 +210,21 @@ export function StarRatingInput({
 					<span className="relative inline-flex" key={position}>
 						<button
 							aria-checked={value === position}
-							aria-label={`${position} star${position === 1 ? "" : "s"}`}
+							aria-label={tl(
+								"{position, plural, one {# star} other {# stars}}",
+								{ position }
+							)}
 							className={cn(
-								"rounded transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+								"rounded-lg transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-safe:hover:scale-110",
 								size
 							)}
 							disabled={disabled}
 							onClick={() => commit(position)}
 							onKeyDown={(event) => {
-								if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+								const step = arrowStep(event.key, event.currentTarget);
+								if (step !== 0) {
 									event.preventDefault();
-									move(position, -1);
-									return;
-								}
-								if (event.key === "ArrowRight" || event.key === "ArrowUp") {
-									event.preventDefault();
-									move(position, 1);
+									move(position, step);
 									return;
 								}
 								if (event.key === "Home") {
@@ -198,40 +248,28 @@ export function StarRatingInput({
 							}
 							type="button"
 						>
-							<Star
+							<HugeiconsIcon
 								className={cn(
 									"size-full",
 									filled
 										? "fill-warning text-status-warning"
-										: "fill-transparent text-muted-foreground/40"
+										: "fill-transparent text-muted-foreground/70"
 								)}
+								icon={StarIcon}
 							/>
 						</button>
-						<AnimatePresence>
-							{burst > 0 && value === position ? (
-								<motion.span
-									animate={
-										reduceMotion
-											? { opacity: 0 }
-											: { opacity: 0, scale: 1.7, y: -8 }
-									}
-									className="pointer-events-none absolute -top-1 -right-1 text-amber-400"
-									initial={
-										reduceMotion ? false : { opacity: 0.9, scale: 0.4, y: 0 }
-									}
-									key={`${position}-${burst}`}
-									transition={{ duration: reduceMotion ? 0 : 0.35 }}
-								>
-									<Sparkles aria-hidden="true" className="size-3" />
-								</motion.span>
-							) : null}
-						</AnimatePresence>
 					</span>
 				);
 			})}
 			<span aria-live="polite" className="sr-only">
-				{value > 0 ? `${value} out of 5 stars` : "No rating selected"}
+				{value > 0
+					? tl("{value} out of 5 stars", { value })
+					: tl("No rating selected")}
 			</span>
 		</div>
 	);
+}
+
+interface RatingSizeStyle extends CSSProperties {
+	"--marketplace-size": string;
 }

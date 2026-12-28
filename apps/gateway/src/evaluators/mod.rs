@@ -1,13 +1,13 @@
 //! Unified evaluator taxonomy (P0, additive).
 //!
-//! One shared catalog of "evaluators" — typed judges over model traffic — that
+//! One shared catalog of "evaluators" (typed judges over model traffic) that
 //! is designed to power **both** gateway surfaces without a second vocabulary:
 //! inline guardrails (Block/Sanitize/Warn on the request/response path) and
 //! offline evals (score a dataset case in [0,1]). This module is the *definition
 //! + config* layer only; nothing here executes yet (every seed ships with
 //! `enforced = false`). Execution wiring lands in later phases.
 //!
-//! Deliberate reuse — no fourth vocabulary is invented here:
+//! Deliberate reuse: no fourth vocabulary is invented here:
 //!   * inline action reuses [`crate::config::FirewallPolicy`]
 //!     (`Block | WarnAndContinue | Sanitize`);
 //!   * the finding/verdict shape reuses [`crate::firewall::cmdscan::Finding`] and
@@ -19,6 +19,7 @@
 //! `config::CustomPatternKind`, and `evals::Assertion`.
 
 pub mod catalog;
+pub mod exec;
 pub mod registry;
 
 use serde::{Deserialize, Serialize};
@@ -74,12 +75,61 @@ pub struct Evaluator {
     pub enforced: bool,
     /// Score polarity. `true` (the default) ⇒ a HIGHER score is BETTER (quality,
     /// correctness, relevance; and the security regex detectors whose 1.0 means
-    /// "clean/no-match"). `false` ⇒ a higher score is WORSE — the evaluator scores
+    /// "clean/no-match"). `false` ⇒ a higher score is WORSE, the evaluator scores
     /// how strongly a BAD signal is present (toxicity, bias, hallucination, …), so
     /// a high score must FAIL. Used by the offline pass logic ([`crate::evals::judge_pass`])
     /// so "pass" always means GOOD regardless of which direction the raw score runs.
     #[serde(default = "default_higher_is_better")]
     pub higher_is_better: bool,
+}
+
+impl Evaluator {
+    /// Runtime support is owned by Gateway, never by caller-supplied capability flags.
+    pub fn unavailable_inline_reason(&self) -> Option<&'static str> {
+        if matches!(self.target, EvaluatorTarget::Image | EvaluatorTarget::Audio) {
+            return Some("media inline judges are unavailable");
+        }
+        match &self.impl_ {
+            EvaluatorImpl::Code { .. } => Some("sandboxed code evaluator execution is unavailable"),
+            EvaluatorImpl::Builtin { detector }
+                if exec::builtin_detection_kind(detector).is_none() =>
+            {
+                Some("unknown builtin detector")
+            }
+            _ => None,
+        }
+    }
+
+    pub fn unavailable_offline_reason(&self) -> Option<&'static str> {
+        if matches!(self.target, EvaluatorTarget::Image | EvaluatorTarget::Audio) {
+            return Some("media datasets and offline media judges are unavailable");
+        }
+        match &self.impl_ {
+            EvaluatorImpl::Code { .. } => Some("sandboxed code evaluator execution is unavailable"),
+            EvaluatorImpl::Builtin { detector }
+                if exec::builtin_detection_kind(detector).is_none() =>
+            {
+                Some("unknown builtin detector")
+            }
+            EvaluatorImpl::Wasm { .. } => {
+                Some("Wasm policy evaluators support inline execution only")
+            }
+            _ => None,
+        }
+    }
+
+    /// Project legacy definitions honestly without changing the persisted authoring source.
+    pub fn gate_unavailable_capabilities(&mut self) {
+        if self.unavailable_inline_reason().is_some() {
+            self.capabilities.inline = false;
+            self.inline = None;
+            self.enforced = false;
+        }
+        if self.unavailable_offline_reason().is_some() {
+            self.capabilities.offline = false;
+            self.offline = None;
+        }
+    }
 }
 
 /// Serde default for [`Evaluator::higher_is_better`]: quality-style (higher = better).
@@ -169,9 +219,11 @@ pub enum EvaluatorImpl {
     Heuristic,
     /// LLM-as-a-judge with a rubric used as the judge system prompt.
     LlmJudge { rubric: String },
-    /// Sandboxed user code (JS via Deno / Python via sandbox backend).
+    /// Sandboxed user code (JS via Core's JS sandbox / Python via sandbox backend).
     Code { lang: CodeLang, source: String },
-    /// A named built-in detector wired elsewhere in the gateway.
+    /// A named firewall detector (`pii`, `secret`, `prompt_injection`,
+    /// `code_injection`, `toxicity`, `bias`) run over the target text; see
+    /// [`exec::BUILTIN_DETECTORS`]. Unknown names are reported unavailable.
     Builtin { detector: String },
     /// Untrusted third-party **policy code** running IN-PROCESS in the gateway,
     /// compiled to WebAssembly and executed in the hardened wasmtime sandbox
@@ -182,7 +234,7 @@ pub enum EvaluatorImpl {
     ///
     /// Security posture (see the `wasm_policy` module + threat model): zero host
     /// functions, no WASI, fuel + epoch + memory bounded, fresh Store per call.
-    /// `fail_open` is the DECLARED fail direction — the default (`false`) is
+    /// `fail_open` is the DECLARED fail direction, the default (`false`) is
     /// CLOSED, so a firewall-class plugin that traps / OOMs / times out BLOCKS the
     /// request instead of silently allowing it. An enrichment-style plugin may set
     /// `fail_open = true` to be skipped on failure. Transform/patch verdicts and
@@ -192,7 +244,7 @@ pub enum EvaluatorImpl {
         /// text). Size-capped and import-validated at declaration + load.
         module_base64: String,
         /// Declared fail direction. `false` (default) = fail CLOSED (block on any
-        /// sandbox failure) — the safe default for a security policy.
+        /// sandbox failure), the safe default for a security policy.
         #[serde(default)]
         fail_open: bool,
     },
@@ -233,15 +285,15 @@ pub struct OfflineConfig {
 /// agent's guardrail policy and its evals config are one object.
 ///
 /// `id` references a [`Evaluator`] in the P0 catalog. This is the *config* layer
-/// only — nothing here executes yet (inline scanning is P3, offline scoring is
+/// only, nothing here executes yet (inline scanning is P3, offline scoring is
 /// P2). Lock semantics, resolved by [`crate::firewall::resolve`]:
-///   * `enabled` — a locked+enabled base stays enabled even if a narrower scope
+///   * `enabled`: a locked+enabled base stays enabled even if a narrower scope
 ///     sets `enabled = false` (ON is stricter, mirroring `apply_bool`);
-///   * `inline_action` — on a locked base the resolved action is the *stricter* of
+///   * `inline_action`, on a locked base the resolved action is the *stricter* of
 ///     base vs overlay (Block > Sanitize > Warn), so a narrower scope may tighten
 ///     but never loosen;
-///   * `offline` — on a locked base the base's offline config is kept as-is;
-///   * `locked` — propagates upward: once locked at a broader scope it stays
+///   * `offline`, on a locked base the base's offline config is kept as-is;
+///   * `locked`, propagates upward: once locked at a broader scope it stays
 ///     locked for every narrower scope.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

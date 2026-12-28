@@ -1,3 +1,4 @@
+import { z } from "zod";
 // apps/desktop/src/lib/api/events.ts
 //
 // Client for Core's app-events feed: built-in agent actions (e.g.
@@ -13,6 +14,8 @@ import { streamChannel } from "./eventStream.ts";
 export interface DesktopNotification {
 	body?: string | null;
 	level?: string;
+	/** A desktop route the tap opens (see `notification-link.ts`). */
+	link?: string | null;
 	title: string;
 }
 
@@ -25,5 +28,16 @@ export function streamDesktopNotifications(
 	onNotification: (n: DesktopNotification) => void,
 	signal?: AbortSignal
 ): Promise<void> {
-	return streamChannel(target, "notifications", onNotification, signal);
+	return streamChannel(
+		target,
+		"notifications",
+		onNotification,
+		signal,
+		z.object({
+			body: z.string().nullish(),
+			level: z.string().optional(),
+			link: z.string().nullish(),
+			title: z.string(),
+		})
+	);
 }

@@ -5,7 +5,7 @@
 //    <button>. That nesting is invalid HTML: browsers repair it by dropping the
 //    inner control, so the heart would silently disappear at runtime while
 //    typecheck, `bun test` and the production build all stayed green. The assert
-//    below is structural — it walks the emitted markup and fails if the like
+//    below is structural, it walks the emitted markup and fails if the like
 //    button's opening tag is inside an unclosed <button>.
 //
 // 2. A card given an `href` emits a real <a href> and not a JS-only click target.
@@ -44,7 +44,7 @@ function render(node: React.ReactNode): string {
 
 /** Where the like button's own `<button` opening tag starts. The testid sits a
  *  few attributes INTO that tag, so nesting must be measured from the tag, not
- *  from the attribute — measuring from the attribute counts the control's own
+ *  from the attribute, measuring from the attribute counts the control's own
  *  opening tag as an enclosing one and reports every card as nested. */
 function likeButtonTagStart(html: string): number {
 	const at = html.indexOf('data-testid="item-like-button"');
@@ -52,7 +52,7 @@ function likeButtonTagStart(html: string): number {
 }
 
 /** Is `index` inside an unclosed <button> in `html`? Counts opening and closing
- *  button tags up to that point — the exact check a nested-button bug fails. */
+ *  button tags up to that point, the exact check a nested-button bug fails. */
 function insideButton(html: string, index: number): boolean {
 	const before = html.slice(0, index);
 	const opens = before.match(/<button\b/g)?.length ?? 0;
@@ -101,7 +101,7 @@ describe("StoreCatalogCard", () => {
 
 	// The count itself is seeded from an EFFECT (`useItemLike` calls `store.seed`
 	// there, so a render stays pure), and effects do not run under
-	// renderToStaticMarkup — the number is deliberately not asserted here.
+	// renderToStaticMarkup, the number is deliberately not asserted here.
 	// `likes-store.test.ts` owns seeding.
 
 	test("omits the heart when the listing has no namespace", () => {
@@ -126,7 +126,7 @@ describe("StoreCatalogCard", () => {
 		expect(html).toContain('aria-label="Harbor"');
 	});
 
-	test("shows external and declared layer badges", () => {
+	test("keeps layer badges off the row (they live in the detail pane)", () => {
 		const html = render(
 			<StoreCatalogCard
 				external
@@ -137,8 +137,29 @@ describe("StoreCatalogCard", () => {
 				onClick={() => undefined}
 			/>
 		);
-		expect(html).toContain("External");
-		expect(html).toContain("Browser toolkit");
+		expect(html).not.toContain("External");
+		expect(html).not.toContain("Browser toolkit");
+	});
+
+	test("distinguishes community apps from apps reviewed by Ryu", () => {
+		const community = render(
+			<StoreCatalogCard communityApp name="Trail Log" reviewed={false} />
+		);
+		const reviewed = render(<StoreCatalogCard name="Field Notes" reviewed />);
+
+		expect(community).toContain("Community app");
+		expect(community).not.toContain("Verified by Ryu");
+		expect(reviewed).toContain("Verified by Ryu");
+		expect(reviewed).not.toContain("Community app");
+	});
+
+	test("badges deprecated listings and leaves current ones bare", () => {
+		const deprecated = render(<StoreCatalogCard deprecated name="Old Tool" />);
+		const current = render(<StoreCatalogCard name="New Tool" />);
+
+		expect(deprecated).toContain('data-testid="deprecated-badge"');
+		expect(deprecated).toContain("Deprecated");
+		expect(current).not.toContain('data-testid="deprecated-badge"');
 	});
 
 	test("shows the A Major Pass ticket only for eligible listings", () => {

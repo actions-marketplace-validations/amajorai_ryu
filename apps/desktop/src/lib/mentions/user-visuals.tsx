@@ -1,3 +1,4 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	Avatar,
 	AvatarFallback,
@@ -16,6 +17,7 @@ function safeAvatarUrl(value: string | null): string | null {
 			? url.href
 			: null;
 	} catch {
+		// Not a URL, so no avatar image; initials show instead.
 		return null;
 	}
 }
@@ -31,17 +33,28 @@ export function userInitials(name: string): string {
 	);
 }
 
+function UserMentionAvatar({
+	user,
+}: {
+	user: Pick<MentionTargetUser, "image" | "name">;
+}) {
+	const tl = useLiteralMessages();
+	const image = safeAvatarUrl(user.image);
+	return (
+		<Avatar
+			aria-label={tl("{userName} avatar", { userName: user.name })}
+			className="shrink-0"
+			size="xs"
+		>
+			{image ? <AvatarImage alt="" src={image} /> : null}
+			<AvatarFallback>{userInitials(user.name)}</AvatarFallback>
+		</Avatar>
+	);
+}
+
 /** The compact avatar shared by the @ menu, composer token, and transcript. */
 export function userMentionVisual(
 	user: Pick<MentionTargetUser, "image" | "name">
 ): ReactNode {
-	const image = safeAvatarUrl(user.image);
-	return (
-		<Avatar aria-label={`${user.name} avatar`} className="size-3.5 shrink-0">
-			{image ? <AvatarImage alt="" src={image} /> : null}
-			<AvatarFallback className="text-[8px]">
-				{userInitials(user.name)}
-			</AvatarFallback>
-		</Avatar>
-	);
+	return <UserMentionAvatar user={user} />;
 }

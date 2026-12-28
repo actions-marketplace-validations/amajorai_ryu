@@ -5,7 +5,7 @@
 // WITHOUT the shell naming an app, and must resolve to nothing once the owning app
 // stops contributing (i.e. is disabled).
 //
-// Pure input/output — no DOM, no registry, no React — mirroring `registry.test.ts`.
+// Pure input/output (no DOM, no registry, no React) mirroring `registry.test.ts`.
 
 import { describe, expect, it } from "bun:test";
 import type {
@@ -21,6 +21,7 @@ const companion = (
 	name = label
 ): PluginCompanion => ({
 	approvedGrants: [],
+	defaultCspEnforced: true,
 	hasUi: true,
 	id,
 	label,
@@ -40,7 +41,7 @@ const TIMELINE = companion(
 	"@ryu/timeline",
 	"Timeline"
 );
-// Labelled "Inbox" but id-slugged "approvals" — the case that proves resolution
+// Labelled "Inbox" but id-slugged "approvals", the case that proves resolution
 // follows the ID, never the display string. `/inbox` is registered as an explicit
 // alias of `/approvals` in `builtins.ts` precisely because of this gap.
 const APPROVALS = companion(
@@ -56,6 +57,24 @@ const feed = (
 ) => ({ companions, sidebar_buttons: buttons });
 
 describe("resolveCompanionAlias", () => {
+	it("a declared global path selects the launchable companion while contextual routes remain usable", () => {
+		const editor = {
+			...companion("app__editor-companion", "@ryu/calendar", "Editor"),
+			navigationVisible: false,
+		};
+		const buttons: PluginSidebarButton[] = [
+			{
+				id: "calendar",
+				plugin: "@ryu/calendar",
+				target: "/calendar",
+				title: "Calendar",
+			},
+		];
+		const enabled = feed([editor, CALENDAR], buttons);
+		expect(resolveCompanionAlias(enabled, "/calendar")).toBe(CALENDAR.id);
+		expect(resolveCompanionAlias(enabled, "/editor")).toBe(editor.id);
+	});
+
 	it("derives a short path from the companion id (`app__<slug>-companion`)", () => {
 		const enabled = feed([CALENDAR, TIMELINE]);
 		expect(resolveCompanionAlias(enabled, "/calendar")).toBe(CALENDAR.id);
@@ -72,7 +91,7 @@ describe("resolveCompanionAlias", () => {
 	});
 
 	it("resolves to nothing when the owning app is disabled", () => {
-		// A disabled app contributes no companion at all — the whole point of the
+		// A disabled app contributes no companion at all, the whole point of the
 		// deletion: the shell can no longer mount a stale frame for it.
 		expect(resolveCompanionAlias(feed([TIMELINE]), "/calendar")).toBeNull();
 		expect(resolveCompanionAlias(feed([]), "/inbox")).toBeNull();
@@ -130,7 +149,7 @@ describe("resolveCompanionAlias", () => {
 describe("topLevelAlias", () => {
 	it("reduces a context-carrying deep link to the app it belongs to", () => {
 		// How `/timeline/:ts`, `/meetings/:id` and `/workflows/:id` find their app
-		// without naming it — the parameter stays in the mount context.
+		// without naming it, the parameter stays in the mount context.
 		expect(topLevelAlias("/timeline/1737164000000")).toBe("/timeline");
 		expect(topLevelAlias("/meetings/abc")).toBe("/meetings");
 		expect(topLevelAlias("/workflows/new")).toBe("/workflows");

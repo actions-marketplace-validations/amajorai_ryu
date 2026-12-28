@@ -1,9 +1,9 @@
-//! MLX installer — checks for Python ≥ 3.9 and installs `mlx-lm` via pip.
+//! MLX installer: checks for Python ≥ 3.9 and installs `mlx-lm` via pip.
 //!
 //! MLX is Apple's array framework and runs **only on Apple Silicon** (arm64
 //! macOS). `pip install mlx-lm` fails on any other host, so every entry point
 //! (install route, startup, `start()`) gates on [`registry::supported_on_node`]
-//! first — the check is on the CORE NODE's own OS/arch, which is authoritative
+//! first, the check is on the CORE NODE's own OS/arch, which is authoritative
 //! because the desktop driving it may be a remote machine.
 
 use anyhow::{bail, Context, Result};
@@ -78,6 +78,9 @@ pub async fn ensure_installed() -> Result<()> {
     // Fast path: already recorded in versions.json.
     if store.versions.contains_key("mlx") {
         tracing::info!("mlx already installed — skipping");
+        if let Ok(python) = python_cmd().await {
+            crate::sidecar::external_runtime::remediate_installed_pip_floor("mlx", &python).await;
+        }
         return Ok(());
     }
 
@@ -87,8 +90,10 @@ pub async fn ensure_installed() -> Result<()> {
 
     tracing::info!("installing mlx-lm via pip ({python} -m pip install {PIP_PACKAGE})");
 
+    let pip_args = crate::sidecar::external_runtime::pip_install_package_args(&[PIP_PACKAGE])
+        .context("writing the pip security constraints file")?;
     let status = Command::new(&python)
-        .args(["-m", "pip", "install", PIP_PACKAGE])
+        .args(&pip_args)
         .no_window()
         .status()
         .await

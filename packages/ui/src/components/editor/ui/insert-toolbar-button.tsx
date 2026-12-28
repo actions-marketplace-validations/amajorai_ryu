@@ -1,15 +1,15 @@
 "use client";
 
 import {
-	insertBlock,
-	insertInlineElement,
-} from "@ryu/ui/components/editor/transforms.ts";
-import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/editor/ui/dropdown-menu.tsx";
+} from "@ryu/ui/components/dropdown-menu.tsx";
+import {
+	insertBlock,
+	insertInlineElement,
+} from "@ryu/ui/components/editor/transforms.ts";
 import {
 	CalendarIcon,
 	ChevronRightIcon,
@@ -39,6 +39,7 @@ import { KEYS } from "platejs";
 import { type PlateEditor, useEditorRef } from "platejs/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 
+import { useHyperlinkLabel } from "./hyperlink-label.ts";
 import { ToolbarButton, ToolbarMenuGroup } from "./toolbar.tsx";
 
 interface Group {
@@ -49,9 +50,14 @@ interface Group {
 interface Item {
 	focusEditor?: boolean;
 	icon: ReactNode;
-	label?: string;
+	label?: ReactNode;
 	onSelect: (editor: PlateEditor, value: string) => void;
 	value: string;
+}
+
+/** The Insert menu's hyperlink item, not the account-linking verb. */
+function HyperlinkLabel() {
+	return useHyperlinkLabel();
 }
 
 const groups: Group[] = [
@@ -124,7 +130,7 @@ const groups: Group[] = [
 				value: KEYS.listTodo,
 			},
 			{
-				icon: <ChevronRightIcon />,
+				icon: <ChevronRightIcon className="rtl:-scale-x-100" />,
 				label: "Toggle list",
 				value: KEYS.toggle,
 			},
@@ -196,7 +202,7 @@ const groups: Group[] = [
 		items: [
 			{
 				icon: <Link2Icon />,
-				label: "Link",
+				label: <HyperlinkLabel />,
 				value: KEYS.link,
 			},
 			{
@@ -250,7 +256,7 @@ export function InsertToolbarButton(
 							<DropdownMenuItem
 								className="min-w-[180px]"
 								key={value}
-								onSelect={() => {
+								onClick={() => {
 									onSelect(editor, value);
 									editor.tf.focus();
 								}}

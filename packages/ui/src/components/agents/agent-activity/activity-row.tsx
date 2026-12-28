@@ -1,20 +1,24 @@
-import { EASE_OUT, SPRING_LAYOUT } from "@ryu/ui/lib/ease";
-import { formatCount } from "@ryu/ui/lib/number-format.ts";
-import { cn } from "@ryu/ui/lib/utils";
 import {
-	Check,
-	Circle,
-	FileText,
-	Globe2,
-	ImageIcon,
-	MessageSquare,
-	PencilLine,
-	Search,
-	Sparkles,
-	SquareTerminal,
-	Wrench,
-} from "lucide-react";
+	CircleIcon,
+	ComputerTerminal01Icon,
+	File01Icon,
+	Globe02Icon,
+	Image01Icon,
+	Message01Icon,
+	PencilEdit01Icon,
+	Search01Icon,
+	SparklesIcon,
+	Tick02Icon,
+	Wrench01Icon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { EASE_OUT, SPRING_LAYOUT } from "@ryu/ui/lib/ease.ts";
+import { formatCount } from "@ryu/ui/lib/number-format.ts";
+import { safeHttpUrl } from "@ryu/ui/lib/safe-url.ts";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { isNativeNumber } from "../../../lib/native-primitive-observation.ts";
 import type {
 	AgentActivityItem,
 	AgentActivitySearch,
@@ -23,7 +27,7 @@ import type {
 	AgentActivityTool,
 	AgentActivityTrace,
 	AgentSearchResult,
-} from "./types";
+} from "./types.ts";
 
 function StepRow({ item }: { item: AgentActivityStep }) {
 	const state = item.status ?? "complete";
@@ -35,7 +39,7 @@ function StepRow({ item }: { item: AgentActivityStep }) {
 				className="mt-0.5 grid size-4 shrink-0 place-items-center text-muted-foreground/70"
 			>
 				{state === "complete" ? (
-					<Check className="size-4" strokeWidth={1.8} />
+					<HugeiconsIcon className="size-4" icon={Tick02Icon} />
 				) : state === "active" ? (
 					<span className="relative grid size-3 place-items-center">
 						<motion.span
@@ -46,7 +50,7 @@ function StepRow({ item }: { item: AgentActivityStep }) {
 						<span className="size-1.5 rounded-full bg-foreground/60" />
 					</span>
 				) : (
-					<Circle className="size-3" strokeWidth={1.5} />
+					<HugeiconsIcon className="size-3" icon={CircleIcon} />
 				)}
 			</span>
 			<span
@@ -77,13 +81,14 @@ function TextRow({ item }: { item: AgentActivityText }) {
 }
 
 function SearchResultRow({ result }: { result: AgentSearchResult }) {
+	const safeUrl = safeHttpUrl(result.url);
 	const content = (
 		<>
 			<span
 				aria-hidden="true"
 				className="grid size-5 shrink-0 place-items-center text-muted-foreground"
 			>
-				{result.icon ?? <Globe2 className="size-3" strokeWidth={2} />}
+				{result.icon ?? <HugeiconsIcon className="size-3" icon={Globe02Icon} />}
 			</span>
 			<span className="min-w-0 truncate font-medium text-foreground/90">
 				{result.title}
@@ -96,12 +101,17 @@ function SearchResultRow({ result }: { result: AgentSearchResult }) {
 		</>
 	);
 	const className = cn(
-		"flex min-h-7 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors",
-		result.url && "focus-visible:ring-2 focus-visible:ring-ring"
+		"flex min-h-7 items-center gap-2 rounded-md px-1.5 py-1 text-start outline-none transition-colors",
+		safeUrl && "focus-visible:ring-2 focus-visible:ring-ring"
 	);
 
-	return result.url ? (
-		<a className={className} href={result.url}>
+	return safeUrl ? (
+		<a
+			className={className}
+			href={safeUrl}
+			rel="noopener noreferrer"
+			target="_blank"
+		>
 			{content}
 		</a>
 	) : (
@@ -110,6 +120,7 @@ function SearchResultRow({ result }: { result: AgentSearchResult }) {
 }
 
 function SearchRow({ item }: { item: AgentActivitySearch }) {
+	const tl = useLiteralMessages();
 	const reduce = useReducedMotion() ?? false;
 	const enter = reduce ? { opacity: 1 } : { opacity: 0, y: 6 };
 	const visible = { opacity: 1, y: 0 };
@@ -125,15 +136,15 @@ function SearchRow({ item }: { item: AgentActivitySearch }) {
 	return (
 		<div className="space-y-0.5">
 			<div className="flex min-h-7 items-center gap-2.5 rounded-md px-1.5 py-1 text-muted-foreground">
-				<Search
+				<HugeiconsIcon
 					aria-hidden="true"
 					className="size-4 shrink-0"
-					strokeWidth={1.7}
+					icon={Search01Icon}
 				/>
 				<span className="min-w-0 truncate">{item.query}</span>
 			</div>
 			{item.results?.length ? (
-				<div className="space-y-0.5 pl-4">
+				<div className="space-y-0.5 ps-4">
 					<AnimatePresence initial mode="popLayout">
 						{item.results.map((result) => (
 							<motion.div
@@ -154,13 +165,13 @@ function SearchRow({ item }: { item: AgentActivitySearch }) {
 				{item.moreCount ? (
 					<motion.div
 						animate={visible}
-						className="px-1.5 py-1 pl-8 text-muted-foreground/55"
+						className="px-1.5 py-1 ps-8 text-muted-foreground/55"
 						exit={exit}
 						initial={enter}
 						key="more-results"
 						transition={transition}
 					>
-						+{item.moreCount} more
+						{tl("+{moreCount} more", { moreCount: String(item.moreCount) })}
 					</motion.div>
 				) : null}
 			</AnimatePresence>
@@ -170,15 +181,15 @@ function SearchRow({ item }: { item: AgentActivitySearch }) {
 
 function ActionIcon({ action }: { action: string }) {
 	if (action === "read") {
-		return <FileText className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={File01Icon} />;
 	}
 	if (action === "edit" || action === "write") {
-		return <PencilLine className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={PencilEdit01Icon} />;
 	}
 	if (action === "run") {
-		return <SquareTerminal className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={ComputerTerminal01Icon} />;
 	}
-	return <Wrench className="size-4" />;
+	return <HugeiconsIcon className="size-4" icon={Wrench01Icon} />;
 }
 
 function ToolRow({ item }: { item: AgentActivityTool }) {
@@ -196,15 +207,14 @@ function ToolRow({ item }: { item: AgentActivityTool }) {
 			<span className="min-w-0 flex-1 truncate rounded-lg bg-muted/80 px-2.5 py-1 font-mono text-muted-foreground/70 text-xs">
 				{item.target}
 			</span>
-			{typeof item.additions === "number" ||
-			typeof item.deletions === "number" ? (
+			{isNativeNumber(item.additions) || isNativeNumber(item.deletions) ? (
 				<span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-					{typeof item.additions === "number" ? (
+					{isNativeNumber(item.additions) ? (
 						<span className="text-status-success">
 							+{formatCount(item.additions) ?? "—"}
 						</span>
 					) : null}
-					{typeof item.deletions === "number" ? (
+					{isNativeNumber(item.deletions) ? (
 						<span className="text-status-destructive">
 							−{formatCount(item.deletions) ?? "—"}
 						</span>
@@ -217,21 +227,21 @@ function ToolRow({ item }: { item: AgentActivityTool }) {
 
 function TraceIcon({ kind }: { kind: AgentActivityTrace["kind"] }) {
 	if (kind === "thinking") {
-		return <Sparkles className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={SparklesIcon} />;
 	}
 	if (kind === "message") {
-		return <MessageSquare className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={Message01Icon} />;
 	}
 	if (kind === "write") {
-		return <PencilLine className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={PencilEdit01Icon} />;
 	}
 	if (kind === "run") {
-		return <SquareTerminal className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={ComputerTerminal01Icon} />;
 	}
 	if (kind === "read") {
-		return <ImageIcon className="size-4" />;
+		return <HugeiconsIcon className="size-4" icon={Image01Icon} />;
 	}
-	return <Wrench className="size-4" />;
+	return <HugeiconsIcon className="size-4" icon={Wrench01Icon} />;
 }
 
 function TraceRow({ item }: { item: AgentActivityTrace }) {

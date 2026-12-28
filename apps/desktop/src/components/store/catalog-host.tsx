@@ -1,3 +1,4 @@
+import { z } from "zod";
 // apps/desktop/src/components/store/catalog-host.tsx
 //
 // Desktop binding for the shared @ryu/marketplace catalog sections (apps / models
@@ -43,6 +44,7 @@ import { SKILL_EDITOR_ALIAS } from "@/src/contributions/companion-alias.ts";
 import { useCompanionAlias } from "@/src/contributions/use-companion-alias.ts";
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { useAppsCatalog } from "@/src/hooks/useAppsCatalog.ts";
+import { useAppListingAllowed } from "@/src/hooks/useFeatureFlag.ts";
 import { useInterfaceLevel } from "@/src/hooks/useInterfaceLevel.ts";
 import { useModelCatalog } from "@/src/hooks/useModelCatalog.ts";
 import { usePersistedToggle } from "@/src/hooks/usePersistedToggle.ts";
@@ -51,7 +53,7 @@ import { useSkillPacks } from "@/src/hooks/useSkillPacks.ts";
 import { useSkillsCatalog } from "@/src/hooks/useSkillsCatalog.ts";
 import { fetchEntitlementSnapshot } from "@/src/lib/api/billing.ts";
 import { runCatalogScan } from "@/src/lib/api/catalog-scan.ts";
-import type { DownloadKind } from "@/src/lib/api/downloads.ts";
+
 import { estimateLlmfit, listInstalledModels } from "@/src/lib/api/models.ts";
 import {
 	fetchPluginChannels,
@@ -60,6 +62,19 @@ import {
 import { installSidecar } from "@/src/lib/services-api.ts";
 import { useInstallProgress } from "@/src/store/useDownloadsStore.ts";
 import { useInstallingLookup } from "@/src/store/useInstallStore.ts";
+
+const downloadKindSchema = z.enum([
+	"model",
+	"engine",
+	"agent",
+	"tool",
+	"skill",
+	"embedding",
+	"voice",
+	"media",
+	"mcp",
+	"other",
+]);
 
 /** The install button the shared sections render, wired to the desktop downloads
  *  store: it looks up the live percent for the item and renders the progress
@@ -75,7 +90,10 @@ function DesktopInstallButton({
 	busyLabel,
 }: CatalogInstallButtonProps) {
 	const { percent } = useInstallProgress(
-		progress.kinds as DownloadKind[],
+		progress.kinds.flatMap((kind) => {
+			const parsed = downloadKindSchema.safeParse(kind);
+			return parsed.success ? [parsed.data] : [];
+		}),
 		progress.name,
 		progress.taskId
 	);
@@ -125,13 +143,13 @@ function useInstalledModels(): InstalledModelEntry[] {
 /** The host-surface versions THIS client can vouch for.
  *
  *  Core computes a compatibility verdict for every listing, but it can only see
- *  its own version and the Gateway's — it reports a `desktop` floor as an advisory
+ *  its own version and the Gateway's, it reports a `desktop` floor as an advisory
  *  `unknown` because a desktop install never reports in. So without this, a
  *  `desktop: ">=2.0.0"` floor is inert on the one client that knows the answer.
  *
  *  Only `desktop` is claimed. The island runs out-of-process and the desktop knows
  *  only whether it is REACHABLE, not its version, so claiming one would be a guess
- *  — and a wrong guess here silently blocks an install. Unknown stays advisory. */
+ *  and a wrong guess here silently blocks an install. Unknown stays advisory. */
 function useDesktopHostVersions(): Partial<Record<Surface, string>> {
 	const [version, setVersion] = useState<string | null>(null);
 	useEffect(() => {
@@ -149,7 +167,7 @@ function useDesktopHostVersions(): Partial<Record<Surface, string>> {
 			cancelled = true;
 		};
 	}, []);
-	// Memoised so the object identity is stable — `useEntryIncompatibility` keys its
+	// Memoised so the object identity is stable, `useEntryIncompatibility` keys its
 	// own memo on it, and a fresh `{}` each render would recompute for every card.
 	return useMemo(() => (version ? { desktop: version } : {}), [version]);
 }
@@ -181,8 +199,8 @@ export function DesktopCatalogHost({ children }: { children: ReactNode }) {
 	// Whether the SKILL.md editor app is live. `navigate` alone only proves desktop
 	// CAN open a tab; `@ryu/skill-editor` is not pre-installed, so without this the
 	// Skills section rendered New/Edit on every card and each opened "App not
-	// enabled". Read from the live contributions feed — the same source the
-	// `/skills/new` + `/skills/:id/edit` routes mount from — so the button and the
+	// enabled". Read from the live contributions feed, the same source the
+	// `/skills/new` + `/skills/:id/edit` routes mount from, so the button and the
 	// page it opens can never disagree.
 	const skillEditorOwner = useCompanionAlias(SKILL_EDITOR_ALIAS);
 
@@ -245,12 +263,15 @@ export function DesktopCatalogHost({ children }: { children: ReactNode }) {
 					input
 				),
 			useAppsCatalog,
+			// Hides Store listings whose app rollout flag is off for this account
+			// (installed apps always show). Module-level, so the host stays stable.
+			useAppListingAllowed,
 			useMarketplaceAccess,
 			useSkillsCatalog,
 			useModelCatalog,
 			useSkillPacks,
 			useActiveNode: useCatalogNode,
-			// A module-level hook, like `usePersistedToggle` beside it — so it adds no
+			// A module-level hook, like `usePersistedToggle` beside it, so it adds no
 			// memo dependency and the host object stays stable across renders, which
 			// this file's own header says twice is load-bearing.
 			useInterfaceLevel,
@@ -259,7 +280,8 @@ export function DesktopCatalogHost({ children }: { children: ReactNode }) {
 			// node-scoped tabs, App Settings for user-scoped ones) instead of leaving
 			// the user to find it. Web omits this and the affordance never renders.
 			usePluginSettingsOpener,
-			installSidecar,
+			installSidecar: (url, token, name, userJwt) =>
+				installSidecar(url, token, name, false, undefined, userJwt ?? null),
 			estimateLlmfit: (node, repo, options) =>
 				estimateLlmfit(
 					{
@@ -275,7 +297,7 @@ export function DesktopCatalogHost({ children }: { children: ReactNode }) {
 			fitStyle,
 			hostVersions,
 		}),
-		// activeNode is a dep because fetchVersionDetail closes over it — without
+		// activeNode is a dep because fetchVersionDetail closes over it, without
 		// it, switching nodes would keep reading versions from the previous one.
 		[
 			navigate,
@@ -291,7 +313,7 @@ export function DesktopCatalogHost({ children }: { children: ReactNode }) {
 
 	return (
 		<CatalogHostProvider host={host}>
-			{/* Lets the Dependencies tab resolve declared ids against THIS node —
+			{/* Lets the Dependencies tab resolve declared ids against THIS node,
 			    names, install/enable state, and each dependency's own dependencies.
 			    Web mounts no lookup, so its tab degrades to the declared list. */}
 			<DependencyLookupProvider lookup={dependencyLookup}>

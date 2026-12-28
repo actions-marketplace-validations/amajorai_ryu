@@ -21,28 +21,34 @@
 //   POST /api/billing/license/validate    -> { active, status, expiresAt, productId }
 
 import type { Entitlement, PlanId } from "@ryu/auth/lib/plans";
-import { BACKEND_URL, TOKEN_KEY } from "@/lib/auth-client.ts";
+import { translate } from "@ryu/i18n/core";
+import type { LiteralMessage } from "@ryu/i18n/react";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
+import {
+	checkoutReplySchema,
+	licenseValidateSchema,
+	subscriptionStatusSchema,
+} from "./billing-wire-contracts.ts";
 
 /** True when the user has a session token; the gate requires sign-in. */
 export function hasBillingAuth(): boolean {
 	try {
-		return Boolean(localStorage.getItem(TOKEN_KEY));
+		return Boolean(getActiveToken());
 	} catch {
+		// No readable storage means no session, so the gate asks for sign-in.
 		return false;
 	}
 }
 
-function authHeaders(): Record<string, string> {
-	const headers: Record<string, string> = {
-		"Content-Type": "application/json",
-	};
+function authHeaders() {
+	const headers = new Headers({ "Content-Type": "application/json" });
 	try {
-		const token = localStorage.getItem(TOKEN_KEY);
+		const token = getActiveToken();
 		if (token) {
-			headers.Authorization = `Bearer ${token}`;
+			headers.set("Authorization", `Bearer ${token}`);
 		}
 	} catch {
-		// No storage — the request 401s and the caller treats it as a failed check.
+		// No storage: the request 401s and the caller treats it as a failed check.
 	}
 	return headers;
 }
@@ -52,12 +58,12 @@ const BASE = `${BACKEND_URL.replace(/\/$/, "")}/api/billing`;
 /**
  * The lifetime (desktop-license) order and its updates window. Mirrors the
  * server's `LifetimeOrderData` (packages/api/src/lib/billing-scope.ts).
- * `expired` means only that the UPDATES window lapsed — a desktop licence is
+ * `expired` means only that the UPDATES window lapsed, a desktop licence is
  * perpetual and is never revoked by it.
  */
 export interface LifetimeUpdatesWindow {
 	expired: boolean;
-	purchasedAt: string;
+	purchasedAt?: string;
 	updatesExpiresAt: string;
 }
 
@@ -65,7 +71,7 @@ export interface LifetimeUpdatesWindow {
 export interface SubscriptionStatus {
 	entitlement?: Entitlement | null;
 	/**
-	 * Server-driven rollout flags. Optional like every field here — this is a
+	 * Server-driven rollout flags. Optional like every field here, this is a
 	 * structural view of the JSON, not a checked mirror of the server's
 	 * `SubscriptionStatusPayload`, so an older control plane simply omits it.
 	 */
@@ -88,11 +94,12 @@ export interface SubscriptionStatus {
 		interval?: string | null;
 		status?: string | null;
 	} | null;
+	zeroDataRetentionEnabled?: boolean;
 }
 
 /**
  * Both facts the desktop needs, from ONE request. `null` means the check
- * FAILED or the user is not signed in — distinct from a successful
+ * FAILED or the user is not signed in, distinct from a successful
  * un-entitled result, which returns a non-null object with `entitlement: null`.
  */
 export interface EntitlementSnapshot {
@@ -107,11 +114,18 @@ export interface EntitlementSnapshot {
 	 */
 	features: Record<string, boolean> | null;
 	lifetime: LifetimeUpdatesWindow | null;
+	/**
+	 * The organization the server resolved this reply (and its `features`) for,
+	 * or null for the personal scope. Absent when an older server omits it. The
+	 * flag cache uses it to drop flags served for another org than the one the
+	 * request was captured under.
+	 */
+	organizationId?: string | null;
 }
 
 /**
  * Fetch the caller's resolved entitlement (the paywall gate) and their lifetime
- * updates window (the updater) in a single round-trip — the endpoint has always
+ * updates window (the updater) in a single round-trip, the endpoint has always
  * carried both, so reading the window costs no extra request.
  */
 export async function fetchEntitlementSnapshot(): Promise<EntitlementSnapshot | null> {
@@ -125,13 +139,18 @@ export async function fetchEntitlementSnapshot(): Promise<EntitlementSnapshot | 
 		if (!resp.ok) {
 			return null;
 		}
-		const json = (await resp.json()) as SubscriptionStatus;
+		const json = subscriptionStatusSchema.parse(await resp.json());
 		return {
 			entitlement: json.entitlement ?? null,
 			features: json.features ?? null,
 			lifetime: json.lifetime ?? null,
+			...(json.organizationId === undefined
+				? {}
+				: { organizationId: json.organizationId }),
 		};
 	} catch {
+		// A failed check is null by contract: the gate rides its offline cache
+		// instead of reading an outage as "not entitled" (see the file header).
 		return null;
 	}
 }
@@ -157,11 +176,24 @@ export async function fetchEntitlementStatus(): Promise<SubscriptionStatus> {
 	if (!resp.ok) {
 		throw new Error(`Billing status failed: ${resp.status}`);
 	}
-	return (await resp.json()) as SubscriptionStatus;
+	return subscriptionStatusSchema.parse(await resp.json());
 }
 
 /** Why a checkout attempt could not produce a URL. */
 export type CheckoutErrorKind = "auth" | "unavailable" | "unknown";
+
+/** The toasted sentence for a checkout or license call that failed with an
+ *  unexpected HTTP status, whole so the catalog can translate it. */
+export function billingFailureMessage(
+	call: "checkout" | "license",
+	status: number,
+	tl: LiteralMessage = translate
+): string {
+	const values = { status: String(status) };
+	return call === "checkout"
+		? tl("Checkout failed ({status}).", values)
+		: tl("License validation failed ({status}).", values);
+}
 
 export class CheckoutError extends Error {
 	readonly kind: CheckoutErrorKind;
@@ -189,12 +221,11 @@ export async function createCheckout(slug: string): Promise<string> {
 	}
 	let resp: Response;
 	try {
+		const headers = authHeaders();
+		headers.set("Idempotency-Key", crypto.randomUUID());
 		resp = await fetch(`${BASE}/checkout`, {
 			method: "POST",
-			headers: {
-				...authHeaders(),
-				"Idempotency-Key": crypto.randomUUID(),
-			},
+			headers,
 			body: JSON.stringify({ slug }),
 		});
 	} catch {
@@ -213,44 +244,16 @@ export async function createCheckout(slug: string): Promise<string> {
 		);
 	}
 	if (!resp.ok) {
-		throw new CheckoutError("unknown", `Checkout failed (${resp.status}).`);
+		throw new CheckoutError(
+			"unknown",
+			billingFailureMessage("checkout", resp.status)
+		);
 	}
-	const json = (await resp.json()) as { url?: string };
+	const json = checkoutReplySchema.parse(await resp.json());
 	if (!json.url) {
 		throw new CheckoutError("unknown", "Checkout did not return a URL.");
 	}
 	return json.url;
-}
-
-/** The server-authoritative trial anchor. */
-export interface TrialAnchor {
-	firstLaunchAt: string | null;
-}
-
-/**
- * Ensure + read the server-side first-launch anchor (idempotent: written once,
- * never moved forward, so a reinstall cannot reset the trial). Returns the
- * epoch-ms first-launch time, or null when the check failed (the gate then
- * falls back to the local Tauri-store mirror).
- */
-export async function ensureTrialAnchorMs(): Promise<number | null> {
-	if (!hasBillingAuth()) {
-		return null;
-	}
-	try {
-		const resp = await fetch(`${BASE}/trial`, {
-			method: "POST",
-			headers: authHeaders(),
-		});
-		if (!resp.ok) {
-			return null;
-		}
-		const json = (await resp.json()) as TrialAnchor;
-		const ms = json.firstLaunchAt ? Date.parse(json.firstLaunchAt) : Number.NaN;
-		return Number.isFinite(ms) ? ms : null;
-	} catch {
-		return null;
-	}
 }
 
 /** The normalized result of validating a desktop license key. */
@@ -313,8 +316,8 @@ export async function validateLicenseKey(
 	if (!resp.ok) {
 		throw new LicenseValidateError(
 			"unknown",
-			`License validation failed (${resp.status}).`
+			billingFailureMessage("license", resp.status)
 		);
 	}
-	return (await resp.json()) as LicenseValidateResult;
+	return licenseValidateSchema.parse(await resp.json());
 }

@@ -1,23 +1,25 @@
+import { Settings01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
 	AGENT_AVAILABILITY_OPTIONS,
 	AgentAvailabilityDot,
 	agentAvailabilityLabel,
-} from "@ryu/blocks/desktop/agent-availability";
+} from "@ryu/blocks/desktop/agent-availability.tsx";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
 import {
-	DropdownMenu,
-	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "@ryu/ui/components/dropdown-menu";
-import { Check, Settings } from "lucide-react";
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { useUserAvailability } from "@/src/hooks/useUserAvailability.ts";
 import { useSettingsDialog } from "@/src/store/useSettingsDialog.ts";
 
 type AvailabilityView = ReturnType<typeof useUserAvailability>;
 
-function AvailabilityOptions({
+export function AvailabilityOptions({
 	availability,
 }: {
 	availability: AvailabilityView;
@@ -32,53 +34,79 @@ function AvailabilityOptions({
 						key={option.value}
 						onClick={() => availability.setStatus(option.value)}
 					>
-						<AgentAvailabilityDot className="mr-2" status={option.value} />
+						<AgentAvailabilityDot
+							className="mx-1 size-1.5"
+							status={option.value}
+						/>
 						<span className="flex-1">{option.label}</span>
 						{availability.status === option.value ? (
-							<Check className="size-4 text-muted-foreground" />
+							<HugeiconsIcon
+								className="size-4 text-muted-foreground"
+								icon={Tick02Icon}
+							/>
 						) : null}
 					</DropdownMenuItem>
 				))}
 			</DropdownMenuGroup>
 			<DropdownMenuSeparator />
 			<DropdownMenuItem onClick={() => openSettings("general")}>
-				<Settings className="mr-2 size-4" />
+				<HugeiconsIcon className="size-4" icon={Settings01Icon} />
 				Availability settings
 			</DropdownMenuItem>
 		</>
 	);
 }
 
-/** Direct user-nav control for the status that governs human-input prompts. */
-export function AvailabilityStatusButton() {
-	const availability = useUserAvailability();
+function availabilityMenuCaption(
+	availability: AvailabilityView,
+	tl: LiteralMessage
+): string {
+	if (availability.source === "stream" && availability.detectedStreamingApp) {
+		return tl("Streaming: {appName} is running", {
+			appName: availability.detectedStreamingApp,
+		});
+	}
+	if (availability.source === "game" && availability.detectedGame) {
+		return tl("Gaming: {gameName} is running", {
+			gameName: availability.detectedGame,
+		});
+	}
+	if (availability.status === "streaming") {
+		return "Connected-app suggestions are hidden while you stream";
+	}
+	if (availability.status === "away" && availability.source === "afk") {
+		return "Away from AFK detection";
+	}
+	return "Choose when Ryu may ask for a decision";
+}
 
+/**
+ * The account menu's availability control. The footer shows the status only as
+ * the dot on the avatar; choosing it happens here.
+ */
+export function AvailabilitySubmenu() {
+	const tl = useLiteralMessages();
+	const availability = useUserAvailability();
+	const statusLabel = agentAvailabilityLabel(availability.status);
 	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger
-				render={
-					<button
-						aria-label={`Availability: ${agentAvailabilityLabel(availability.status)}`}
-						className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-						type="button"
-					/>
-				}
+		<DropdownMenuSub>
+			<DropdownMenuSubTrigger
+				aria-label={tl("Online status: {statusLabel}", { statusLabel })}
 			>
-				<AgentAvailabilityDot status={availability.status} />
-				<span>{agentAvailabilityLabel(availability.status)}</span>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="min-w-60" side="top">
-				<div className="px-3 py-2">
-					<p className="font-medium text-sm">Prompt interruptions</p>
-					<p className="mt-0.5 text-muted-foreground text-xs">
-						{availability.status === "away" && availability.source === "afk"
-							? "Away from AFK detection"
-							: "Choose when Ryu may ask for a decision"}
-					</p>
-				</div>
+				<AgentAvailabilityDot
+					className="mx-1 size-1.5"
+					status={availability.status}
+				/>
+				<span className="flex-1">Online status</span>
+				<span className="text-muted-foreground text-xs">{statusLabel}</span>
+			</DropdownMenuSubTrigger>
+			<DropdownMenuSubContent className="min-w-60">
+				<p className="px-2 py-1 text-muted-foreground text-xs">
+					{availabilityMenuCaption(availability, tl)}
+				</p>
 				<DropdownMenuSeparator />
 				<AvailabilityOptions availability={availability} />
-			</DropdownMenuContent>
-		</DropdownMenu>
+			</DropdownMenuSubContent>
+		</DropdownMenuSub>
 	);
 }

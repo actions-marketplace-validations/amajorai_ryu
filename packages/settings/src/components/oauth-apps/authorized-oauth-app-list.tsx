@@ -1,7 +1,14 @@
-import { Button } from "@ryu/ui/components/button";
-import { formatDistanceToNow } from "date-fns";
-import { AppWindow, Trash2 } from "lucide-react";
+import { AppWindowIcon, Delete02Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { activeLocale, formatList, formatRelativeTime } from "@ryu/i18n/lite";
+import { useLiteralMessages, useOptionalI18n } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import type { OAuthApp } from "../../utils/api-client.ts";
+import {
+	SETTINGS_ROW_REVEAL_CLASS,
+	SettingsGroup,
+	SettingsItem,
+} from "../shared/settings-rows.tsx";
 import { scopeLabel } from "./shared.ts";
 
 export function AuthorizedOAuthAppList({
@@ -19,76 +26,87 @@ export function AuthorizedOAuthAppList({
 	onRevoke: (clientId: string) => void;
 	onStartRevoke: (clientId: string) => void;
 }) {
+	const tl = useLiteralMessages();
+	const locale = useOptionalI18n()?.locale ?? activeLocale();
 	if (apps.length === 0) {
 		return (
-			<p className="py-4 text-center text-muted-foreground text-sm">
-				No authorized apps.
-			</p>
+			<p className="py-3 text-muted-foreground text-sm">No authorized apps.</p>
 		);
 	}
 
 	return (
-		<div className="space-y-2">
+		<SettingsGroup>
 			{apps.map((app) => {
 				const isConfirming = confirmRevoke === app.clientId;
-				const scopeList = app.scopes
-					.split(/[,\s]+/)
-					.filter(Boolean)
-					.map(scopeLabel)
-					.join(", ");
+				const scopeList = formatList(
+					app.scopes
+						.split(/[,\s]+/)
+						.filter(Boolean)
+						.map(scopeLabel),
+					"conjunction",
+					locale
+				);
 
 				return (
-					<div
-						className="flex flex-wrap items-center gap-3 rounded-lg border p-3"
+					<SettingsItem
+						actions={
+							isConfirming ? (
+								<div className="flex flex-wrap items-center justify-end gap-2">
+									<span className="text-detail text-muted-foreground">
+										Revoke access?
+									</span>
+									<Button
+										disabled={isRevoking}
+										onClick={() => onRevoke(app.clientId)}
+										size="sm"
+										variant="destructive"
+									>
+										Revoke
+									</Button>
+									<Button
+										disabled={isRevoking}
+										onClick={onConfirmRevoke}
+										size="sm"
+										variant="ghost"
+									>
+										Cancel
+									</Button>
+								</div>
+							) : (
+								<Button
+									aria-label={tl("Revoke access for {clientName}", {
+										clientName: app.clientName,
+									})}
+									className={SETTINGS_ROW_REVEAL_CLASS}
+									disabled={isRevoking}
+									onClick={() => onStartRevoke(app.clientId)}
+									size="icon-sm"
+									variant="ghost-muted"
+								>
+									<HugeiconsIcon icon={Delete02Icon} size={16} />
+								</Button>
+							)
+						}
+						description={tl("{scopeList} · Authorized {relativeTime}", {
+							scopeList: scopeList || tl("No scopes"),
+							relativeTime: formatRelativeTime(locale, new Date(app.grantedAt)),
+						})}
 						key={app.clientId}
-					>
-						<AppWindow className="size-4 shrink-0 text-muted-foreground" />
-						<div className="min-w-0 flex-1">
-							<p className="truncate font-medium text-sm">{app.clientName}</p>
-							<p className="text-muted-foreground text-xs">
-								{scopeList || "No scopes"} \u00b7 Authorized{" "}
-								{formatDistanceToNow(new Date(app.grantedAt), {
-									addSuffix: true,
-								})}
-							</p>
-						</div>
-						{isConfirming ? (
-							<div className="flex shrink-0 items-center gap-2">
-								<span className="text-muted-foreground text-xs">
-									Revoke access?
+						title={
+							<span className="flex min-w-0 items-center gap-2">
+								<HugeiconsIcon
+									className="shrink-0 text-muted-foreground"
+									icon={AppWindowIcon}
+									size={16}
+								/>
+								<span className="truncate" title={app.clientName}>
+									{app.clientName}
 								</span>
-								<Button
-									disabled={isRevoking}
-									onClick={() => onRevoke(app.clientId)}
-									size="sm"
-									variant="destructive"
-								>
-									Revoke
-								</Button>
-								<Button
-									disabled={isRevoking}
-									onClick={onConfirmRevoke}
-									size="sm"
-									variant="ghost"
-								>
-									Cancel
-								</Button>
-							</div>
-						) : (
-							<Button
-								aria-label={`Revoke access for ${app.clientName}`}
-								className="size-8 shrink-0 text-muted-foreground hover:text-status-destructive"
-								disabled={isRevoking}
-								onClick={() => onStartRevoke(app.clientId)}
-								size="icon"
-								variant="ghost"
-							>
-								<Trash2 className="size-4" />
-							</Button>
-						)}
-					</div>
+							</span>
+						}
+					/>
 				);
 			})}
-		</div>
+		</SettingsGroup>
 	);
 }

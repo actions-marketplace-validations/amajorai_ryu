@@ -1,12 +1,13 @@
-//! User-facing controls over how long-term memory behaves in chat — the
-//! Hermes/Honcho-style knobs (`recall_mode`, `recall_budget`, `write_frequency`)
-//! surfaced as plugin settings on `@ryu/memory`.
+//! User-facing controls over how long-term memory behaves in chat, the
+//! Hermes/Honcho-style knobs (`recall_mode`, `recall_budget`,
+//! `recall_min_relevance`, `write_frequency`) surfaced as plugin settings on
+//! `@ryu/memory`.
 //!
 //! ## Why this is a policy object and not three scattered reads
 //!
-//! Memory touches the chat path in three separate places — the recency block
+//! Memory touches the chat path in three separate places, the recency block
 //! (`assemble_long_term_system_message`), the semantic auto-recall
-//! (`run_auto_recall`), and the per-turn write (`memory.record_full`) — all inside
+//! (`run_auto_recall`), and the per-turn write (`record_turn_memory`), all inside
 //! `sidecar::adapters::route_chat_stream`. Reading three preferences at three call
 //! sites is how the three drift apart: "recall is off" must mean BOTH recall paths,
 //! not whichever one the reader remembered. So the policy is resolved ONCE per turn
@@ -16,7 +17,7 @@
 //!
 //! `enable_long_term` is the per-REQUEST opt-in (privacy-by-default: a request that
 //! does not ask for memory gets none). This policy is the per-NODE preference that
-//! applies when a request DID ask. The two compose as an AND — the policy can only
+//! applies when a request DID ask. The two compose as an AND, the policy can only
 //! ever narrow what the request enabled, never widen it. That ordering is what keeps
 //! privacy-by-default intact: no preference can turn memory on for a caller that did
 //! not request it.
@@ -24,8 +25,8 @@
 //! ## Defaults preserve existing behaviour exactly
 //!
 //! Every default here reproduces the pre-policy behaviour byte-for-byte
-//! ([`RecallMode::Auto`], [`DEFAULT_LONG_TERM_LIMIT`], [`WriteFrequency::PerTurn`]),
-//! so a node that never opens the settings sees no change.
+//! ([`RecallMode::Auto`], [`DEFAULT_LONG_TERM_LIMIT`], [`RecallMinRelevance::Off`],
+//! [`WriteFrequency::PerTurn`]), so a node that never opens the settings sees no change.
 
 use ryu_memory::DEFAULT_LONG_TERM_LIMIT;
 
@@ -33,6 +34,8 @@ use ryu_memory::DEFAULT_LONG_TERM_LIMIT;
 pub const RECALL_MODE_KEY: &str = "memory.recall-mode";
 /// Preference key: how much memory a turn may recall.
 pub const RECALL_BUDGET_KEY: &str = "memory.recall-budget";
+/// Preference key: how relevant a fact must be before auto-recall injects it.
+pub const RECALL_MIN_RELEVANCE_KEY: &str = "memory.recall-min-relevance";
 /// Preference key: when durable facts are written.
 pub const WRITE_FREQUENCY_KEY: &str = "memory.write-frequency";
 /// Preference key: echo built-in writes to the selected external provider.
@@ -53,7 +56,7 @@ pub enum RecallMode {
     /// still deliberately call `memory.search`, which is the point of keeping this
     /// distinct from disabling the memory layer outright.
     Off,
-    /// No automatic injection, but the memory tools stay available — recall becomes
+    /// No automatic injection, but the memory tools stay available, recall becomes
     /// something the model decides to do, not something that happens to every turn.
     Manual,
     /// Both the recency block and semantic auto-recall run. The default, and what
@@ -81,7 +84,7 @@ impl RecallMode {
 /// the tuning stays meaningful if the retrieval strategy changes underneath it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RecallBudget {
-    /// Few facts — cheapest, least context spent.
+    /// Few facts: cheapest, least context spent.
     Low,
     /// The pre-existing default.
     #[default]
@@ -108,24 +111,129 @@ impl RecallBudget {
             Self::High => DEFAULT_LONG_TERM_LIMIT * 3,
         }
     }
+
+    /// Characters the injected recency block may spend on rendered notes per
+    /// turn. Recall stops adding notes once the next one would exceed it, so
+    /// long captured turns cannot crowd the prompt however many fit the count.
+    pub fn char_budget(self) -> usize {
+        match self {
+            Self::Low => 1_000,
+            Self::Mid => 2_500,
+            Self::High => 6_000,
+        }
+    }
 }
+
+/// How relevant a long-term fact must be before semantic auto-recall injects it.
+///
+/// Without a floor the retrieval path returns the `top_k` nearest facts however
+/// far they are, so a turn with nothing relevant still spends prompt space on
+/// unrelated memories. Retrieval scores are cosine similarity under the
+/// configured embedder, plus a small importance nudge (see
+/// `ryu_rag::RetrievalOptions::min_score`), and their scale depends on that
+/// embedder: the built-in hashing embedder scores unrelated text near zero,
+/// while many hosted models score it well above that. So each level is a share
+/// of the range ABOVE the embedder's own unrelated-text baseline
+/// ([`Self::min_score_above`], measured by
+/// `RetrievalStore::unrelated_similarity_baseline`), not one raw cut for every
+/// embedder. The default stays `Off`: filtering is something the user opts into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecallMinRelevance {
+    /// Inject the nearest facts regardless of score. The pre-existing behaviour.
+    #[default]
+    Off,
+    /// Drop only clearly unrelated facts.
+    Low,
+    /// Keep facts with a moderate match.
+    Medium,
+    /// Keep only close matches; recall more often injects nothing.
+    High,
+}
+
+impl RecallMinRelevance {
+    /// Parse a stored preference. Absent or unrecognised values keep `Off`, so a
+    /// garbled preference can never silently hide memories.
+    pub fn from_pref(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("low") => Self::Low,
+            Some("medium") => Self::Medium,
+            Some("high") => Self::High,
+            _ => Self::Off,
+        }
+    }
+
+    /// The floor for an embedder that scores unrelated text at zero, which is
+    /// also the level's share of the range above any other embedder's baseline.
+    /// `Off` is exactly `0.0`, the retrieval default, so an unconfigured node is
+    /// unchanged.
+    pub fn min_score(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Low => 0.2,
+            Self::Medium => 0.35,
+            Self::High => 0.5,
+        }
+    }
+
+    /// The floor for an embedder whose unrelated text scores up to `baseline`:
+    /// the baseline plus this level's share of the range above it. `Off` stays
+    /// `0.0` whatever the baseline; an unusable baseline counts as zero.
+    pub fn min_score_above(self, baseline: f32) -> f32 {
+        let share = self.min_score();
+        if share == 0.0 {
+            return 0.0;
+        }
+        let baseline = if baseline.is_finite() {
+            baseline.clamp(0.0, MAX_RECALL_BASELINE)
+        } else {
+            0.0
+        };
+        baseline + share * (1.0 - baseline)
+    }
+
+    /// The floor auto-recall passes to retrieval for `retrieval`'s current
+    /// embedder. `Off` never measures anything. If the baseline cannot be
+    /// measured (the embedder is unreachable), the floor is `0.0`: a measurement
+    /// failure must never silently hide memories.
+    pub async fn calibrated_min_score(self, retrieval: &ryu_rag::RetrievalStore) -> f32 {
+        if self == Self::Off {
+            return 0.0;
+        }
+        match retrieval.unrelated_similarity_baseline().await {
+            Ok(baseline) => self.min_score_above(baseline),
+            Err(error) => {
+                tracing::warn!(%error, "could not measure the embedder's recall baseline; recall is unfiltered this turn");
+                0.0
+            }
+        }
+    }
+}
+
+/// The highest baseline [`RecallMinRelevance::min_score_above`] accepts, so
+/// every level keeps some range between matches and noise.
+const MAX_RECALL_BASELINE: f32 = 0.9;
 
 /// When durable facts are captured from a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WriteFrequency {
     /// Never capture. Read-only memory: existing facts still recall, but the session
-    /// adds nothing. Distinct from `recall_mode = off`, and the two are independent —
+    /// adds nothing. Distinct from `recall_mode = off`, and the two are independent,
     /// "remember nothing new but use what you know" is a real preference.
     Never,
     /// Capture from each turn, as before.
     #[default]
     PerTurn,
+    /// Judgment-based writing: raw turns are not stored. Dream reads the saved
+    /// transcripts instead and proposes durable facts for the user to accept, so
+    /// this captures nothing unless Remember chats and Dream are both on.
+    Reviewed,
 }
 
 impl WriteFrequency {
     fn parse(raw: &str) -> Self {
         match raw.trim() {
             "never" => Self::Never,
+            "reviewed" => Self::Reviewed,
             _ => Self::PerTurn,
         }
     }
@@ -141,12 +249,14 @@ impl WriteFrequency {
 pub struct MemoryPolicy {
     pub recall_mode: RecallMode,
     pub recall_budget: RecallBudget,
+    /// Minimum relevance for semantically auto-recalled facts.
+    pub recall_min_relevance: RecallMinRelevance,
     pub write_frequency: WriteFrequency,
     /// Echo each fact the built-in store records to the selected external provider,
     /// so the two do not drift. Inert while the built-in is the selected provider.
     pub mirror_builtin: bool,
     /// Hand raw turns to the external provider and let IT extract. Distinct from
-    /// mirroring a fact this node already curated — a user may want either, both, or
+    /// mirroring a fact this node already curated, a user may want either, both, or
     /// neither, which is why they are separate knobs.
     pub sync_turns: bool,
     /// Inject the external provider's own standing summary of the user each turn.
@@ -164,10 +274,11 @@ impl Default for MemoryPolicy {
         Self {
             recall_mode: RecallMode::default(),
             recall_budget: RecallBudget::default(),
+            recall_min_relevance: RecallMinRelevance::default(),
             write_frequency: WriteFrequency::default(),
             // Mirroring ON: once a user has deliberately selected an external
             // provider, a built-in write that never reaches it is the surprising
-            // outcome — the two stores would silently diverge.
+            // outcome, the two stores would silently diverge.
             mirror_builtin: true,
             // Sync and context OFF: both send or spend more than the user asked for
             // (raw turns leaving the node; prompt space on every turn), so they are
@@ -189,7 +300,7 @@ impl MemoryPolicy {
     }
 
     /// Resolve from the three preference values. Any unrecognised or absent value
-    /// falls back to the default, which reproduces pre-policy behaviour — a garbled
+    /// falls back to the default, which reproduces pre-policy behaviour, a garbled
     /// preference must never silently disable a user's memory.
     pub fn from_raw(
         recall_mode: Option<&str>,
@@ -222,12 +333,14 @@ impl MemoryPolicy {
     pub async fn load(prefs: &crate::server::preferences::PreferencesStore) -> Self {
         let recall_mode = prefs.get(RECALL_MODE_KEY).await.ok().flatten();
         let recall_budget = prefs.get(RECALL_BUDGET_KEY).await.ok().flatten();
+        let min_relevance = prefs.get(RECALL_MIN_RELEVANCE_KEY).await.ok().flatten();
         let write_frequency = prefs.get(WRITE_FREQUENCY_KEY).await.ok().flatten();
         let mirror = prefs.get(MIRROR_BUILTIN_KEY).await.ok().flatten();
         let sync = prefs.get(SYNC_TURNS_KEY).await.ok().flatten();
         let provider_context = prefs.get(PROVIDER_CONTEXT_KEY).await.ok().flatten();
         let defaults = Self::default();
         Self {
+            recall_min_relevance: RecallMinRelevance::from_pref(min_relevance.as_deref()),
             mirror_builtin: Self::parse_flag(mirror.as_deref(), defaults.mirror_builtin),
             sync_turns: Self::parse_flag(sync.as_deref(), defaults.sync_turns),
             provider_context: Self::parse_flag(
@@ -245,7 +358,7 @@ impl MemoryPolicy {
     /// Whether automatic recall should run for a request that asked for memory.
     ///
     /// Takes `request_enabled` so the AND with the per-request opt-in is expressed
-    /// in ONE place rather than re-derived at each call site — the drift this module
+    /// in ONE place rather than re-derived at each call site, the drift this module
     /// exists to prevent.
     pub fn should_auto_recall(self, request_enabled: bool) -> bool {
         request_enabled && self.recall_mode.injects_automatically()
@@ -278,125 +391,5 @@ impl MemoryPolicy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn defaults_reproduce_pre_policy_behaviour() {
-        let p = MemoryPolicy::default();
-        assert!(p.should_auto_recall(true));
-        assert!(p.should_write(true));
-        assert!(!p.include_sensitive_topics);
-        assert_eq!(p.recall_budget.long_term_limit(), DEFAULT_LONG_TERM_LIMIT);
-    }
-
-    #[test]
-    fn per_user_sensitive_consent_is_an_explicit_overlay() {
-        let policy = MemoryPolicy::default().with_sensitive_topics(true);
-        assert!(policy.include_sensitive_topics);
-        assert_eq!(
-            MemoryPolicy::default().with_sensitive_topics(false),
-            MemoryPolicy::default()
-        );
-    }
-
-    #[test]
-    fn absent_or_garbled_preferences_fall_back_to_the_defaults() {
-        assert_eq!(
-            MemoryPolicy::from_raw(None, None, None),
-            MemoryPolicy::default()
-        );
-        // A typo must not silently disable someone's memory.
-        let p = MemoryPolicy::from_raw(Some("of"), Some("huge"), Some("newer"));
-        assert_eq!(p, MemoryPolicy::default());
-    }
-
-    #[test]
-    fn the_request_opt_in_can_only_be_narrowed_never_widened() {
-        // Privacy-by-default: no preference turns memory on for a caller that did
-        // not ask for it.
-        for mode in ["off", "manual", "auto"] {
-            for freq in ["never", "per_turn"] {
-                let p = MemoryPolicy::from_raw(Some(mode), None, Some(freq));
-                assert!(!p.should_auto_recall(false), "{mode} widened recall");
-                assert!(!p.should_write(false), "{freq} widened writes");
-            }
-        }
-    }
-
-    #[test]
-    fn recall_off_stops_automatic_injection_but_write_is_independent() {
-        let p = MemoryPolicy::from_raw(Some("off"), None, None);
-        assert!(!p.should_auto_recall(true));
-        // "Stop reading my memory" is not "stop recording" — they are separate knobs.
-        assert!(p.should_write(true));
-    }
-
-    #[test]
-    fn manual_mode_also_stops_automatic_injection() {
-        // Manual differs from Off in intent (tools stay useful) but both must stop
-        // the un-asked-for injection; a reader that only special-cased Off would
-        // leak memory into every prompt in manual mode.
-        let p = MemoryPolicy::from_raw(Some("manual"), None, None);
-        assert!(!p.should_auto_recall(true));
-    }
-
-    #[test]
-    fn write_never_stops_capture_while_recall_keeps_working() {
-        let p = MemoryPolicy::from_raw(None, None, Some("never"));
-        assert!(!p.should_write(true));
-        assert!(p.should_auto_recall(true));
-    }
-
-    #[test]
-    fn temporary_context_requires_the_explicit_flag() {
-        assert!(!MemoryPolicy::temporary_context_enabled(false, false));
-        assert!(MemoryPolicy::temporary_context_enabled(false, true));
-        assert!(!MemoryPolicy::temporary_context_enabled(true, true));
-        assert!(!MemoryPolicy::context_enabled(true, false, false));
-        assert!(MemoryPolicy::context_enabled(true, false, true));
-        assert!(MemoryPolicy::context_enabled(true, true, false));
-        assert!(!MemoryPolicy::context_enabled(false, true, false));
-    }
-
-    #[test]
-    fn budget_maps_to_distinct_ascending_limits() {
-        assert!(
-            RecallBudget::Low.long_term_limit() < RecallBudget::Mid.long_term_limit()
-                && RecallBudget::Mid.long_term_limit() < RecallBudget::High.long_term_limit()
-        );
-    }
-
-    #[test]
-    fn the_external_bridges_have_deliberate_and_asymmetric_defaults() {
-        let p = MemoryPolicy::default();
-        // Mirroring on: having chosen an external provider, a built-in write that
-        // never reaches it is the surprising outcome.
-        assert!(p.mirror_builtin);
-        // Sync off: raw turns leaving the node must be asked for.
-        assert!(!p.sync_turns);
-        // Context off: it spends prompt space on EVERY turn.
-        assert!(!p.provider_context);
-    }
-
-    #[test]
-    fn a_garbled_toggle_keeps_its_default_rather_than_flipping() {
-        assert!(MemoryPolicy::parse_flag(Some("yes"), true));
-        assert!(!MemoryPolicy::parse_flag(Some("yes"), false));
-        assert!(MemoryPolicy::parse_flag(None, true));
-        // Only the exact stored spellings move a bridge.
-        assert!(!MemoryPolicy::parse_flag(Some("false"), true));
-        assert!(MemoryPolicy::parse_flag(Some("true"), false));
-    }
-
-    #[test]
-    fn from_raw_leaves_the_bridge_toggles_at_their_defaults() {
-        // `from_raw` covers only the three recall/write knobs; the bridges are read
-        // separately in `load`. If it ever zeroed them, mirroring would silently turn
-        // itself off for every caller of this constructor.
-        let p = MemoryPolicy::from_raw(Some("off"), Some("high"), Some("never"));
-        assert_eq!(p.mirror_builtin, MemoryPolicy::default().mirror_builtin);
-        assert_eq!(p.sync_turns, MemoryPolicy::default().sync_turns);
-        assert_eq!(p.provider_context, MemoryPolicy::default().provider_context);
-    }
-}
+#[path = "memory_policy_tests.rs"]
+mod tests;

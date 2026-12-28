@@ -1,8 +1,23 @@
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { Switch } from "@ryu/ui/components/switch";
-import { useEffect, useState } from "react";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import {
+	Alert,
+	AlertDescription,
+	AlertTitle,
+} from "@ryu/ui/components/alert.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Switch } from "@ryu/ui/components/switch.tsx";
+import { useEffect, useMemo, useState } from "react";
 import { useShadowCapture } from "@/src/hooks/useShadowCapture.ts";
+import { toTarget } from "@/src/lib/api/client.ts";
+import {
+	isLocalNode,
+	LOCAL_FALLBACK,
+	useNodeStore,
+} from "@/src/store/useNodeStore.ts";
+import { ShadowComputerUseSection } from "./ShadowSettings-computer-use-section.tsx";
+import { useShadowComputerUseState } from "./ShadowSettings-computer-use-state.ts";
+import { MAX_HISTORY_RETENTION_DAYS } from "./ShadowSettings-constants.ts";
 import {
 	SettingsCard,
 	SettingsGroup,
@@ -12,14 +27,25 @@ import {
 
 /**
  * Shadow settings tab. Shadow is the local screen-context sidecar (active window,
- * OCR, clipboard/git/terminal events, and — when enabled — screen-frame
- * keyframes that the Timeline scrubber shows). Everything here is local; no
- * telemetry. Controls write straight through to the running Shadow sidecar and
- * are persisted so they survive a Shadow restart.
+ * OCR, clipboard/git/terminal events, and (when enabled) screen-frame
+ * keyframes that the Timeline scrubber shows). Capture controls stay device-local;
+ * the optional Jev planner sends its bounded UI state to the configured HTTPS
+ * provider. Settings persist in Shadow, and the Jev key uses Core's encrypted
+ * plugin-secret store.
  */
 export function ShadowSettings() {
+	const localNode = useNodeStore(
+		(state) => state.nodes.find(isLocalNode) ?? LOCAL_FALLBACK
+	);
+	const localTarget = useMemo(() => toTarget(localNode), [localNode]);
+	const tl = useLiteralMessages();
 	const {
 		allowlist,
+		captureApplying,
+		captureError,
+		captureReadError,
+		persistenceError,
+		retryCaptureSettings,
 		frames,
 		historyRetentionDays,
 		paused,
@@ -28,11 +54,16 @@ export function ShadowSettings() {
 		setFrames,
 		setHistoryRetentionDays,
 		setPaused,
-		shadowReachable,
+		refreshShadow,
 	} = useShadowCapture();
+	const computerUseState = useShadowComputerUseState(
+		localTarget,
+		refreshShadow
+	);
 
 	const [allowlistRaw, setAllowlistRaw] = useState("");
 	const [historyRetentionRaw, setHistoryRetentionRaw] = useState("30");
+
 	useEffect(() => {
 		if (ready) {
 			setAllowlistRaw(allowlist.join(", "));
@@ -50,18 +81,26 @@ export function ShadowSettings() {
 			.split(",")
 			.map((s) => s.trim())
 			.filter((s) => s.length > 0);
+		// The capture setters report failures through captureError and
+		// persistenceError, which this tab renders as alerts.
 		setAllowlist(parsed).catch(() => undefined);
 	};
 
 	const commitHistoryRetention = () => {
 		const parsed = Number.parseInt(historyRetentionRaw, 10);
 		const days = Number.isFinite(parsed) ? parsed : historyRetentionDays;
+		// Show the window being applied even when it equals the current one, so a
+		// clamped or emptied entry never keeps text Shadow did not accept.
+		setHistoryRetentionRaw(
+			String(Math.max(1, Math.min(MAX_HISTORY_RETENTION_DAYS, days)))
+		);
+		// Failures show as the alerts below (captureError, persistenceError).
 		setHistoryRetentionDays(days).catch(() => undefined);
 	};
 
-	if (!ready) {
+	if (!(ready || captureReadError)) {
 		return (
-			<div className="animate-pulse text-muted-foreground text-xs">
+			<div className="animate-skeleton text-muted-foreground text-xs">
 				Loading Shadow settings…
 			</div>
 		);
@@ -78,7 +117,9 @@ export function ShadowSettings() {
 						actions={
 							<Switch
 								checked={frames}
+								disabled={!ready || captureApplying}
 								onCheckedChange={(v) => {
+									// Failures show as the capture alerts below.
 									setFrames(v).catch(() => undefined);
 								}}
 							/>
@@ -90,12 +131,14 @@ export function ShadowSettings() {
 						actions={
 							<Switch
 								checked={paused}
+								disabled={!ready || captureApplying}
 								onCheckedChange={(v) => {
+									// Failures show as the capture alerts below.
 									setPaused(v).catch(() => undefined);
 								}}
 							/>
 						}
-						description="Incognito mode. Shadow records nothing at all (no frames, no text, no events) until you turn this back off."
+						description="Request incognito mode. When Shadow accepts the pause, it stops recording frames, text, and events until capture is resumed."
 						title="Pause all capture"
 					/>
 					<SettingsItem
@@ -104,8 +147,9 @@ export function ShadowSettings() {
 								<Input
 									aria-label="Shadow history retention in days"
 									className="h-8 w-24"
+									disabled={!ready || captureApplying}
 									inputMode="numeric"
-									max={3650}
+									max={MAX_HISTORY_RETENTION_DAYS}
 									min={1}
 									onBlur={commitHistoryRetention}
 									onChange={(e) => setHistoryRetentionRaw(e.target.value)}
@@ -120,21 +164,25 @@ export function ShadowSettings() {
 								<span className="text-muted-foreground text-xs">days</span>
 							</div>
 						}
-						description="Delete captured Timeline and search history after this many days. Full screen frames are kept for up to 7 days, then compact keyframes remain until the history window expires."
+						description="Delete captured Timeline and search history after this many days: activity, screen frames, recordings, screen text and transcripts. Shadow checks hourly and right after you change this. Saved clips, meeting summaries and learned memory are not affected."
 						title="Keep history"
 					/>
 				</SettingsGroup>
 			</SettingsSection>
 
+			<ShadowComputerUseSection state={computerUseState} />
+
 			<SettingsSection
 				caption={
 					<>
-						Comma-separated app names. Leave empty to capture everything; add
-						entries to capture only those apps.
+						{tl(
+							"Comma-separated app names. Leave empty to capture everything; add entries to capture only those apps."
+						)}
 						{allowlist.length > 0 && (
-							<span className="ml-1 font-medium text-foreground">
-								Active ({allowlist.length} app
-								{allowlist.length === 1 ? "" : "s"}).
+							<span className="ms-1 font-medium text-foreground">
+								{tl("Selected ({count, plural, one {# app} other {# apps}}).", {
+									count: allowlist.length,
+								})}
 							</span>
 						)}
 					</>
@@ -145,6 +193,7 @@ export function ShadowSettings() {
 					<Input
 						aria-label="App allowlist, comma-separated app names"
 						className="flex-1"
+						disabled={!ready || captureApplying}
 						onBlur={commitAllowlist}
 						onChange={(e) => setAllowlistRaw(e.target.value)}
 						onKeyDown={(e) => {
@@ -155,18 +204,57 @@ export function ShadowSettings() {
 						placeholder="e.g. VSCode, Terminal, Chrome"
 						value={allowlistRaw}
 					/>
-					<Button onClick={commitAllowlist} variant="ghost">
+					<Button
+						disabled={!ready || captureApplying}
+						onClick={commitAllowlist}
+						variant="ghost"
+					>
 						Apply
 					</Button>
 				</SettingsCard>
 			</SettingsSection>
 
-			{shadowReachable === false && (
-				<p className="px-3 text-muted-foreground text-xs">
-					Shadow is not running. These settings are saved and will apply when it
-					starts.
+			{captureApplying ? (
+				<p className="px-3 text-muted-foreground text-xs" role="status">
+					Applying capture settings…
 				</p>
-			)}
+			) : null}
+			{captureReadError ? (
+				<Alert variant="destructive">
+					<AlertTitle>Could not read saved capture preferences</AlertTitle>
+					<AlertDescription>
+						Capture has not been changed because the saved preferences could not
+						be loaded. Retry to read them before applying a change.
+					</AlertDescription>
+				</Alert>
+			) : null}
+			{captureError ? (
+				<Alert variant="destructive">
+					<AlertTitle>Capture settings could not be applied</AlertTitle>
+					<AlertDescription>
+						The selected preferences do not confirm that capture has changed.
+						Check that Shadow is available, then retry.
+					</AlertDescription>
+				</Alert>
+			) : null}
+			{persistenceError ? (
+				<Alert variant="destructive">
+					<AlertTitle>Could not save capture preferences</AlertTitle>
+					<AlertDescription>
+						These preferences may not survive a restart. An accepted capture
+						change can still be active for this session.
+					</AlertDescription>
+				</Alert>
+			) : null}
+			{captureReadError || captureError || persistenceError ? (
+				<Button
+					disabled={captureApplying}
+					onClick={retryCaptureSettings}
+					variant="outline"
+				>
+					Retry capture settings
+				</Button>
+			) : null}
 		</div>
 	);
 }

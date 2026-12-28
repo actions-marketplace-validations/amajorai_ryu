@@ -1,13 +1,11 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 const PRO_ORG_ID = "507f1f77bcf86cd799439011";
 const ENTERPRISE_ORG_ID = "507f1f77bcf86cd799439012";
-const proofDir = path.resolve(
-	import.meta.dirname,
-	"../../../docs/proof/node-billing"
-);
+const proofDir = proofEvidencePath("node-billing");
 
 test.setTimeout(120_000);
 
@@ -31,7 +29,7 @@ test("renders the plan gate and Enterprise included-server upgrade path", async 
 	const planGate = page.locator('[data-node-plan-gate="true"]');
 	await expect(planGate).toBeVisible();
 	await expect(
-		page.getByText("Business, Teams, Teams Lite, or Enterprise", {
+		page.getByText("Business, Teams, or Enterprise", {
 			exact: false,
 		})
 	).toBeVisible();

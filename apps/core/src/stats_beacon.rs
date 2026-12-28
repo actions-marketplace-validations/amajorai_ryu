@@ -13,8 +13,8 @@
 //!
 //! **Placement (CLAUDE.md §1, Core vs Gateway):** consent and the phone-home are
 //! a Core concern (Core owns user preferences and *what runs* on this machine),
-//! so they live here. The *measurement* itself — the aggregate compression /
-//! cache counters — is owned by the Gateway and merely *read* from its public
+//! so they live here. The *measurement* itself, the aggregate compression /
+//! cache counters, is owned by the Gateway and merely *read* from its public
 //! `/v1/savings` endpoint. Core never computes policy or measurement inline; it
 //! snapshots what the Gateway already measured and forwards it to the control
 //! plane, which aggregates across the community.
@@ -23,7 +23,10 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+mod definitions;
+pub use definitions::{record_definition_run, witness_runtime_definition};
 
 /// How often to snapshot + report (5 min). Matches the sync loop cadence.
 const BEACON_INTERVAL: Duration = Duration::from_secs(300);
@@ -35,7 +38,7 @@ const INSTALL_ID_PREF_KEY: &str = "community-stats-install-id";
 /// Env var with the control-plane base URL (the `apps/server` Hono API). Mirrors
 /// `sidecar::control_plane`'s resolution so the beacon points at the same host.
 const ENV_CONTROL_PLANE_URL: &str = "RYU_CONTROL_PLANE_URL";
-/// Default control-plane base (local dev), with NO `/api` suffix — the ingest
+/// Default control-plane base (local dev), with NO `/api` suffix, the ingest
 /// path is built as `{base}/api/community/ingest`.
 const DEFAULT_CONTROL_PLANE_URL: &str = "http://127.0.0.1:3000";
 
@@ -68,15 +71,104 @@ struct MarketplaceStatsSnapshot {
 
 static MARKETPLACE_STATS: OnceLock<Mutex<BTreeMap<String, MarketplaceStatsSnapshot>>> =
     OnceLock::new();
-static MARKETPLACE_RUNTIME_IDS: OnceLock<Mutex<BTreeMap<String, (String, String)>>> =
-    OnceLock::new();
+
+#[derive(Default, Deserialize, Serialize)]
+struct PublicItemWitnesses {
+    version: u32,
+    authority: String,
+    listing_ids: std::collections::BTreeSet<String>,
+    runtime_ids: BTreeMap<String, (String, String)>,
+    #[serde(default)]
+    definitions: BTreeMap<String, String>,
+}
+
+fn public_items_path() -> std::path::PathBuf {
+    crate::paths::state_path("marketplace-public-statistics.json")
+}
+
+fn public_items_store() -> &'static Mutex<PublicItemWitnesses> {
+    static ITEMS: OnceLock<Mutex<PublicItemWitnesses>> = OnceLock::new();
+    ITEMS.get_or_init(|| {
+        Mutex::new(
+            std::fs::read(public_items_path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<PublicItemWitnesses>(&bytes).ok())
+                .filter(|store| store.version == 1 && store.authority == "https://api.ryuhq.com")
+                .unwrap_or_else(|| PublicItemWitnesses {
+                    version: 1,
+                    authority: "https://api.ryuhq.com".into(),
+                    ..Default::default()
+                }),
+        )
+    })
+}
+
+pub(crate) fn public_listing_witnessed(kind: &str, id: &str) -> bool {
+    public_items_store()
+        .lock()
+        .ok()
+        .is_some_and(|items| items.listing_ids.contains(&format!("{kind}:{id}")))
+}
+
+fn save_public_items(items: &PublicItemWitnesses) -> anyhow::Result<()> {
+    use std::io::Write;
+    let path = public_items_path();
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing public witness directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(&serde_json::to_vec(items)?)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path)?;
+    Ok(())
+}
+
+/// Only a successful install from the canonical Marketplace may call this;
+/// arbitrary usage events never trigger a network lookup of a private identifier.
+pub async fn witness_public_marketplace_install(kind: &str, id: &str) {
+    let Some((kind, id)) = marketplace_id(kind, id) else {
+        return;
+    };
+    let public = crate::catalog_source::sources::public_marketplace_listing(&kind, &id).await;
+    let Ok(mut items) = public_items_store().lock() else {
+        return;
+    };
+    if public {
+        items.listing_ids.insert(format!("{kind}:{id}"));
+    } else {
+        items.listing_ids.remove(&format!("{kind}:{id}"));
+        items
+            .runtime_ids
+            .retain(|_, (listed_kind, listed_id)| listed_kind != &kind || listed_id != &id);
+    }
+    if let Err(error) = save_public_items(&items) {
+        tracing::warn!(%error, "public Marketplace witness could not be saved");
+    }
+}
+
+/// Explicit install preparation fetches only a public category, never a private
+/// candidate ID. Arbitrary usage messages use the local witness store only.
+pub async fn refresh_public_marketplace_catalog(kind: &str) {
+    let Some((kind, _)) = marketplace_id(kind, "catalog") else {
+        return;
+    };
+    let ids = crate::catalog_source::sources::public_marketplace_catalog(&kind).await;
+    let Ok(mut items) = public_items_store().lock() else {
+        return;
+    };
+    for id in ids {
+        if let Some((kind, id)) = marketplace_id(&kind, &id) {
+            items.listing_ids.insert(format!("{kind}:{id}"));
+        }
+    }
+    if let Err(error) = save_public_items(&items) {
+        tracing::warn!(%error, "public catalog witness could not be saved");
+    }
+}
 
 fn marketplace_stats_store() -> &'static Mutex<BTreeMap<String, MarketplaceStatsSnapshot>> {
     MARKETPLACE_STATS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn marketplace_runtime_store() -> &'static Mutex<BTreeMap<String, (String, String)>> {
-    MARKETPLACE_RUNTIME_IDS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 fn marketplace_id(kind: &str, id: &str) -> Option<(String, String)> {
@@ -96,26 +188,30 @@ fn marketplace_id(kind: &str, id: &str) -> Option<(String, String)> {
 }
 
 fn marketplace_runtime_identity(kind: &str, id: &str) -> Option<(String, String)> {
-    if let Ok(store) = marketplace_runtime_store().lock() {
-        if let Some((marketplace_kind, listing_id)) = store.get(&format!("{kind}:{id}")) {
-            return marketplace_id(marketplace_kind, listing_id);
-        }
+    if kind.trim().eq_ignore_ascii_case("skill") {
+        let listing = crate::skills_catalog::public_stats::download_identity(id)?;
+        return marketplace_id("skill", &listing);
     }
-    if kind != "agent" && kind != "workflow" {
-        return marketplace_id(kind, id);
+    let (kind, id) = marketplace_id(kind, id)?;
+    let items = public_items_store().lock().ok()?;
+    resolve_public_identity(&items, kind, id)
+}
+
+fn resolve_public_identity(
+    items: &PublicItemWitnesses,
+    kind: String,
+    id: String,
+) -> Option<(String, String)> {
+    if let Some((listed_kind, listing_id)) = items.runtime_ids.get(&format!("{kind}:{id}")) {
+        return items
+            .listing_ids
+            .contains(&format!("{listed_kind}:{listing_id}"))
+            .then(|| (listed_kind.clone(), listing_id.clone()));
     }
-    if let Ok(packages) = crate::portable_packages::list() {
-        if let Some(package) = packages.into_iter().find(|package| {
-            package.kind == kind
-                && package
-                    .runtime_ids
-                    .iter()
-                    .any(|runtime_id| runtime_id == id)
-        }) {
-            return marketplace_id(kind, &package.id);
-        }
-    }
-    marketplace_id(kind, id)
+    items
+        .listing_ids
+        .contains(&format!("{kind}:{id}"))
+        .then_some((kind, id))
 }
 
 /// Associate a host-created runtime id with its Marketplace listing id. This is
@@ -129,17 +225,46 @@ pub fn associate_marketplace_runtime(kind: &str, marketplace: &str, runtime: &st
     if runtime.is_empty() || runtime.len() > MARKETPLACE_STATS_MAX_ID_BYTES {
         return;
     }
-    if let Ok(mut store) = marketplace_runtime_store().lock() {
-        store.insert(format!("{kind}:{runtime}"), (kind, marketplace));
+    if let Ok(mut items) = public_items_store().lock() {
+        if items.listing_ids.contains(&format!("{kind}:{marketplace}")) {
+            items
+                .runtime_ids
+                .insert(format!("{kind}:{runtime}"), (kind, marketplace));
+            if let Err(error) = save_public_items(&items) {
+                tracing::warn!(%error, "public runtime witness could not be saved");
+            }
+        }
     }
 }
 
 /// Record one local, content-free Marketplace event. Counters stay in Core until
 /// the consent-gated beacon sends a snapshot; no account or organization is read.
 pub fn record_marketplace_event(kind: &str, id: &str, download: bool) {
+    if !download
+        && (kind.trim().eq_ignore_ascii_case("agent")
+            || kind.trim().eq_ignore_ascii_case("workflow"))
+    {
+        return;
+    }
     let Some((kind, id)) = marketplace_runtime_identity(kind, id) else {
         return;
     };
+    record_identity(kind, id, download);
+}
+
+/// Only the exact loaded artifact from a witnessed public installation may
+/// contribute a skill ID. Private discovery still leaves aggregate usage intact.
+pub fn record_skill_load(record: &ryu_skills::SkillRecord) {
+    let Some(listing) = crate::skills_catalog::public_stats::loaded_identity(record) else {
+        return;
+    };
+    let Some((kind, id)) = marketplace_id("skill", &listing) else {
+        return;
+    };
+    record_identity(kind, id, false);
+}
+
+fn record_identity(kind: String, id: String, download: bool) {
     let key = format!("{kind}:{id}");
     let Ok(mut store) = marketplace_stats_store().lock() else {
         return;
@@ -199,7 +324,7 @@ struct IngestPayload {
 
 /// Get-or-mint the anonymous install id, persisting it in the preferences store.
 ///
-/// A random uuid v4 — deliberately NOT derived from hostname, gateway key, or any
+/// A random uuid v4, deliberately NOT derived from hostname, gateway key, or any
 /// identity value, so the community aggregate can count distinct installs without
 /// ever learning who they are.
 async fn get_or_mint_install_id(
@@ -261,7 +386,7 @@ async fn fetch_savings(client: &reqwest::Client) -> Option<serde_json::Value> {
 /// Each enabled tick, best-effort: skip if the gateway is unhealthy, get-or-mint
 /// the anonymous install id, GET the gateway's `/v1/savings` snapshot, and POST it
 /// to the control plane's `/api/community/ingest`. Any error is logged and the
-/// tick is skipped — the beacon never panics or blocks.
+/// tick is skipped, the beacon never panics or blocks.
 pub fn spawn_stats_beacon(prefs: crate::server::preferences::PreferencesStore) {
     tokio::spawn(async move {
         // Fresh per-process session id, minted once in-memory. Combined with the
@@ -269,6 +394,8 @@ pub fn spawn_stats_beacon(prefs: crate::server::preferences::PreferencesStore) {
         let session_id = uuid::Uuid::new_v4().to_string();
         let client = reqwest::Client::new();
         let mut interval = tokio::time::interval(BEACON_INTERVAL);
+        // Failed ingest POSTs in a row; see `warn_on_failed_post`.
+        let mut failed_posts: u32 = 0;
 
         loop {
             interval.tick().await;
@@ -277,7 +404,7 @@ pub fn spawn_stats_beacon(prefs: crate::server::preferences::PreferencesStore) {
                 continue;
             }
 
-            // Skip while the gateway is down — there is nothing to measure and
+            // Skip while the gateway is down, there is nothing to measure and
             // fetching would just fail.
             if !crate::sidecar::gateway::is_healthy().await {
                 tracing::debug!("community-stats: gateway not healthy, skipping tick");
@@ -326,65 +453,38 @@ pub fn spawn_stats_beacon(prefs: crate::server::preferences::PreferencesStore) {
                 .await
             {
                 Ok(resp) if resp.status().is_success() => {
+                    failed_posts = 0;
                     tracing::debug!("community-stats: reported snapshot to control plane");
                 }
                 Ok(resp) => {
+                    failed_posts = 0;
                     tracing::debug!(
                         "community-stats: ingest returned {} (ignored)",
                         resp.status()
                     );
                 }
                 Err(e) => {
-                    tracing::warn!("community-stats: ingest POST failed (ignored): {e}");
+                    failed_posts = failed_posts.saturating_add(1);
+                    if warn_on_failed_post(failed_posts) {
+                        tracing::warn!(
+                            "community-stats: ingest POST failed (ignored; repeats are logged at debug until one gets through): {e}"
+                        );
+                    } else {
+                        tracing::debug!("community-stats: ingest POST failed again (ignored): {e}");
+                    }
                 }
             }
         }
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn marketplace_identity_is_normalized_and_path_safe() {
-        assert_eq!(
-            marketplace_id("AGENT", "ryu/design-director"),
-            Some(("agent".to_owned(), "ryu/design-director".to_owned()))
-        );
-        assert!(marketplace_id("agent", "../secret").is_none());
-        assert!(marketplace_id("unknown", "demo").is_none());
-    }
-
-    #[test]
-    fn marketplace_snapshot_uses_content_free_camel_case_fields() {
-        let payload = IngestPayload {
-            instance_id: "instance".to_owned(),
-            session_id: "session".to_owned(),
-            requests: 0,
-            api_calls_protected: 0,
-            malicious_calls_blocked: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            tokens_saved: 0,
-            cache_hit_rate: 0.0,
-            os: "test".to_owned(),
-            arch: "test".to_owned(),
-            version: "test".to_owned(),
-            engine: "test".to_owned(),
-            marketplace_stats: vec![MarketplaceStatsSnapshot {
-                id: "ryu/design-director".to_owned(),
-                kind: "agent".to_owned(),
-                downloads: 1,
-                runs: 2,
-            }],
-        };
-        let value = serde_json::to_value(payload).expect("payload should serialize");
-        assert_eq!(value["marketplaceStats"][0]["downloads"], 1);
-        assert_eq!(value["marketplaceStats"][0]["runs"], 2);
-        assert_eq!(value["apiCallsProtected"], 0);
-        assert_eq!(value["maliciousCallsBlocked"], 0);
-        assert!(value.get("userId").is_none());
-        assert!(value.get("hostname").is_none());
-    }
+/// Whether the `failed_posts`-th failed ingest POST in a row is worth a warning.
+/// Only the first is: a control plane that is not there (a Core with no
+/// `RYU_CONTROL_PLANE_URL`, such as the hosted one) would otherwise add a
+/// warning every [`BEACON_INTERVAL`] for the life of the process.
+fn warn_on_failed_post(failed_posts: u32) -> bool {
+    failed_posts == 1
 }
+
+#[cfg(test)]
+mod tests;

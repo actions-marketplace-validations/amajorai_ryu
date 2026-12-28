@@ -1,10 +1,11 @@
 // apps/desktop install buttons share one shape: an idle "Download" affordance
 // that, while a download is in flight, turns into a progress bar whose fill
-// tracks completion. This is the single presentational primitive for that —
+// tracks completion. This is the single presentational primitive for that,
 // pure (no store dependency), so every catalog section + the engine cards route
 // through it. The live percent is computed at the call site (via the desktop
 // `useInstallProgress` hook) and passed in.
 
+import { formatPercent } from "@ryu/i18n/format-percent";
 import { Button, type ButtonProps } from "@ryu/ui/components/button.tsx";
 import { cn } from "@ryu/ui/lib/utils.ts";
 import { motion, useReducedMotion } from "motion/react";
@@ -28,9 +29,9 @@ type InstallProgressButtonProps = Omit<
 
 /**
  * Install action button. At rest it renders `children` with `idleVariant`; while
- * `installing` it switches to the `progress` Button variant — the background
+ * `installing` it switches to the `progress` Button variant, the background
  * fills to `percent` (or stays a flat track with just a spinner when the size is
- * unknown) — and becomes non-interactive.
+ * unknown), and becomes non-interactive.
  */
 function InstallProgressButton({
 	installing,
@@ -80,7 +81,7 @@ function InstallProgressButton({
 					key={known ? "percent" : "installing"}
 					transition={reduceMotion ? { duration: 0 } : { duration: 0.16 }}
 				>
-					{known ? `${Math.round(value)}%` : busyLabel}
+					{known ? formatPercent(value / 100) : busyLabel}
 				</motion.span>
 			</Button>
 		</motion.div>

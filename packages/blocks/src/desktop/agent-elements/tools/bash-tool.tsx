@@ -1,3 +1,4 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	ToolResult,
 	ToolResultOutput,
@@ -9,10 +10,6 @@ import {
 	mapToolInvocationToStep,
 	mapToolStateToStepState,
 } from "../utils/tool-adapters.ts";
-import {
-	type ToolApproval,
-	ToolApprovalFooter,
-} from "./tool-approval-footer.tsx";
 
 function extractCommandSummary(cmd: string): string {
 	return cmd
@@ -24,7 +21,6 @@ function extractCommandSummary(cmd: string): string {
 }
 
 export interface BashToolTerminalCardProps {
-	approval?: ToolApproval;
 	/** When true, command output renders without the height cap. */
 	expandOutput?: boolean;
 	onComplete: () => void;
@@ -36,9 +32,9 @@ export function BashToolTerminalCard({
 	step,
 	state,
 	onComplete,
-	approval,
 	expandOutput = false,
 }: BashToolTerminalCardProps) {
+	const tl = useLiteralMessages();
 	useToolComplete(state === "animating", step.duration, onComplete);
 	const isPending = state === "animating";
 	const command = step.bashCommand ?? step.toolDetail;
@@ -46,13 +42,17 @@ export function BashToolTerminalCard({
 	const hasOutput = Boolean(step.bashOutput?.trim());
 
 	return (
-		<div className="an-tool-bash">
+		<div>
 			<ToolResult
 				collapseOnComplete={!expandOutput}
 				defaultOpen={isPending || hasOutput}
 				kind="terminal"
 				status={isPending ? "running" : "success"}
-				title={isPending ? `Running ${summary}` : `Ran ${summary}`}
+				title={
+					isPending
+						? tl("Running {summary}", { summary })
+						: tl("Ran {summary}", { summary })
+				}
 				tool="Bash"
 			>
 				<div className="flex flex-col gap-1.5">
@@ -64,7 +64,6 @@ export function BashToolTerminalCard({
 					) : null}
 				</div>
 			</ToolResult>
-			{approval && <ToolApprovalFooter isPending={isPending} {...approval} />}
 		</div>
 	);
 }
@@ -79,9 +78,6 @@ export const BashTool = memo(function BashTool({
 	part,
 	expandOutput = false,
 }: BashToolProps) {
-	const approval = (part.input?.approval ?? part.args?.approval) as
-		| ToolApproval
-		| undefined;
 	const step = mapToolInvocationToStep(part.toolCallId ?? part.id ?? "bash", {
 		toolName: "Bash",
 		args: part.input ?? part.args ?? {},
@@ -104,7 +100,6 @@ export const BashTool = memo(function BashTool({
 
 	return (
 		<BashToolTerminalCard
-			approval={approval}
 			expandOutput={expandOutput}
 			onComplete={noop}
 			state={stepState}

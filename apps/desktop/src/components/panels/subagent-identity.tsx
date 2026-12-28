@@ -1,5 +1,9 @@
-import { DitherAvatar } from "@ryu/ui/components/dither-kit/avatar";
-import { cn } from "@ryu/ui/lib/utils";
+import { DitherAvatar } from "@ryu/ui/components/dither-kit/avatar.tsx";
+import {
+	type PanelIconPresentation,
+	panelIconPresentationClasses,
+} from "@ryu/ui/components/icon.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import type { ReactNode } from "react";
 
 // Deterministic, offline avatar identity for subagents (Task/Agent spawns).
@@ -9,15 +13,15 @@ import type { ReactNode } from "react";
 // We render the identicon locally (a GitHub-style symmetric pixel grid, the
 // same visual language as DiceBear's "identicon" style) instead of fetching
 // from an external avatar service. Ryu is local-first / no-telemetry by design
-// (see AGENTS.md), so leaking subagent ids to a remote host every render — and
-// risking the Tauri webview CSP blocking it — is the wrong trade. A pure
+// (see AGENTS.md), so leaking subagent ids to a remote host every render, and
+// risking the Tauri webview CSP blocking it, is the wrong trade. A pure
 // generator gives the same look with zero network dependency.
 
 /** Standard 32-bit string hash (matches `lib/agent-badge.ts`). Stable + cheap. */
 function hashString(value: string): number {
 	let hash = 0;
 	for (let i = 0; i < value.length; i++) {
-		// biome-ignore lint/suspicious/noBitwiseOperators: standard 32-bit string hash
+		// standard 32-bit string hash
 		hash = (Math.imul(hash, 31) + value.charCodeAt(i)) >>> 0;
 	}
 	return hash;
@@ -88,13 +92,14 @@ export function Identicon({
  * A circular avatar tile wrapping the generative dither glyph on a muted
  * backdrop. Round, not a rounded square: every other dither surface in the app
  * (the user menu, the chat's assistant/user avatars) clips its canvas to a
- * circle via `AvatarFallback`, and `DitherAvatar` itself applies no radius — the
- * caller is what clips it — so a squared subagent tile made this rail the only
+ * circle via `AvatarFallback`, and `DitherAvatar` itself applies no radius, the
+ * caller is what clips it, so a squared subagent tile made this rail the only
  * odd one out. `overflow-hidden` is what does the clipping; keep it.
  */
 export function SubagentAvatar({
 	seed,
 	className,
+	presentation,
 	animate = true,
 }: {
 	/** Pass `false` where the avatar remounts constantly (a dock tab strip
@@ -102,6 +107,7 @@ export function SubagentAvatar({
 	 *  entrance on each mount, which reads as flicker rather than as polish. */
 	animate?: boolean;
 	className?: string;
+	presentation?: PanelIconPresentation;
 	seed: string;
 }) {
 	return (
@@ -112,6 +118,7 @@ export function SubagentAvatar({
 			aria-hidden="true"
 			className={cn(
 				"flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted",
+				panelIconPresentationClasses(presentation),
 				className
 			)}
 		>

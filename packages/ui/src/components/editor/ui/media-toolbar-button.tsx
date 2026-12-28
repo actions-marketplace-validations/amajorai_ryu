@@ -1,6 +1,7 @@
 "use client";
 
 import { PlaceholderPlugin } from "@platejs/media/react";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -10,14 +11,14 @@ import {
 	AlertDialogFooter,
 	AlertDialogHeader,
 	AlertDialogTitle,
-} from "@ryu/ui/components/editor/ui/alert-dialog.tsx";
+} from "@ryu/ui/components/alert-dialog.tsx";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuGroup,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
-} from "@ryu/ui/components/editor/ui/dropdown-menu.tsx";
+} from "@ryu/ui/components/dropdown-menu.tsx";
 import { Input } from "@ryu/ui/components/editor/ui/input.tsx";
 import {
 	AudioLinesIcon,
@@ -43,15 +44,22 @@ import {
 	ToolbarSplitButtonSecondary,
 } from "./toolbar.tsx";
 
-const MEDIA_CONFIG: Record<
-	string,
-	{
-		accept: string[];
-		icon: ReactNode;
-		title: string;
-		tooltip: string;
-	}
-> = {
+interface MediaToolbarConfig {
+	accept: string[];
+	icon: ReactNode;
+	title: string;
+	tooltip: string;
+}
+
+interface MediaToolbarConfigs {
+	[KEYS.audio]: MediaToolbarConfig;
+	[KEYS.file]: MediaToolbarConfig;
+	[KEYS.img]: MediaToolbarConfig;
+	[KEYS.video]: MediaToolbarConfig;
+	[nodeType: string]: MediaToolbarConfig;
+}
+
+const MEDIA_CONFIG: MediaToolbarConfigs = {
 	[KEYS.audio]: {
 		accept: ["audio/*"],
 		icon: <AudioLinesIcon className="size-4" />,
@@ -84,6 +92,7 @@ export function MediaToolbarButton({
 }: ComponentProps<typeof DropdownMenu> & { nodeType: string }) {
 	const currentConfig = MEDIA_CONFIG[nodeType] ?? MEDIA_CONFIG[KEYS.file]!;
 
+	const tl = useLiteralMessages();
 	const editor = useEditorRef();
 	const [open, setOpen] = useState(false);
 	const [dialogOpen, setDialogOpen] = useState(false);
@@ -128,11 +137,11 @@ export function MediaToolbarButton({
 						onClick={(e) => e.stopPropagation()}
 					>
 						<DropdownMenuGroup>
-							<DropdownMenuItem onSelect={() => openFilePicker()}>
+							<DropdownMenuItem onClick={() => openFilePicker()}>
 								{currentConfig.icon}
-								Upload from computer
+								{tl("Upload from computer")}
 							</DropdownMenuItem>
-							<DropdownMenuItem onSelect={() => setDialogOpen(true)}>
+							<DropdownMenuItem onClick={() => setDialogOpen(true)}>
 								<LinkIcon />
 								Insert via URL
 							</DropdownMenuItem>
@@ -193,7 +202,7 @@ function MediaUrlDialogContent({
 
 			<AlertDialogDescription className="group relative w-full">
 				<label
-					className="absolute top-1/2 block -translate-y-1/2 cursor-text px-1 text-muted-foreground/70 text-sm transition-all group-focus-within:pointer-events-none group-focus-within:top-0 group-focus-within:cursor-default group-focus-within:font-medium group-focus-within:text-foreground group-focus-within:text-xs has-[+input:not(:placeholder-shown)]:pointer-events-none has-[+input:not(:placeholder-shown)]:top-0 has-[+input:not(:placeholder-shown)]:cursor-default has-[+input:not(:placeholder-shown)]:font-medium has-[+input:not(:placeholder-shown)]:text-foreground has-[+input:not(:placeholder-shown)]:text-xs"
+					className="absolute top-1/2 block -translate-y-1/2 cursor-text px-1 text-muted-foreground/70 text-sm transition-[top,font-size,color] group-focus-within:pointer-events-none group-focus-within:top-0 group-focus-within:cursor-default group-focus-within:font-medium group-focus-within:text-foreground group-focus-within:text-xs has-[+input:not(:placeholder-shown)]:pointer-events-none has-[+input:not(:placeholder-shown)]:top-0 has-[+input:not(:placeholder-shown)]:cursor-default has-[+input:not(:placeholder-shown)]:font-medium has-[+input:not(:placeholder-shown)]:text-foreground has-[+input:not(:placeholder-shown)]:text-xs"
 					htmlFor="url"
 				>
 					<span className="inline-flex bg-background px-2">URL</span>

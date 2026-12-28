@@ -1,6 +1,7 @@
-import { toast } from "@ryu/ui/components/sileo";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { toast } from "@ryu/ui/components/sileo.tsx";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import {
 	listMeetings,
@@ -8,6 +9,7 @@ import {
 	streamMeetingEvents,
 } from "@/src/lib/api/meetings.ts";
 import { useEnabledApps } from "@/src/lib/gating/useEnabledApps.ts";
+import { playSound } from "@/src/lib/sounds/play-sound.ts";
 import { useMeetingRecordingStore } from "@/src/store/useMeetingRecordingStore.ts";
 import { useActiveNode } from "./useActiveNode.ts";
 
@@ -17,7 +19,7 @@ const MAX_RECONNECT_DELAY_MS = 10_000;
 /**
  * Manifest id of the Meetings app (`apps-store/meetings`). Meetings runs
  * out-of-process, so its `/api/meetings/*` routes only exist on Core while the
- * app is enabled — see the gate in {@link useMeetingStream}.
+ * app is enabled, see the gate in {@link useMeetingStream}.
  */
 const MEETINGS_APP_ID = "@ryu/meetings";
 
@@ -31,11 +33,11 @@ const MEETINGS_APP_ID = "@ryu/meetings";
  * Gated on the Meetings app being ENABLED on the active node. Meetings is an
  * apps-store satellite serving `/api/meetings/*` off its sidecar's
  * `public_mount`, so while the app is off there is no mount and Core answers
- * 404 — not the 503 an in-crate `require_app_enabled` gate would give. Ungated,
+ * 404, not the 503 an in-crate `require_app_enabled` gate would give. Ungated,
  * the seed read and the reconnect loop made that a permanent 404 every couple of
  * seconds for as long as the window stayed open. `useEnabledApps`
  * returns `undefined` while the app list is unknown (first fetch in flight, Core
- * down) and this gate fails CLOSED on that — unlike the numeric caps, where
+ * down) and this gate fails CLOSED on that, unlike the numeric caps, where
  * unknown must fail open. A stream that cannot connect anyway loses nothing by
  * waiting for the list, and the effect re-runs the moment it resolves.
  */
@@ -47,6 +49,9 @@ export function useMeetingStream(): void {
 	const qc = useQueryClient();
 	const enabledApps = useEnabledApps();
 	const meetingsEnabled = enabledApps?.has(MEETINGS_APP_ID) ?? false;
+	const tl = useLiteralMessages();
+	const tlRef = useRef(tl);
+	tlRef.current = tl;
 
 	useEffect(() => {
 		// Gate INSIDE the effect: `if (x) useMeetingStream()` at the call site would
@@ -79,12 +84,17 @@ export function useMeetingStream(): void {
 			// A live frame proves the sidecar is up: drop back to the fast retry.
 			backoff = INITIAL_RECONNECT_DELAY_MS;
 			applyEvent(event);
+			// Refetch failures below land in each query's own error state.
 			switch (event.type) {
 				case "detected":
 					toast.info({
 						title: "Meeting detected",
-						description: `${event.title} — open Meetings to start notes.`,
+						description: tlRef.current(
+							"{title} — open Meetings to start notes.",
+							{ title: event.title }
+						),
 					});
+					playSound("meeting-detected", { source: "stream" });
 					break;
 				case "segment":
 					Promise.resolve(
@@ -114,7 +124,7 @@ export function useMeetingStream(): void {
 				try {
 					await streamMeetingEvents(target, onEvent, controller.signal);
 				} catch {
-					// Connect/transient failure — fall through to the reconnect delay.
+					// Connect/transient failure: fall through to the reconnect delay.
 				}
 				if (cancelled) {
 					break;
@@ -128,6 +138,7 @@ export function useMeetingStream(): void {
 				backoff = Math.min(backoff * 2, MAX_RECONNECT_DELAY_MS);
 			}
 		};
+		// `run` catches each stream failure and retries; nothing reaches here.
 		run().catch(() => undefined);
 
 		return () => {

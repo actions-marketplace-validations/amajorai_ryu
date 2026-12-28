@@ -1,6 +1,7 @@
 {
   "name": "@ryu/settings",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "default": "./src/index.ts"
@@ -14,7 +15,10 @@
     "test": "bun test src"
   },
   "dependencies": {
+    "@hugeicons/core-free-icons": "^4.3.5",
+    "@hugeicons/react": "^1.1.10",
     "@ryu/auth": "workspace:*",
+    "@ryu/i18n": "workspace:*",
     "@ryu/ui": "workspace:*",
     "@tanstack/react-query": "^5.62.0",
     "date-fns": "^4.1.0",
@@ -40,7 +44,7 @@
     "@ryu/config": "workspace:*",
     "@types/react": "^19.2.10",
     "@types/react-dom": "catalog:",
-    "next": "^16.1.1",
+    "next": "16.4.5",
     "react-router-dom": "^7",
     "typescript": "^5.9.3"
   }

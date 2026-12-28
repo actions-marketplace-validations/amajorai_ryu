@@ -1,13 +1,15 @@
 "use client";
 
 import { SPRING_MORPH } from "@ryu/ui/lib/ease.ts";
-import { cn } from "@ryu/ui/lib/utils";
-import { motion, type Transition, useReducedMotion } from "framer-motion";
+import { cn } from "@ryu/ui/lib/utils.ts";
+import { motion, type Transition, useReducedMotion } from "motion/react";
+import type { CSSProperties as LayoutCSSProperties } from "react";
 import { useState } from "react";
+import layoutStyles from "./SidebarSectionNav.module.css";
 
 /**
  * A "peek" tab pinned to the sidebar's left edge that morphs open on hover into
- * a floating list of the sidebar's sections — a quick way to jump the sidebar
+ * a floating list of the sidebar's sections, a quick way to jump the sidebar
  * scroll to any section. Mirrors the single-surface morph of the "Ask Ryu"
  * MorphPopover: one animated shell whose width/height/radius spring between the
  * bare peek sliver and the full panel, with the section list crossfading in.
@@ -16,7 +18,7 @@ import { useState } from "react";
  * AppSidebar's SidebarSection); clicking a row scrolls that anchor into view.
  */
 
-// Shared with MorphPopover via the SPRING_MORPH token — these were two
+// Shared with MorphPopover via the SPRING_MORPH token, these were two
 // byte-identical inline copies before.
 const MORPH_SPRING: Transition = SPRING_MORPH;
 const REDUCED_TRANSITION: Transition = { duration: 0.15, ease: "easeOut" };
@@ -59,12 +61,25 @@ export function SidebarSectionNav({
 		PANEL_MAX_HEIGHT
 	);
 
+	const cssVariables1: LayoutCssVariables = {
+		"--desktop-inline1-pointer-Events": open ? "auto" : "none",
+	};
 	return (
 		// Wrapper widens the hover hit-area so the thin peek sliver is easy to grab.
 		<div
-			className="absolute top-1/2 left-0 z-30 flex -translate-y-1/2 items-center pr-3"
+			className="absolute start-0 top-1/2 z-30 flex -translate-y-1/2 items-center pe-3"
 			onMouseEnter={() => setOpen(true)}
 			onMouseLeave={() => setOpen(false)}
+			// Touch has no hover: a tap on the sliver (or the open panel's
+			// background) toggles it. A tap on a section row scrolls and closes.
+			onPointerUp={(event) => {
+				if (
+					event.pointerType !== "mouse" &&
+					!(event.target instanceof Element && event.target.closest("button"))
+				) {
+					setOpen((current) => !current);
+				}
+			}}
 		>
 			<motion.div
 				animate={{
@@ -75,7 +90,7 @@ export function SidebarSectionNav({
 				className={cn(
 					"overflow-hidden border transition-colors",
 					open
-						? "border-border/60 bg-popover/95 shadow-lg backdrop-blur"
+						? "border-border bg-popover shadow-lg"
 						: "border-transparent bg-foreground/20 hover:bg-foreground/30"
 				)}
 				initial={false}
@@ -84,16 +99,29 @@ export function SidebarSectionNav({
 				<motion.nav
 					animate={{ opacity: open ? 1 : 0 }}
 					aria-label="Jump to sidebar section"
-					className="scroll-fade no-scrollbar flex h-full flex-col gap-0.5 overflow-y-auto p-1.5"
+					className={cn(
+						"scroll-fade no-scrollbar flex h-full flex-col gap-0.5 overflow-y-auto p-1.5",
+						layoutStyles.inline1
+					)}
 					initial={false}
-					style={{ pointerEvents: open ? "auto" : "none" }}
+					style={cssVariables1}
 					transition={{ duration: 0.12, delay: open ? 0.05 : 0 }}
 				>
 					{items.map((item) => (
 						<button
-							className="truncate rounded-md px-2 py-1 text-left text-muted-foreground text-xs transition-colors hover:bg-accent hover:text-foreground"
+							className="truncate rounded-lg px-2 py-1 text-start text-muted-foreground text-xs transition-colors hover:bg-accent hover:text-foreground"
 							key={item.key}
-							onClick={() => scrollToSection(item.key)}
+							onClick={(event) => {
+								scrollToSection(item.key);
+								// A mouse leaves to close; a touch has no leave.
+								if (
+									event.nativeEvent instanceof PointerEvent &&
+									event.nativeEvent.pointerType !== "mouse" &&
+									event.nativeEvent.pointerType !== ""
+								) {
+									setOpen(false);
+								}
+							}}
 							type="button"
 						>
 							{item.label}
@@ -103,4 +131,8 @@ export function SidebarSectionNav({
 			</motion.div>
 		</div>
 	);
+}
+
+interface LayoutCssVariables extends LayoutCSSProperties {
+	"--desktop-inline1-pointer-Events"?: string | number;
 }

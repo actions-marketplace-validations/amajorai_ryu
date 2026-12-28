@@ -1,4 +1,4 @@
-// The node's threshold model fallback rules — "when I'm nearly out of X, run Y
+// The node's threshold model fallback rules, "when I'm nearly out of X, run Y
 // instead, and tell me you did it".
 //
 // Lives in the Gateway (node) settings dialog next to the other routing cards,
@@ -18,41 +18,26 @@
 //   Subscription      -> percent left of a rolling rate-limit window
 //
 // Picking the source swaps the threshold field with it, so "Claude subscription
-// below $5" — a rule that could never evaluate — is unrepresentable here rather
+// below $5" (a rule that could never evaluate) is unrepresentable here rather
 // than merely discouraged.
 
-import {
-	Add01Icon,
-	ArrowDown01Icon,
-	ArrowUp01Icon,
-	Delete01Icon,
-} from "@hugeicons/core-free-icons";
+import { Add01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@ryu/ui/components/select";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { Switch } from "@ryu/ui/components/switch";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { sileo } from "sileo";
-import { AgentSelectionField } from "@/components/agent-elements/input/agent-selection-field.tsx";
+import { CaptionInfo } from "@/src/components/gateway/quiet.tsx";
 import {
 	SettingsCard,
 	SettingsSection,
 } from "@/src/components/settings/shared/settings-items.tsx";
 import { useAgents } from "@/src/hooks/useAgents.ts";
+import { useSubscriptions } from "@/src/hooks/useSubscriptions.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
-import { EMPTY_AGENT_SELECTION } from "@/src/lib/api/preferences.ts";
 import type {
-	RoutingCondition,
 	RoutingPolicy,
 	RoutingPolicyView,
 	RoutingRule,
@@ -62,361 +47,8 @@ import {
 	saveRoutingPolicy,
 } from "@/src/lib/api/routing.ts";
 import { supportsUsage } from "@/src/lib/api/usage.ts";
-
-/** A blank rule, defaulted to the case people reach for first. */
-function newRule(id: string): RoutingRule {
-	return {
-		id,
-		enabled: true,
-		when: { source: "ryu_credits", below_usd: 5 },
-		// Copied, not shared: `EMPTY_AGENT_SELECTION` is a module constant, and
-		// handing every new rule the same object is one careless in-place edit away
-		// from rewriting every rule's default.
-		fallback: { ...EMPTY_AGENT_SELECTION },
-		applies_to_agents: [],
-		notify: true,
-	};
-}
-
-/** Swap the condition's source, seeding sensible defaults for the new unit. */
-function conditionForSource(
-	source: RoutingCondition["source"],
-	agentId: string,
-	creditProviders: string[]
-): RoutingCondition {
-	if (source === "ryu_credits") {
-		return { source, below_usd: 5 };
-	}
-	if (source === "provider_credits") {
-		return { source, provider_id: creditProviders[0] ?? "", below_usd: 5 };
-	}
-	return {
-		source,
-		agent_id: agentId,
-		window: "",
-		remaining_below_percent: 50,
-	};
-}
-
-// Option lists live next to the form, not inline in the dropdown, because the
-// closed trigger resolves its text through the Select's `items` prop: split the
-// two and the trigger goes back to printing "subscription_window".
-//
-// "any" is the stored empty string — "whichever window is most consumed" is the
-// honest default, since vendors name and count their windows differently and a
-// rule matching nothing looks broken.
-const WINDOW_OPTIONS: { value: string; label: string }[] = [
-	{ value: "any", label: "Whichever bites first" },
-	{ value: "session", label: "Session (5h)" },
-	{ value: "weekly", label: "Weekly" },
-];
-
-const SOURCE_OPTIONS: { value: RoutingCondition["source"]; label: string }[] = [
-	{ value: "ryu_credits", label: "Ryu credit runs low" },
-	{ value: "provider_credits", label: "A provider key's credit runs low" },
-	{ value: "subscription_window", label: "A subscription window runs low" },
-];
-
-function sourceLabel(source: RoutingCondition["source"]): string {
-	if (source === "ryu_credits") {
-		return "Ryu credit";
-	}
-	if (source === "provider_credits") {
-		return "Provider credit";
-	}
-	return "Subscription window";
-}
-
-/** The threshold + its qualifiers, which differ per source. */
-function ConditionFields({
-	condition,
-	creditProviders,
-	disabled,
-	onChange,
-	subscriptionAgents,
-}: {
-	condition: RoutingCondition;
-	creditProviders: string[];
-	disabled: boolean;
-	onChange: (next: RoutingCondition) => void;
-	subscriptionAgents: string[];
-}) {
-	if (condition.source === "ryu_credits") {
-		return (
-			<div className="flex items-end gap-2">
-				<div className="space-y-1">
-					<Label className="text-xs" htmlFor="ryu-credit-threshold">
-						Dollars left, below
-					</Label>
-					<Input
-						className="h-8 w-28"
-						disabled={disabled}
-						id="ryu-credit-threshold"
-						inputMode="decimal"
-						onChange={(e) =>
-							onChange({
-								...condition,
-								below_usd: Number(e.target.value) || 0,
-							})
-						}
-						value={condition.below_usd}
-					/>
-				</div>
-			</div>
-		);
-	}
-
-	if (condition.source === "provider_credits") {
-		return (
-			<div className="flex items-end gap-2">
-				<div className="space-y-1">
-					<Label className="text-xs">Provider</Label>
-					<Select
-						disabled={disabled}
-						items={creditProviders.map((id) => ({ label: id, value: id }))}
-						onValueChange={(provider_id) =>
-							onChange({ ...condition, provider_id: provider_id ?? "" })
-						}
-						value={condition.provider_id}
-					>
-						<SelectTrigger className="h-8 w-40">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							{creditProviders.map((id) => (
-								<SelectItem key={id} value={id}>
-									{id}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-				</div>
-				<div className="space-y-1">
-					<Label className="text-xs" htmlFor="provider-credit-threshold">
-						Dollars left, below
-					</Label>
-					<Input
-						className="h-8 w-28"
-						disabled={disabled}
-						id="provider-credit-threshold"
-						inputMode="decimal"
-						onChange={(e) =>
-							onChange({
-								...condition,
-								below_usd: Number(e.target.value) || 0,
-							})
-						}
-						value={condition.below_usd}
-					/>
-				</div>
-			</div>
-		);
-	}
-
-	return (
-		<div className="flex flex-wrap items-end gap-2">
-			<div className="space-y-1">
-				<Label className="text-xs">Agent</Label>
-				<Select
-					disabled={disabled}
-					items={subscriptionAgents.map((id) => ({ label: id, value: id }))}
-					onValueChange={(agent_id) =>
-						onChange({ ...condition, agent_id: agent_id ?? "" })
-					}
-					value={condition.agent_id}
-				>
-					<SelectTrigger className="h-8 w-44">
-						<SelectValue placeholder="Pick an agent" />
-					</SelectTrigger>
-					<SelectContent>
-						{subscriptionAgents.map((id) => (
-							<SelectItem key={id} value={id}>
-								{id}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
-			</div>
-			<div className="space-y-1">
-				<Label className="text-xs">Window</Label>
-				<Select
-					disabled={disabled}
-					items={WINDOW_OPTIONS}
-					onValueChange={(window) =>
-						onChange({
-							...condition,
-							window: !window || window === "any" ? "" : window,
-						})
-					}
-					value={condition.window === "" ? "any" : condition.window}
-				>
-					<SelectTrigger className="h-8 w-40">
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						{WINDOW_OPTIONS.map((opt) => (
-							<SelectItem key={opt.value} value={opt.value}>
-								{opt.label}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
-			</div>
-			<div className="space-y-1">
-				<Label className="text-xs" htmlFor="window-threshold">
-					Percent left, below
-				</Label>
-				<Input
-					className="h-8 w-28"
-					disabled={disabled}
-					id="window-threshold"
-					inputMode="numeric"
-					onChange={(e) =>
-						onChange({
-							...condition,
-							remaining_below_percent: Number(e.target.value) || 0,
-						})
-					}
-					value={condition.remaining_below_percent}
-				/>
-			</div>
-		</div>
-	);
-}
-
-function RuleCard({
-	canConfigure,
-	creditProviders,
-	index,
-	onChange,
-	onMove,
-	onRemove,
-	rule,
-	subscriptionAgents,
-	target,
-	total,
-}: {
-	canConfigure: boolean;
-	creditProviders: string[];
-	index: number;
-	onChange: (next: RoutingRule) => void;
-	onMove: (delta: number) => void;
-	onRemove: () => void;
-	rule: RoutingRule;
-	subscriptionAgents: string[];
-	target: ApiTarget;
-	total: number;
-}) {
-	const disabled = !canConfigure;
-	return (
-		<SettingsCard className="space-y-3">
-			<div className="flex items-center justify-between gap-2">
-				<div className="flex items-center gap-2">
-					<Switch
-						aria-label="Rule enabled"
-						checked={rule.enabled}
-						disabled={disabled}
-						onCheckedChange={(enabled) => onChange({ ...rule, enabled })}
-					/>
-					<span className="font-medium text-sm">
-						{sourceLabel(rule.when.source)}
-					</span>
-				</div>
-				<div className="flex items-center gap-1">
-					<Button
-						aria-label="Move rule up"
-						disabled={disabled || index === 0}
-						onClick={() => onMove(-1)}
-						size="icon"
-						variant="ghost"
-					>
-						<HugeiconsIcon icon={ArrowUp01Icon} size={16} />
-					</Button>
-					<Button
-						aria-label="Move rule down"
-						disabled={disabled || index === total - 1}
-						onClick={() => onMove(1)}
-						size="icon"
-						variant="ghost"
-					>
-						<HugeiconsIcon icon={ArrowDown01Icon} size={16} />
-					</Button>
-					<Button
-						aria-label="Delete rule"
-						disabled={disabled}
-						onClick={onRemove}
-						size="icon"
-						variant="ghost"
-					>
-						<HugeiconsIcon icon={Delete01Icon} size={16} />
-					</Button>
-				</div>
-			</div>
-
-			<div className="space-y-1">
-				<Label className="text-xs">When</Label>
-				<Select
-					disabled={disabled}
-					items={SOURCE_OPTIONS}
-					onValueChange={(source) =>
-						onChange({
-							...rule,
-							when: conditionForSource(
-								(source ?? "ryu_credits") as RoutingCondition["source"],
-								subscriptionAgents[0] ?? "",
-								creditProviders
-							),
-						})
-					}
-					value={rule.when.source}
-				>
-					<SelectTrigger className="h-8 w-56">
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						{SOURCE_OPTIONS.map((opt) => (
-							<SelectItem key={opt.value} value={opt.value}>
-								{opt.label}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
-			</div>
-
-			<ConditionFields
-				condition={rule.when}
-				creditProviders={creditProviders}
-				disabled={disabled}
-				onChange={(when) => onChange({ ...rule, when })}
-				subscriptionAgents={subscriptionAgents}
-			/>
-
-			<div className="space-y-1">
-				<Label className="text-xs">Then run</Label>
-				<AgentSelectionField
-					ariaLabel="Fallback agent or model"
-					disabled={disabled}
-					onChange={(fallback) => onChange({ ...rule, fallback })}
-					placeholder="Just warn me — don't change the model"
-					target={target}
-					value={rule.fallback}
-				/>
-			</div>
-
-			<div className="flex items-center justify-between gap-3">
-				<span className="text-muted-foreground text-xs">
-					Show a notice above the composer when this fires
-				</span>
-				<Switch
-					aria-label="Notify when this rule fires"
-					checked={rule.notify}
-					disabled={disabled}
-					onCheckedChange={(notify) => onChange({ ...rule, notify })}
-				/>
-			</div>
-		</SettingsCard>
-	);
-}
+import { RuleCard } from "./fallback-rules/rule-card.tsx";
+import { newRule, scopeOptions } from "./fallback-rules/shared.tsx";
 
 /**
  * The rules card for the Gateway dialog's "Model routing" section.
@@ -431,14 +63,19 @@ export function FallbackRulesSection({
 	canConfigure: boolean;
 	target: ApiTarget;
 }) {
+	const tl = useLiteralMessages();
 	const queryClient = useQueryClient();
 	const { agents } = useAgents();
 	// Only agents whose subscription windows Core can actually read can back a
-	// percent rule — the same gate the usage bar uses, so the two never disagree
+	// percent rule, the same gate the usage bar uses, so the two never disagree
 	// about which agents have a readable plan.
 	const subscriptionAgents = agents
 		.map((a) => a.id)
 		.filter((id) => supportsUsage(id));
+	// Ryu subscription providers and their saved accounts, from Core's listing
+	// (no usage read): only providers whose accounts Core can read are offered.
+	const subscriptions = useSubscriptions({ target, usage: "none" });
+	const scopes = scopeOptions(subscriptionAgents, subscriptions.data, tl);
 
 	const policyQuery = useQuery({
 		queryKey: ["routing-policy", target.url],
@@ -472,7 +109,7 @@ export function FallbackRulesSection({
 	});
 
 	const rules = policyQuery.data?.rules ?? [];
-	// Which providers a credit rule may name — served by Core, which owns the
+	// Which providers a credit rule may name, served by Core, which owns the
 	// balance readers, so this form can never offer a provider whose balance
 	// cannot actually be read.
 	const creditProviders = policyQuery.data?.credit_providers ?? [];
@@ -490,7 +127,15 @@ export function FallbackRulesSection({
 
 	return (
 		<SettingsSection
-			caption="Checked before every turn, against cached balances. The first rule that matches wins, so order these from most specific to most general."
+			caption={
+				<CaptionInfo
+					detail={
+						"Checked before every turn, against cached balances. The first rule that matches wins, so order these from most specific to most general."
+					}
+				>
+					{"Checked before every turn. The first matching rule wins."}
+				</CaptionInfo>
+			}
 			headerAction={
 				<Button
 					disabled={!canConfigure || save.isPending}
@@ -506,7 +151,7 @@ export function FallbackRulesSection({
 		>
 			{policyQuery.isLoading ? (
 				<SettingsCard>
-					<Spinner />
+					<SkeletonRows />
 				</SettingsCard>
 			) : null}
 			{!policyQuery.isLoading && rules.length === 0 ? (
@@ -518,7 +163,7 @@ export function FallbackRulesSection({
 					</p>
 				</SettingsCard>
 			) : null}
-			<div className="space-y-2">
+			<div className="space-y-3">
 				{rules.map((rule, index) => (
 					<RuleCard
 						canConfigure={canConfigure && !save.isPending}
@@ -540,7 +185,7 @@ export function FallbackRulesSection({
 						}}
 						onRemove={() => commit(rules.filter((r) => r.id !== rule.id))}
 						rule={rule}
-						subscriptionAgents={subscriptionAgents}
+						scopes={scopes}
 						target={target}
 						total={rules.length}
 					/>

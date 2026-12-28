@@ -6,20 +6,20 @@
 //! tool-calling (the chat template renders a `tools` section) the same way Jan
 //! does (`isToolSupported` reads `tokenizer.chat_template` and checks for
 //! `tools`). We only need a handful of string-valued keys, and the weights can be
-//! many gigabytes, so this reader parses *only* the leading metadata block — it
+//! many gigabytes, so this reader parses *only* the leading metadata block, it
 //! reads string values into a map and skips every other value via `seek` without
 //! ever touching the tensor data.
 //!
 //! Placement (Core vs Gateway): this is read-only metadata inspection of an
-//! on-disk file to drive UI affordances — pure orchestration-side capability
+//! on-disk file to drive UI affordances, pure orchestration-side capability
 //! discovery. It is not policy, so it lives in Core's model catalog.
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
-/// GGUF magic — the ASCII bytes `GGUF` in little-endian file order.
+/// GGUF magic: the ASCII bytes `GGUF` in little-endian file order.
 const GGUF_MAGIC: u32 = 0x4655_4747;
 /// Defensive cap on the metadata KV count (a real model has < ~1k entries).
 const MAX_KV_COUNT: u64 = 1_000_000;
@@ -39,7 +39,7 @@ pub struct GgufMetadata {
 /// GGUF `general.architecture` values that identify a diffusion image/video
 /// model served by stable-diffusion.cpp. Sourced from the sd.cpp ggml model
 /// registry and community GGUF converter repos (city96 FLUX, SDXL, SD3).
-/// Conservative by design — unknown architectures default to `false` so a
+/// Conservative by design: unknown architectures default to `false` so a
 /// chat model is never mis-classified as diffusion.
 const DIFFUSION_ARCHITECTURES: &[&str] = &[
     "flux",  // FLUX.1 dev / schnell / pro (city96 et al.)
@@ -50,6 +50,8 @@ const DIFFUSION_ARCHITECTURES: &[&str] = &[
     "sd3",   // Stable Diffusion 3.x / 3.5
     "mmdit", // Multimodal Diffusion Transformer (SD3 alternate)
     "auraflow",
+    "qwen_image", // Qwen Image / Qwen Image 2.1 GGUFs
+    "qwen_image_2_1",
     "wan", // Wan 2.1 / 2.2 video (calcuis/QuantStack GGUF conversions)
     "ltx", // LTX-Video (open_model_labs GGUF conversions)
     "ltx-video",
@@ -86,7 +88,7 @@ impl GgufMetadata {
 
 /// Read the leading metadata block of a GGUF file. Returns every string-valued
 /// key; all other value types are skipped without being materialised. Stops at
-/// the end of the metadata block — the tensor table and weights are never read.
+/// the end of the metadata block, the tensor table and weights are never read.
 pub fn read_metadata(path: &Path) -> io::Result<GgufMetadata> {
     let file = File::open(path)?;
     let mut r = BufReader::new(file);
@@ -107,7 +109,7 @@ pub fn read_metadata(path: &Path) -> io::Result<GgufMetadata> {
             format!("unsupported GGUF version {version}"),
         ));
     }
-    // tensor_count (unused — we never read the tensor table).
+    // tensor_count (unused: we never read the tensor table).
     let _tensor_count = read_u64(&mut r)?;
     let kv_count = read_u64(&mut r)?;
     if kv_count > MAX_KV_COUNT {
@@ -129,6 +131,46 @@ pub fn read_metadata(path: &Path) -> io::Result<GgufMetadata> {
         }
     }
     Ok(GgufMetadata { strings })
+}
+
+/// `(block size, bytes per block)` of a ggml tensor type, from ggml's
+/// `type_traits` table. Retired ids (4, 5, 31 to 33, 36 to 38) are unknown.
+pub(crate) fn ggml_type_traits(ggml_type: u32) -> Option<(u64, u64)> {
+    Some(match ggml_type {
+        0 => (1, 4),     // F32
+        1 => (1, 2),     // F16
+        2 => (32, 18),   // Q4_0
+        3 => (32, 20),   // Q4_1
+        6 => (32, 22),   // Q5_0
+        7 => (32, 24),   // Q5_1
+        8 => (32, 34),   // Q8_0
+        9 => (32, 36),   // Q8_1
+        10 => (256, 84), // Q2_K
+        11 => (256, 110),
+        12 => (256, 144), // Q4_K
+        13 => (256, 176), // Q5_K
+        14 => (256, 210), // Q6_K
+        15 => (256, 292), // Q8_K
+        16 => (256, 66),  // IQ2_XXS
+        17 => (256, 74),  // IQ2_XS
+        18 => (256, 98),  // IQ3_XXS
+        19 => (256, 50),  // IQ1_S
+        20 => (32, 18),   // IQ4_NL
+        21 => (256, 110), // IQ3_S
+        22 => (256, 82),  // IQ2_S
+        23 => (256, 136), // IQ4_XS
+        24 => (1, 1),     // I8
+        25 => (1, 2),     // I16
+        26 => (1, 4),     // I32
+        27 => (1, 8),     // I64
+        28 => (1, 8),     // F64
+        29 => (256, 56),  // IQ1_M
+        30 => (1, 2),     // BF16
+        34 => (256, 54),  // TQ1_0
+        35 => (256, 66),  // TQ2_0
+        39 => (32, 17),   // MXFP4
+        _ => return None,
+    })
 }
 
 /// GGUF value type tags (the on-disk `u32` discriminant).
@@ -164,7 +206,7 @@ fn scalar_size(value_type: u32) -> Option<u64> {
 /// (which we keep) and `None` for every other type (which is skipped in place).
 fn read_or_skip_value<R: Read + Seek>(r: &mut R, value_type: u32) -> io::Result<Option<String>> {
     if let Some(size) = scalar_size(value_type) {
-        r.seek(SeekFrom::Current(size as i64))?;
+        r.seek_relative(size as i64)?;
         return Ok(None);
     }
     match value_type {
@@ -188,7 +230,7 @@ fn skip_array<R: Read + Seek>(r: &mut R) -> io::Result<()> {
         let total = size
             .checked_mul(count)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "array length overflow"))?;
-        r.seek(SeekFrom::Current(total as i64))?;
+        r.seek_relative(total as i64)?;
         return Ok(());
     }
     if elem_type == val::STRING {
@@ -200,7 +242,7 @@ fn skip_array<R: Read + Seek>(r: &mut R) -> io::Result<()> {
                     "implausible GGUF string length",
                 ));
             }
-            r.seek(SeekFrom::Current(len as i64))?;
+            r.seek_relative(len as i64)?;
         }
         return Ok(());
     }
@@ -300,6 +342,8 @@ mod tests {
             "sd2",
             "mmdit",
             "auraflow",
+            "qwen_image",
+            "qwen_image_2_1",
             "wan",
             "ltx",
             "ltx-video",

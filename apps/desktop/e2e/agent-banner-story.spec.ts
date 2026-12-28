@@ -1,4 +1,4 @@
-// Real-browser spec for `e2e/harness/agent-banner-story.{html,tsx}` — the agent
+// Real-browser spec for `e2e/harness/agent-banner-story.{html,tsx}`, the agent
 // banner customisation dialog, and the `bare` settings row that removes the box
 // around a tall text control.
 //
@@ -10,7 +10,7 @@
 //     would pass just as happily if the wash never moved.
 //   * A doubled border is the presence of a second painted surface around a
 //     control. The only way to know it is gone is to walk the control's rendered
-//     ancestors and ask each one what it paints — which needs a layout engine.
+//     ancestors and ask each one what it paints, which needs a layout engine.
 //
 // The style-preset assertions deliberately do NOT hardcode the full preset list.
 // The list comes from the shared `ANIMATED_GRADIENT_PRESETS` table that the
@@ -19,9 +19,15 @@
 // dither style is present and first, at least one gradient style exists, every
 // tile is labelled, and picking a gradient paints the shared static gradient.
 
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
+import { appsDocsProofEvidencePath } from "./proof-evidence-path.ts";
 
 const STORY_URL = "/agent-banner-story.html";
+const MARKETPLACE_PROOF_DIR = appsDocsProofEvidencePath(
+	"marketplace-wallpaper-banners"
+);
 
 /** The shared static painter (`animatedGradientCss`) always emits two radial
  *  pools plus a linear ramp. Its signature, and what tells a real gradient
@@ -57,6 +63,28 @@ test.describe("agent banner dialog", () => {
 		await expect(page.getByTestId("banner-header")).toBeVisible();
 	});
 
+	test("profile banner feathers into its card body", async ({
+		page,
+	}, testInfo) => {
+		await expect(page.getByTestId("banner-body")).toBeVisible();
+		await page.screenshot({
+			fullPage: true,
+			path: testInfo.outputPath("agent-profile-banner-feather.png"),
+		});
+	});
+
+	test("profile banner feathers into its light card body", async ({
+		page,
+	}, testInfo) => {
+		await page.goto(`${STORY_URL}?theme=light`);
+		await expect(page.getByTestId("banner-header")).toBeVisible();
+		await expect(page.getByTestId("banner-body")).toBeVisible();
+		await page.screenshot({
+			fullPage: true,
+			path: testInfo.outputPath("agent-profile-banner-feather-light.png"),
+		});
+	});
+
 	test("defaults to the dither wash, painted on a canvas", async ({ page }) => {
 		await expect(page.getByTestId("banner-state")).toContainText("dither/");
 		await expect(
@@ -74,7 +102,7 @@ test.describe("agent banner dialog", () => {
 		await expect(tiles.first()).toContainText("Dither");
 		for (let i = 0; i < count; i++) {
 			// A tile with no label is a preset the user cannot tell apart from its
-			// neighbour — the failure mode of deriving the list from a table.
+			// neighbour, the failure mode of deriving the list from a table.
 			await expect(tiles.nth(i)).not.toHaveText("");
 		}
 	});
@@ -141,6 +169,55 @@ test.describe("agent banner dialog", () => {
 			page.getByTestId("banner-header").locator("canvas")
 		).toHaveCount(1);
 	});
+
+	test("chooses a Marketplace shader wallpaper and persists its portable node selection", async ({
+		page,
+	}) => {
+		await mkdir(MARKETPLACE_PROOF_DIR, { recursive: true });
+		await page.getByRole("button", { name: "Customize" }).click();
+		await page
+			.getByRole("button", { name: "Browse Marketplace wallpapers" })
+			.click();
+
+		const picker = page.getByRole("dialog").filter({
+			has: page.getByRole("heading", {
+				name: "Choose an agent banner wallpaper",
+			}),
+		});
+		await expect(picker).toBeVisible();
+		await expect(picker.getByText("260 of 260 wallpapers")).toBeVisible();
+		await page.screenshot({
+			fullPage: true,
+			path: path.join(MARKETPLACE_PROOF_DIR, "agent-wallpaper-picker.png"),
+		});
+
+		const meshGradientId = "com.ryu.marketplace-defaults:mesh-gradient";
+		await page.getByTestId(`banner-wallpaper-${meshGradientId}`).click();
+		await expect(page.getByTestId("banner-state")).toContainText(
+			`wallpaper=${meshGradientId}`
+		);
+		await expect(
+			page
+				.getByTestId("banner-header")
+				.locator(`[data-backdrop-id="${meshGradientId}"]`)
+		).toBeVisible();
+
+		const stored = await page.evaluate(() =>
+			localStorage.getItem("proof:node:agent-banner:banner-story-agent")
+		);
+		expect(stored).not.toBeNull();
+		const parsedStorage: unknown = JSON.parse(stored ?? "{}");
+		expect(parsedStorage).toMatchObject({
+			wallpaper: {
+				backdropId: "shader-mesh-gradient",
+				id: meshGradientId,
+			},
+		});
+		await page.getByRole("button", { name: "Done" }).click();
+		await page.getByTestId("banner-header").screenshot({
+			path: path.join(MARKETPLACE_PROOF_DIR, "agent-marketplace-banner.png"),
+		});
+	});
 });
 
 test.describe("bare settings rows", () => {
@@ -187,7 +264,7 @@ test.describe("bare settings rows", () => {
 	}) => {
 		// The Memory tab's "Add to memory" shape: the textarea is not alone in the
 		// card, it is joined by a status line and a submit button that belong to it.
-		// That is still one setting, so the surface still goes — and everything in
+		// That is still one setting, so the surface still goes, and everything in
 		// the block aligns to the control's edge rather than to a card inset.
 		const form = page.getByTestId("bare-form");
 		const inCard = await ancestorBackgrounds(
@@ -204,20 +281,26 @@ test.describe("bare settings rows", () => {
 		}
 	});
 
-	test("the rows around a bare row keep their card", async ({ page }) => {
-		// The regression `bare` must not cause: breaking the card around the whole
-		// group instead of just around the tall control.
+	test("the bare row stays inside the one flush list around it", async ({
+		page,
+	}) => {
+		// The regression `bare` must not cause: breaking the list around the whole
+		// group instead of just laying out the tall control. Since 0b6db0e694
+		// (F5c) a SettingsGroup is one flush ItemGroup with hairlines and no card,
+		// so the bare row and the rows on either side share that single list.
 		const groups = page
 			.getByTestId("settings-pane")
 			.locator('[data-slot="item-group"]');
-		await expect(groups).toHaveCount(2);
-		for (const group of await groups.all()) {
-			const painted = await group.evaluate((n) => {
-				const style = getComputedStyle(n);
-				return style.backgroundColor !== "rgba(0, 0, 0, 0)";
-			});
-			expect(painted).toBe(true);
-		}
+		await expect(groups).toHaveCount(1);
+		const group = groups.first();
+		await expect(group.getByTestId("ordinary-switch")).toHaveCount(1);
+		await expect(group.getByTestId("bare-textarea")).toHaveCount(1);
+		await expect(group.getByTestId("trailing-switch")).toHaveCount(1);
+		const painted = await group.evaluate((n) => {
+			const style = getComputedStyle(n);
+			return style.backgroundColor !== "rgba(0, 0, 0, 0)";
+		});
+		expect(painted).toBe(false);
 	});
 
 	test("the bare row's textarea spans the full column width", async ({

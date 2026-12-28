@@ -3,12 +3,13 @@
  *
  * Kept free of JSX and `@ryu/ui` imports on purpose: this is the part with real
  * logic (which file a given machine should get), so it has to be unit-testable
- * without a React or design-system resolver — same shape as `island-snap.ts`.
- * The presentational `download.tsx` re-exports everything here.
+ * without a React or design-system resolver, a pure module.
+ * The presentational `download.tsx` re-exports everything here; OS/arch
+ * detection lives in `download-platform.ts` and is re-exported from here.
  */
+import type { DownloadArch, DownloadOS } from "./download-platform.ts";
 
-export type DownloadOS = "macos" | "windows" | "linux";
-export type DownloadArch = "intel" | "arm";
+export * from "./download-platform.ts";
 
 export interface ReleaseAsset {
 	browser_download_url: string;
@@ -26,90 +27,14 @@ export interface Release {
 	tag_name: string;
 }
 
-export const GITHUB_RELEASES_REPO = "amajorai/ryu";
+export const GITHUB_RELEASES_REPO = "ryuhq/ryu";
 export const RELEASES_PAGE = `https://github.com/${GITHUB_RELEASES_REPO}/releases`;
-export const RELEASES_API = `https://api.github.com/repos/${GITHUB_RELEASES_REPO}/releases`;
+// `per_page=100`: GitHub's default page is 30, and the rolling nightly/canary
+// trains keep ~26 prereleases between them, which can push every stable release
+// off a default page and leave the download rows with nothing to link.
+export const RELEASES_API = `https://api.github.com/repos/${GITHUB_RELEASES_REPO}/releases?per_page=100`;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_RELEASES_REPO}/releases/latest`;
 export const GITHUB_REPO = `https://github.com/${GITHUB_RELEASES_REPO}`;
-
-/** Detect the visitor's desktop platform without making module evaluation browser-only. */
-export function detectDownloadOS(): DownloadOS {
-	if (typeof window === "undefined") {
-		return "macos";
-	}
-	const userAgent = window.navigator.userAgent.toLowerCase();
-	const platform = window.navigator.platform.toLowerCase();
-	if (
-		userAgent.includes("mac") ||
-		userAgent.includes("iphone") ||
-		userAgent.includes("ipad") ||
-		platform.includes("mac")
-	) {
-		return "macos";
-	}
-	if (userAgent.includes("win") || platform.includes("win")) {
-		return "windows";
-	}
-	if (
-		userAgent.includes("linux") ||
-		platform.includes("linux") ||
-		userAgent.includes("x11")
-	) {
-		return "linux";
-	}
-	return "macos";
-}
-
-/** Resolve architecture signals, preferring the browser's explicit CPU value. */
-export function classifyDownloadArch(
-	userAgent: string,
-	highEntropyArchitecture?: string | null
-): DownloadArch {
-	const architecture = highEntropyArchitecture?.toLowerCase() ?? "";
-	const normalizedUserAgent = userAgent.toLowerCase();
-	return architecture.includes("arm") ||
-		normalizedUserAgent.includes("arm") ||
-		normalizedUserAgent.includes("aarch64")
-		? "arm"
-		: "intel";
-}
-
-/** Detect the visitor's processor architecture, defaulting to Intel-compatible builds. */
-export function detectDownloadArch(): DownloadArch {
-	if (typeof window === "undefined") {
-		return "intel";
-	}
-	return classifyDownloadArch(window.navigator.userAgent);
-}
-
-/**
- * Chromium deliberately reports Apple-silicon Macs as `MacIntel` in its normal
- * user agent. Use its high-entropy architecture signal when available, while
- * retaining the synchronous detector as the Safari/Firefox fallback.
- */
-export async function detectDownloadArchAsync(): Promise<DownloadArch> {
-	if (typeof window === "undefined") {
-		return "intel";
-	}
-	const browserNavigator = window.navigator as Navigator & {
-		userAgentData?: {
-			getHighEntropyValues?: (
-				hints: string[]
-			) => Promise<{ architecture?: string }>;
-		};
-	};
-	try {
-		const values = await browserNavigator.userAgentData?.getHighEntropyValues?.(
-			["architecture"]
-		);
-		return classifyDownloadArch(
-			browserNavigator.userAgent,
-			values?.architecture
-		);
-	} catch {
-		return detectDownloadArch();
-	}
-}
 
 /**
  * Filenames of the desktop installer, per platform and architecture.
@@ -118,13 +43,11 @@ export async function detectDownloadArchAsync(): Promise<DownloadArch> {
  * the resolver returns null for those and the UI says "Not available" rather
  * than offering a link to a page with nothing on it.
  */
-export const PLATFORM_ASSET_PATTERNS: Record<
-	DownloadOS,
-	Record<DownloadArch, RegExp[]>
-> = {
+export const PLATFORM_ASSET_PATTERNS = {
 	macos: {
-		arm: [/aarch64\.dmg$/i, /_aarch64\.dmg$/i],
-		intel: [/x64\.dmg$/i, /_x64\.dmg$/i],
+		// The chat app ships one universal .dmg for both Mac CPUs.
+		arm: [/universal\.dmg$/i, /aarch64\.dmg$/i, /_aarch64\.dmg$/i],
+		intel: [/universal\.dmg$/i, /x64\.dmg$/i, /_x64\.dmg$/i],
 	},
 	windows: {
 		arm: [/arm64.*setup\.exe$/i],
@@ -134,7 +57,7 @@ export const PLATFORM_ASSET_PATTERNS: Record<
 		arm: [/aarch64\.AppImage$/i, /arm64\.AppImage$/i, /arm64\.deb$/i],
 		intel: [/amd64\.AppImage$/i, /amd64\.deb$/i, /x86_64\.rpm$/i],
 	},
-};
+} satisfies Record<DownloadOS, Record<DownloadArch, RegExp[]>>;
 
 /**
  * Filenames for the standalone headless Core binary. These are deliberately
@@ -142,10 +65,7 @@ export const PLATFORM_ASSET_PATTERNS: Record<
  * both products, and a browser download must never hand someone the desktop
  * app when they asked for the local runtime only.
  */
-export const CORE_ASSET_PATTERNS: Record<
-	DownloadOS,
-	Record<DownloadArch, RegExp[]>
-> = {
+export const CORE_ASSET_PATTERNS = {
 	macos: {
 		arm: [/^ryu-core-macos-aarch64(?:\.exe)?$/i],
 		intel: [/^ryu-core-macos-x86_64(?:\.exe)?$/i],
@@ -158,7 +78,23 @@ export const CORE_ASSET_PATTERNS: Record<
 		arm: [/^ryu-core-linux-aarch64$/i],
 		intel: [/^ryu-core-linux-x86_64$/i],
 	},
-};
+} satisfies Record<DownloadOS, Record<DownloadArch, RegExp[]>>;
+
+/** Resolve only the complete declared platform keys; retain the raw regex arrays. */
+function patternsForPlatform(
+	catalogue: Record<DownloadOS, Record<DownloadArch, RegExp[]>>,
+	platformId: string,
+	arch: DownloadArch
+) {
+	switch (platformId) {
+		case "macos":
+		case "windows":
+		case "linux":
+			return catalogue[platformId]?.[arch] ?? null;
+		default:
+			return null;
+	}
+}
 
 export function findCoreReleaseAsset(
 	release: Release,
@@ -168,8 +104,7 @@ export function findCoreReleaseAsset(
 	if (!release.assets?.length) {
 		return null;
 	}
-	const patterns =
-		CORE_ASSET_PATTERNS[platformId as DownloadOS]?.[arch] ?? null;
+	const patterns = patternsForPlatform(CORE_ASSET_PATTERNS, platformId, arch);
 	if (!patterns) {
 		return null;
 	}
@@ -211,7 +146,7 @@ export function findCoreReleaseWithAsset(
  * and sorts *before* `Ryu_0.1.1_x64-setup.exe`, so the Windows download on the
  * marketing site handed people the Island installer.
  *
- * This is not a Windows special-case — Linux x64's `/amd64\.deb$/i` matches
+ * This is not a Windows special-case, Linux x64's `/amd64\.deb$/i` matches
  * `ryu-island-linux-amd64.deb` too, and only escapes the same fate because the
  * AppImage pattern happens to be tried first. `ryu-browser-<os>-<arch>` assets
  * are already planned in `.github/workflows/release.yml`, so exclude the whole
@@ -219,8 +154,41 @@ export function findCoreReleaseWithAsset(
  */
 const NON_DESKTOP_ASSET_RE = /^ryu-(island|browser|cli|core|gateway)[-_]/i;
 
+/**
+ * The standalone Ryu Bot build ships its own installers on the same release
+ * (productName "Ryu Bot", stored by GitHub as `Ryu.Bot_<version>_…`). They carry
+ * the same platform suffixes as Ryu's, so without this the site could hand out
+ * the Bot installer as "the" desktop download.
+ */
+const RYU_BOT_ASSET_RE = /^Ryu[._ -]Bot[._ -]/i;
+
 export function isDesktopAsset(name: string): boolean {
-	return !NON_DESKTOP_ASSET_RE.test(name);
+	return !(NON_DESKTOP_ASSET_RE.test(name) || RYU_BOT_ASSET_RE.test(name));
+}
+
+function matchesCatalogue(
+	catalogue: Record<DownloadOS, Record<DownloadArch, RegExp[]>>,
+	name: string
+): boolean {
+	return Object.values(catalogue).some((byArch) =>
+		Object.values(byArch).some((patterns) =>
+			patterns.some((pattern) => pattern.test(name))
+		)
+	);
+}
+
+/**
+ * Whether any resolver in this module could ever hand the asset out: a desktop
+ * installer or a standalone Core binary. The site's same-origin releases route
+ * keeps only these, which is most of why its payload is a small fraction of
+ * GitHub's (signatures, updater manifests and companion apps never reach a
+ * download row).
+ */
+export function isLinkableReleaseAsset(name: string): boolean {
+	return (
+		(isDesktopAsset(name) && matchesCatalogue(PLATFORM_ASSET_PATTERNS, name)) ||
+		matchesCatalogue(CORE_ASSET_PATTERNS, name)
+	);
 }
 
 export function findReleaseAsset(
@@ -231,8 +199,11 @@ export function findReleaseAsset(
 	if (!release.assets?.length) {
 		return null;
 	}
-	const patterns =
-		PLATFORM_ASSET_PATTERNS[platformId as DownloadOS]?.[arch] ?? null;
+	const patterns = patternsForPlatform(
+		PLATFORM_ASSET_PATTERNS,
+		platformId,
+		arch
+	);
 	if (!patterns) {
 		return null;
 	}
@@ -250,7 +221,7 @@ export function findReleaseAsset(
  * Newest release that actually CARRIES the asset for this platform/arch.
  *
  * A GitHub release exists the moment it is tagged, but its binaries are uploaded
- * by a build that can take many minutes — so "latest release" is routinely a
+ * by a build that can take many minutes, so "latest release" is routinely a
  * release with no desktop assets yet, and linking to it hands the user a dead
  * download. Walk newest-to-oldest and return the first release that really has
  * the file, so a still-building version transparently falls back to the last
@@ -276,7 +247,7 @@ export function findReleaseWithAsset(
 /**
  * What a download row can actually offer right now.
  *
- * The four cases are genuinely different and must not be collapsed — conflating
+ * The four cases are genuinely different and must not be collapsed, conflating
  * "we don't ship this" with "we haven't loaded the release list" is what turns a
  * transient GitHub blip into a download page with nothing on it:
  *
@@ -284,7 +255,7 @@ export function findReleaseWithAsset(
  *               comes from, which during a release window is NOT the newest tag.
  * - `building`  the newest release is tagged but this build hasn't been uploaded
  *               yet, and no older release has it either. Nothing to link at, but
- *               it is coming — say so instead of "not available".
+ *               it is coming, say so instead of "not available".
  * - `unavailable` searched every release we hold and none ships this target.
  * - `unknown`   we could not read the release list at all. Never disable on
  *               this: link out to the releases page so the visitor can still
@@ -333,7 +304,7 @@ export function resolveDownloadState(
 		};
 	}
 	// Nothing anywhere carries this target. Only call that "building" when NO
-	// release we hold has shipped any desktop asset — then the builds genuinely
+	// release we hold has shipped any desktop asset, then the builds genuinely
 	// have not landed yet and every platform is equally missing.
 	//
 	// Gating on the newest release alone would be wrong: Windows ARM and Linux
@@ -368,8 +339,8 @@ export function getAssetUrl(
  * `nightly` and `canary` are rolling prerelease tags that are re-cut constantly,
  * so either can be the newest entry the API returns. Left in the main list, the
  * menu labels the download "nightly" and the download page lists rolling tags
- * under "Previous releases". They are still fetched — the Developers section
- * offers them deliberately — just never treated as the stable release.
+ * under "Previous releases". They are still fetched, the Developers section
+ * offers them deliberately, just never treated as the stable release.
  */
 export function isStableRelease(release: Release): boolean {
 	return !(release.draft || release.prerelease);
@@ -378,6 +349,88 @@ export function isStableRelease(release: Release): boolean {
 /** Only the stable releases, newest first. */
 export function stableReleases(releases: Release[]): Release[] {
 	return releases.filter(isStableRelease);
+}
+
+/** Tag prefix of the Ryu chat desktop app (`.github/workflows/chat-desktop.yml`). */
+export const CHAT_RELEASE_TAG_PREFIX = "chat-v";
+
+/**
+ * A stable release of the Ryu chat desktop app.
+ *
+ * The same GitHub repo also carries the older Ryu Desktop (`v0.5.x`, nightly,
+ * canary) and Ryu Core releases; the website's download buttons hand out only
+ * the chat app, so they resolve against this list.
+ */
+export function isChatRelease(release: Release): boolean {
+	return (
+		isStableRelease(release) &&
+		release.tag_name.startsWith(CHAT_RELEASE_TAG_PREFIX)
+	);
+}
+
+/** Stable chat app releases, newest first. */
+export function chatReleases(releases: Release[]): Release[] {
+	return releases.filter(isChatRelease);
+}
+
+export type ChatInstallerId = "macos-dmg" | "windows-exe" | "windows-msi";
+
+export interface ChatInstaller {
+	/** File extension shown beside the OS name. */
+	extension: ".dmg" | ".exe" | ".msi";
+	id: ChatInstallerId;
+	os: Extract<DownloadOS, "macos" | "windows">;
+	pattern: RegExp;
+	/** The OS's main download; the others are secondary links. */
+	primary: boolean;
+}
+
+/** Every installer a chat release ships (`chat-desktop.yml` bundles). */
+export const CHAT_INSTALLERS: readonly ChatInstaller[] = [
+	{
+		id: "windows-exe",
+		extension: ".exe",
+		os: "windows",
+		pattern: /_x64-setup\.exe$/i,
+		primary: true,
+	},
+	{
+		id: "windows-msi",
+		extension: ".msi",
+		os: "windows",
+		pattern: /_x64_en-US\.msi$/i,
+		primary: false,
+	},
+	{
+		id: "macos-dmg",
+		extension: ".dmg",
+		os: "macos",
+		pattern: /_universal\.dmg$/i,
+		primary: true,
+	},
+];
+
+/** The installer OSes, the visitor's own first. */
+export function chatInstallerOsOrder(
+	detected: DownloadOS | null
+): ("macos" | "windows")[] {
+	return detected === "macos" ? ["macos", "windows"] : ["windows", "macos"];
+}
+
+/** Newest stable chat release that carries this installer. */
+export function findChatInstaller(
+	releases: Release[],
+	installer: ChatInstaller
+): { release: Release; asset: ReleaseAsset } | null {
+	for (const release of chatReleases(releases)) {
+		const asset = release.assets?.find((candidate) =>
+			installer.pattern.test(candidate.name)
+		);
+		if (asset) {
+			return { release, asset };
+		}
+	}
+	return null;
 }
 
 /** The rolling prerelease channels, offered under Developers. */
@@ -410,11 +463,11 @@ export function findChannelRelease(
  * Fetch releases from GitHub API with retry logic.
  * Handles rate limiting and network errors with exponential backoff.
  *
- * Returns every non-draft release, prereleases included — the caller decides
+ * Returns every non-draft release, prereleases included, the caller decides
  * which list it wants (`stableReleases` for the download rows,
  * `findChannelRelease` for the nightly/canary channels).
  *
- * Prefer `loadReleases()` from UI code — it shares one request across every
+ * Prefer `loadReleases()` from UI code, it shares one request across every
  * download menu on the page.
  */
 export async function fetchReleasesWithRetry(
@@ -431,13 +484,8 @@ export async function fetchReleasesWithRetry(
 				}
 				return [];
 			}
-			// If rate limited, wait and retry
-			if (response.status === 403 || response.status === 429) {
-				const delay = baseDelay * 2 ** attempt;
-				await new Promise((resolve) => setTimeout(resolve, delay));
-				continue;
-			}
-			// Other errors, don't retry
+			// Rate limits (403/429) reset on the hour, so a few seconds of backoff
+			// cannot outlast them; fall back to the releases page immediately.
 			return [];
 		} catch {
 			// Network error, retry with backoff
@@ -450,21 +498,63 @@ export async function fetchReleasesWithRetry(
 	return [];
 }
 
+/**
+ * The website's same-origin, CDN-cached copy of the releases list
+ * (`apps/web/src/app/api/releases/route.ts`): non-draft releases in the same
+ * `Release` shape, trimmed to the assets `isLinkableReleaseAsset` accepts.
+ */
+export const RELEASES_ROUTE = "/api/releases";
+
+/**
+ * Ask the page's own origin for the trimmed releases list. `null` means "not
+ * answered here", another origin without the route (desktop, storyboard, the
+ * Vite proof harness), an SPA fallback page, or the route failing upstream, and
+ * the caller then asks GitHub directly, exactly as before the route existed.
+ */
+async function fetchSiteReleases(): Promise<Release[] | null> {
+	const protocol = globalThis.location?.protocol;
+	if (protocol !== "https:" && protocol !== "http:") {
+		return null;
+	}
+	try {
+		const response = await fetch(RELEASES_ROUTE, {
+			headers: { Accept: "application/json" },
+		});
+		if (!response.ok) {
+			return null;
+		}
+		const data: unknown = await response.json();
+		// SAFETY: the route serialises `Release` rows it validated server side;
+		// anything that is not an array (an HTML fallback page) is rejected here.
+		return Array.isArray(data) ? (data as Release[]) : null;
+	} catch {
+		// Not answered here: the caller asks GitHub directly instead.
+		return null;
+	}
+}
+
 let releasesPromise: Promise<Release[]> | null = null;
 
 /**
  * Shared releases fetch for every download surface on the page.
  *
  * A marketing page mounts `DownloadMenu` several times (hero, CTA band,
- * sections, story) and each one used to fire its own request on mount — whether
+ * sections, story) and each one used to fire its own request on mount, whether
  * or not the menu was ever opened. Unauthenticated GitHub allows 60 requests an
  * hour per IP; past that every row silently degrades to the releases page,
  * which looks exactly like the menu being broken. One in-flight promise, cached
  * for the life of the document, keeps a page view at a single request.
+ *
+ * On the website that request is the same-origin `RELEASES_ROUTE` (a few KB,
+ * cached at the edge) instead of GitHub's ~0.5 MB `per_page=100` listing; any
+ * other origin, or a failing route, falls back to GitHub directly.
  */
 export function loadReleases(): Promise<Release[]> {
 	if (!releasesPromise) {
-		releasesPromise = fetchReleasesWithRetry().catch(() => []);
+		releasesPromise = fetchSiteReleases()
+			.then((siteReleases) => siteReleases ?? fetchReleasesWithRetry())
+			// No list means every row links to the releases page, which still works.
+			.catch(() => []);
 	}
 	return releasesPromise;
 }
@@ -472,21 +562,4 @@ export function loadReleases(): Promise<Release[]> {
 /** Test seam: drop the cached fetch so the next `loadReleases()` refetches. */
 export function resetReleasesCache() {
 	releasesPromise = null;
-}
-
-export function archLabel(platformId: string, arch: DownloadArch) {
-	if (platformId === "macos") {
-		return arch === "arm" ? "Apple Silicon" : "Intel";
-	}
-	return arch === "arm" ? "ARM64" : "x64";
-}
-
-export function osName(os: DownloadOS) {
-	if (os === "windows") {
-		return "Windows";
-	}
-	if (os === "linux") {
-		return "Linux";
-	}
-	return "macOS";
 }

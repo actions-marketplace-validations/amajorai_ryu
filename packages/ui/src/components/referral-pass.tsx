@@ -1,12 +1,19 @@
 "use client";
 
+import { useLiteralMessages } from "@ryu/i18n/react";
+import {
+	SENSITIVE_MASK,
+	SensitiveRevealButton,
+	useSensitiveValue,
+} from "@ryu/ui/components/sensitive-value.tsx";
+
 import { Logo } from "./logo.tsx";
 import { PassCardShell, type PassEdge } from "./pass-card-shell.tsx";
 import { PassQrBack } from "./pass-qr-back.tsx";
 import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
 
 /**
- * The INVITE PASS — the card a member hands to someone else.
+ * The INVITE PASS: the card a member hands to someone else.
  *
  * The third face of the pass family (`waitlist-pass` was the first, `tier-pass`
  * the second), built on the same `PassCardShell`: the laminated, two-sided,
@@ -20,7 +27,7 @@ import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
  * THE HERO IS THE CODE, not the link. A URL cannot be set at 48px without
  * shrinking to unreadable or wrapping to three lines, and it is not what the
  * recipient repeats out loud. The full link is still what the Copy button puts
- * on the clipboard — the card is the object, the button is the transport.
+ * on the clipboard, the card is the object, the button is the transport.
  *
  * Presentational and side-effect free, like both other faces: it takes an
  * already-resolved code and already-formatted stats and renders them.
@@ -29,7 +36,7 @@ import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
 /**
  * The code line's type ramp. Ceiling is the 48px every pass hero is set in;
  * floor is where a long code stops out-ranking the holder name beneath it. Codes
- * are short, so most clear the ceiling outright — the ramp is here for the
+ * are short, so most clear the ceiling outright, the ramp is here for the
  * custom ones.
  */
 export const REFERRAL_CODE_MAX_PX = 48;
@@ -47,7 +54,7 @@ export interface ReferralPassProps {
 	className?: string;
 	/**
 	 * The share code, without any `/r/` prefix. Falsy renders the card as an
-	 * unfinished specimen — see the note on the hero below.
+	 * unfinished specimen, see the note on the hero below.
 	 */
 	code?: string | null;
 	/** What the referrer has earned so far, already formatted ("$45"). */
@@ -65,13 +72,13 @@ export interface ReferralPassProps {
 	/**
 	 * Which tuning of the metal ring to paint. `"auto"` follows
 	 * `prefers-color-scheme`, which is wrong wherever the app has a manual theme
-	 * toggle that can disagree with the OS — callers pass their resolved theme.
+	 * toggle that can disagree with the OS, callers pass their resolved theme.
 	 */
 	metalTheme?: "auto" | "dark" | "light";
 	/** Canonical referral link encoded on the back of the pass. */
 	referralUrl?: string | null;
 	/**
-	 * Kill the card's self-motion — the idle turn, the float, and
+	 * Kill the card's self-motion, the idle turn, the float, and
 	 * drag-to-rotate. Needed anywhere another gesture reads the same pointer.
 	 */
 	still?: boolean;
@@ -84,16 +91,10 @@ export interface ReferralPassProps {
 function ReferralStat({ label, value }: { label: string; value: string }) {
 	return (
 		<div className="flex min-w-0 flex-col">
-			<span
-				className="truncate font-medium font-mono tabular-nums leading-none"
-				style={{ fontSize: `${REFERRAL_STAT_VALUE_PX}px` }}
-			>
+			<span className="truncate font-medium font-mono text-[20px] tabular-nums leading-none">
 				{value}
 			</span>
-			<span
-				className="truncate text-muted-foreground"
-				style={{ fontSize: `${REFERRAL_META_PX}px` }}
-			>
+			<span className="truncate text-[12px] text-muted-foreground">
 				{label}
 			</span>
 		</div>
@@ -112,7 +113,9 @@ export function ReferralPass({
 	still = false,
 }: ReferralPassProps) {
 	const trimmedCode = code?.trim() ?? "";
+	const { revealed, toggle } = useSensitiveValue(code);
 	const name = holder?.trim() ?? "";
+	const tl = useLiteralMessages();
 	// Seeded off the CODE, so the card is the member's own colour and two people
 	// never hold the same one. Falls back to a stable literal rather than a fresh
 	// value per render, which would rehash the backdrop on every paint for nothing.
@@ -124,6 +127,8 @@ export function ReferralPass({
 				<PassQrBack
 					caption="Scan to share"
 					metalTheme={metalTheme}
+					onRevealToggle={toggle}
+					revealed={revealed}
 					seed={seed}
 					value={referralUrl}
 				/>
@@ -154,7 +159,7 @@ export function ReferralPass({
 						<Logo size="20px" variant="outline" />
 						<span className="font-medium text-sm">Ryu</span>
 					</span>
-					<span className="text-[11px] text-muted-foreground uppercase tracking-widest">
+					<span className="type-caption text-muted-foreground uppercase tracking-widest">
 						Invite
 					</span>
 				</div>
@@ -169,8 +174,15 @@ export function ReferralPass({
 						{/* An em dash rather than "Generating…": the hero of a card is not
 						    a status line, and a spinner word set at 48px reads as the card
 						    being broken rather than as the code being on its way. */}
-						{trimmedCode || "—"}
+						{trimmedCode ? (revealed ? trimmedCode : SENSITIVE_MASK) : "—"}
 					</AutoFitText>
+					{trimmedCode ? (
+						<SensitiveRevealButton
+							label="referral code and QR"
+							onToggle={toggle}
+							revealed={revealed}
+						/>
+					) : null}
 					{name ? (
 						<AutoFitText
 							className="text-muted-foreground"
@@ -178,7 +190,7 @@ export function ReferralPass({
 							minPx={REFERRAL_HOLDER_MIN_PX}
 							stepPx={REFERRAL_FIT_STEP_PX}
 						>
-							{`Invited by ${name}`}
+							{tl("Invited by {name}", { name })}
 						</AutoFitText>
 					) : null}
 				</div>

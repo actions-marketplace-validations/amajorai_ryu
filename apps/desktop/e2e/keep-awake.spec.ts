@@ -1,5 +1,26 @@
-import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
+
+// `fetchGatewayConfig` validates the whole served document, and a Gateway
+// always serves `auth` and `providers`; a bare `{ acp }` body is rejected as an
+// unreadable config (the same base `computer-use-settings-proof.tsx` serves).
+const SERVED_CONFIG_BASE = {
+	auth: { api_keys: [], require_auth: false },
+	providers: {
+		anthropic: null,
+		core: null,
+		genai: null,
+		local: null,
+		openai: null,
+		openrouter: null,
+	},
+};
+
+declare global {
+	interface Window {
+		keepAwakeCommands: boolean[];
+	}
+}
 
 test("keep-awake reads are serialized, scoped and native recovery checks are preserved", async ({
 	page,
@@ -7,18 +28,19 @@ test("keep-awake reads are serialized, scoped and native recovery checks are pre
 	const reads: string[] = [];
 	const failures: string[] = [];
 	await page.addInitScript(() => {
-		Reflect.set(window, "keepAwakeCommands", []);
+		window.keepAwakeCommands = [];
 		Reflect.set(window, "__TAURI_INTERNALS__", {
 			transformCallback: () => 0,
 			invoke: (command: string, args: { enabled: boolean }) => {
 				if (command === "set_keep_awake") {
-					Reflect.get(window, "keepAwakeCommands").push(args.enabled);
+					window.keepAwakeCommands.push(args.enabled);
 				}
 				return Promise.resolve();
 			},
 		});
 	});
 	const config = {
+		...SERVED_CONFIG_BASE,
 		acp: {
 			idle_timeout_minutes: 10,
 			max_parallel_agents: null,
@@ -44,8 +66,7 @@ test("keep-awake reads are serialized, scoped and native recovery checks are pre
 		await route.fulfill({ json: config });
 	});
 	await page.goto("/keep-awake-proof.html");
-	const commands = () =>
-		page.evaluate(() => Reflect.get(window, "keepAwakeCommands") as boolean[]);
+	const commands = () => page.evaluate(() => window.keepAwakeCommands);
 	await expect.poll(commands).toEqual([true]);
 	expect(reads).toHaveLength(1);
 	await page.getByRole("button", { name: "Rename node", exact: true }).click();
@@ -74,10 +95,7 @@ test("keep-awake reads are serialized, scoped and native recovery checks are pre
 		page.getByRole("combobox", { name: "Maximum parallel ACP agents" })
 	).toContainText(/auto/i);
 	await page.screenshot({
-		path: path.resolve(
-			import.meta.dirname,
-			"../../../docs/proof/performance-sweep/keep-awake-completed.png"
-		),
+		path: proofEvidencePath("performance-sweep/keep-awake-completed.png"),
 		fullPage: true,
 		animations: "disabled",
 	});

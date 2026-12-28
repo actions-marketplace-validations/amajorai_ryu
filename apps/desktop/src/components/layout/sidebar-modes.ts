@@ -1,6 +1,6 @@
 // apps/desktop/src/components/layout/sidebar-modes.ts
 //
-// The sidebar's MODE VOCABULARY — the arrangements the left sidebar can be in —
+// The sidebar's MODE VOCABULARY, the arrangements the left sidebar can be in,
 // and the resolution of a stored mode key against the ones currently on offer.
 //
 // This is the third axis of the sidebar, and the one that was closed until now.
@@ -9,7 +9,7 @@
 // `contributes.sidebar_sections`). Chrome buttons answer "what nav rows exist",
 // same shape. Neither could answer "how is the sidebar ARRANGED": the three
 // arrangements were a closed union inside `useSidebarMode`, so an app could add a
-// section to the list but could not propose the posture that features it — which
+// section to the list but could not propose the posture that features it, which
 // is exactly what a bot-mode plugin (Grok's, Nous' Hermes Bot Mode) is.
 //
 // `contributes.sidebar_modes` is that seam, and the built-in modes are expressed
@@ -21,7 +21,7 @@
 //
 // What a mode deliberately CANNOT do: draw anything. It names sections, and each
 // section already declares how its own rows look (`SidebarSectionSpec.rowStyle`).
-// That split is what keeps a mode grant-free — the worst a hostile mode can do is
+// That split is what keeps a mode grant-free, the worst a hostile mode can do is
 // offer an unwanted tab list, one menu row away from being switched off.
 
 import {
@@ -33,8 +33,8 @@ import type { PluginSidebarMode } from "@/src/lib/api/plugins.ts";
 /**
  * How a mode lays the sidebar out.
  *
- * - `stacked` — every visible section as its own collapsible group, all at once.
- * - `strip` — the section labels become a horizontal tab strip and exactly one
+ * - `stacked`: every visible section as its own collapsible group, all at once.
+ * - `strip`: the section labels become a horizontal tab strip and exactly one
  *   section's list shows below it.
  *
  * The built-in Agents view uses `stacked` with a named subset so its direct
@@ -43,7 +43,7 @@ import type { PluginSidebarMode } from "@/src/lib/api/plugins.ts";
  */
 export type SidebarModeLayout = "stacked" | "strip";
 
-/** One arrangement the sidebar can be in — built-in or contributed. */
+/** One arrangement the sidebar can be in, built-in or contributed. */
 export interface SidebarModeDescriptor {
 	/** Which section the mode opens on. Absent = the first of `sections`. */
 	defaultSection?: SectionKey;
@@ -67,11 +67,19 @@ export interface SidebarModeDescriptor {
  *  otherwise-unassigned conversations reachable below the roster. */
 export const AGENT_MODE_SECTIONS: SectionKey[] = ["agents", "chats"];
 
+/** The default computer's sections in the built-in "All computers" mode. */
+export const COMPUTERS_MODE_SECTIONS: SectionKey[] = [
+	"tabs",
+	"pinned",
+	"projects",
+	"chats",
+];
+
 /**
  * The shell's own modes, in the order they are offered.
  *
- * `agent` is opinionated on purpose — Agents comes first, direct threads live
- * beneath each bot, and other chats remain below the roster — and that opinion
+ * `agent` is opinionated on purpose, Agents comes first, direct threads live
+ * beneath each bot, and other chats remain below the roster, and that opinion
  * is expressed with the same fields a contributed mode gets
  * (`sections`, `defaultSection`), not with a branch in the renderer.
  */
@@ -93,17 +101,26 @@ export const BUILTIN_SIDEBAR_MODES: SidebarModeDescriptor[] = [
 		key: "agent",
 		title: "Agents view",
 		description:
-			"Show agents with their direct threads inline, with other chats below.",
+			"Show agents with their direct threads inline, then your Projects, Chats and own sections.",
 		layout: "stacked",
 		sections: AGENT_MODE_SECTIONS,
 		defaultSection: "agents",
 	},
+	{
+		// The default computer's group shows these sections; every other
+		// computer's group is drawn by `AllComputersSidebar` from its own list.
+		key: "computers",
+		title: "All computers",
+		description: "Threads from every computer, grouped by computer",
+		layout: "stacked",
+		sections: COMPUTERS_MODE_SECTIONS,
+	},
 ];
 
-/** The default arrangement — the built-in Bot mode. */
+/** The default arrangement: the built-in Bot mode. */
 export const DEFAULT_SIDEBAR_MODE_DESCRIPTOR =
 	BUILTIN_SIDEBAR_MODES.find((mode) => mode.key === "agent") ??
-	(BUILTIN_SIDEBAR_MODES[0] as SidebarModeDescriptor);
+	BUILTIN_SIDEBAR_MODES[0];
 
 /**
  * Resolve the display order for a mode's named sections.
@@ -137,7 +154,7 @@ const BUILTIN_SECTION_KEYS = new Set<string>(DEFAULT_SECTION_ORDER);
  *
  * A name is kept when it is one of the shell's own built-in section keys or a
  * `plugin:` key present in `available` (the contributed sections currently
- * mounted). Anything else is dropped — an app may legitimately name a section
+ * mounted). Anything else is dropped, an app may legitimately name a section
  * belonging to a sibling app the user has not installed, and losing one tab is a
  * better answer than losing the mode or, worse, offering a tab that renders
  * nothing.
@@ -159,8 +176,10 @@ export function contributedSidebarModes(
 				(b.order ?? Number.MAX_SAFE_INTEGER)
 		)
 		.map((mode) => {
+			// SAFETY: The local resolves predicate retains only authored built-in section keys or keys supplied by the typed available SectionKey list. Native filter keeps exactly those original strings.
 			const sections = (mode.sections ?? []).filter(resolves) as SectionKey[];
 			const declaredDefault = mode.default_section;
+			// SAFETY: The defaultSection conditional compares the unchanged candidate with the already resolved SectionKey list. Its first cast only adapts includes; its second cast is reached only after that native membership comparison succeeds.
 			return {
 				key: `plugin:${mode.plugin}:${mode.id}`,
 				title: mode.title,
@@ -188,7 +207,7 @@ export function contributedSidebarModes(
  * - **The feed has not answered yet** (`contributionsSettled === false`): a
  *   contributed mode is merely unknown, not gone. Falling back would flash the
  *   full section list on every cold start, and rendering its strip with no tabs
- *   would leave the sidebar blank — so this returns the built-in Bot mode and
+ *   would leave the sidebar blank, so this returns the built-in Bot mode and
  *   swaps to the real mode the moment the feed lands.
  * - **The feed answered and the mode is not in it** (the app was disabled or
  *   uninstalled): the mode is gone. The same built-in Bot mode fallback applies,
@@ -199,7 +218,7 @@ export function resolveSidebarMode(
 	stored: string,
 	modes: readonly SidebarModeDescriptor[],
 	contributionsSettled: boolean
-): { mode: SidebarModeDescriptor; stale: boolean } {
+) {
 	const found = modes.find((m) => m.key === stored);
 	if (found) {
 		return { mode: found, stale: false };

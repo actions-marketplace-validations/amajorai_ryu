@@ -5,17 +5,19 @@
 // `GET /api/plugins/contributions`) into a typed shape the desktop can render.
 //
 // Core stores each field as an untyped `serde_json::Value` and never validates
-// its inner shape — so this parser is deliberately defensive: unknown field
+// its inner shape, so this parser is deliberately defensive: unknown field
 // `type`s fall back to a plain text input, missing labels fall back to the pref
 // key, and malformed entries are dropped rather than throwing. Each tab record
 // arrives tagged with a `plugin` id (added by the contributions handler) so we
 // can group tabs back under the plugin that owns them.
 //
 // Every field binds to a single preference key (`pref_key`), read/written
-// through Core's generic KV store (`GET/PUT /api/preferences/:key`) — the same
+// through Core's generic KV store (`GET/PUT /api/preferences/:key`), the same
 // substrate the advisor/double-check/goal built-ins already use. Values are
 // stored as bare strings (booleans as `"true"`/`"false"`), matching the
 // existing preference conventions in `lib/api/preferences.ts`.
+
+import { z } from "zod";
 
 /** The control a plugin settings field renders as. Unknown types render as text. */
 export type PluginFieldType =
@@ -54,7 +56,7 @@ export interface PluginSettingsField {
 	prefKey: string;
 	/**
 	 * Granularity for a `number` field's stepper. NOT declared in the Rust
-	 * `SettingsFieldContribution` — it survives only because `settings_tabs`
+	 * `SettingsFieldContribution`, it survives only because `settings_tabs`
 	 * forwards the manifest's verbatim JSON, so a manifest that carries one is
 	 * honoured and one that doesn't falls back to the browser's default step.
 	 */
@@ -65,27 +67,23 @@ export interface PluginSettingsField {
 
 /**
  * Which settings dialog a tab belongs in.
- * - `"node"` — affects the whole node/gateway (shared by every user on it); rendered
+ * - `"node"`: affects the whole node/gateway (shared by every user on it); rendered
  *   in the Gateway (node) settings dialog. This is the default for a tab that does
  *   not declare a scope, matching the historical behaviour (tabs always wrote
  *   node-scoped preferences via the active node).
- * - `"user"` — per-user / desktop-client-local (like appearance); rendered in the
+ * - `"user"`: per-user / desktop-client-local (like appearance); rendered in the
  *   App Settings dialog and does not affect other users on the same node.
  */
 export type SettingsScope = "node" | "user";
 
-/** Coerce a raw manifest `scope` value to a known scope; anything but the literal
- *  `"user"` (including absent/unknown) falls back to `"node"`. */
-function parseScope(value: unknown): SettingsScope {
-	return value === "user" ? "user" : "node";
-}
-
 /** A named group of fields a plugin contributes to the settings surface. */
 export interface PluginSettingsTab {
+	/** An owned companion mounted with a settings-specific context. */
+	companion?: string;
 	/**
 	 * Whether the owning plugin is currently ENABLED (Core's `app_enabled`).
 	 *
-	 * Settings tabs are served for every INSTALLED plugin, enabled or not — you
+	 * Settings tabs are served for every INSTALLED plugin, enabled or not, you
 	 * configure a plugin in order to make it worth enabling, so gating the tab on
 	 * enablement hid it exactly when it was wanted. False means the values still
 	 * save (they are plain preferences) but nothing reads them until the plugin is
@@ -97,6 +95,7 @@ export interface PluginSettingsTab {
 	enabled: boolean;
 	fields: PluginSettingsField[];
 	id: string;
+	mcpSettings?: { readTool: string; updateTool: string; serverId?: string };
 	/** The owning plugin id (manifest id), tagged by Core. */
 	plugin: string;
 	/** The dialog this tab renders in (node = Gateway, user = App Settings). */
@@ -105,111 +104,124 @@ export interface PluginSettingsTab {
 	/**
 	 * A rich settings view an app ships instead of declarative `fields`. When set,
 	 * the desktop resolves it to a component (first-party built-in apps) or a
-	 * sandboxed UI (third-party, future) rather than rendering `fields`. This is how
+	 * sandboxed UI (through an explicit companion reference) rather than rendering `fields`. This is how
 	 * an app whose settings can't be expressed as simple fields (a full custom UI)
-	 * still registers through its manifest. Opaque here — the settings renderer owns
+	 * still registers through its manifest. Opaque here, the settings renderer owns
 	 * the vocabulary.
 	 */
 	view?: string;
 }
 
-function asString(value: unknown): string | undefined {
-	return typeof value === "string" ? value : undefined;
-}
-
-function parseOptions(value: unknown): PluginSelectOption[] {
-	if (!Array.isArray(value)) {
-		return [];
-	}
-	const out: PluginSelectOption[] = [];
-	for (const raw of value) {
-		if (typeof raw === "string") {
-			out.push({ value: raw, label: raw });
-			continue;
+const optionalString = z.string().optional().catch(undefined);
+const selectOptionSchema = z
+	.union([
+		z.string().transform((value) => ({ value, label: value })),
+		z
+			.object({ value: z.string(), label: optionalString })
+			.transform((option) => ({
+				value: option.value,
+				label: option.label ?? option.value,
+			})),
+	])
+	.optional()
+	.catch(undefined);
+const settingsFieldSchema = z
+	.object({
+		pref_key: optionalString,
+		prefKey: optionalString,
+		type: optionalString,
+		label: optionalString,
+		description: optionalString,
+		placeholder: optionalString,
+		options: z.array(selectOptionSchema).catch([]),
+		default: z
+			.union([z.boolean(), z.number(), z.string()])
+			.optional()
+			.catch(undefined),
+		min: z.number().optional().catch(undefined),
+		max: z.number().optional().catch(undefined),
+		step: z.number().optional().catch(undefined),
+	})
+	.transform((field): PluginSettingsField | undefined => {
+		const prefKey = field.pref_key ?? field.prefKey;
+		if (!prefKey) {
+			return undefined;
 		}
-		if (raw && typeof raw === "object") {
-			const obj = raw as Record<string, unknown>;
-			const value_ = asString(obj.value);
-			if (value_ !== undefined) {
-				out.push({ value: value_, label: asString(obj.label) ?? value_ });
-			}
-		}
-	}
-	return out;
-}
+		return {
+			prefKey,
+			type: field.type ?? "text",
+			label: field.label ?? prefKey,
+			description: field.description,
+			placeholder: field.placeholder,
+			options: field.options.filter((option) => option !== undefined),
+			default: field.default,
+			min: field.min,
+			max: field.max,
+			step: field.step,
+		};
+	})
+	.optional()
+	.catch(undefined);
+const mcpSettingsDescriptorSchema = z
+	.object({
+		serverId: optionalString,
+		readTool: z.string(),
+		updateTool: z.string(),
+	})
+	.optional()
+	.catch(undefined);
+const settingsTabSchema = z.object({
+	plugin: optionalString,
+	id: optionalString,
+	title: optionalString,
+	fields: z.array(settingsFieldSchema).catch([]),
+	view: optionalString,
+	companion: optionalString,
+	scope: z.enum(["user", "node"]).catch("node"),
+	app_enabled: z.literal(false).optional().catch(undefined),
+	mcpSettings: mcpSettingsDescriptorSchema,
+});
+export type PluginSettingsTabInput = Parameters<
+	typeof settingsTabSchema.parse
+>[0];
 
-function asNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value)
-		? value
-		: undefined;
-}
-
-function parseField(raw: unknown): PluginSettingsField | null {
-	if (!raw || typeof raw !== "object") {
-		return null;
-	}
-	const obj = raw as Record<string, unknown>;
-	// `pref_key` is the load-bearing binding; a field without one has nothing to
-	// persist, so drop it rather than render an inert control.
-	const prefKey = asString(obj.pref_key) ?? asString(obj.prefKey);
-	if (!prefKey) {
-		return null;
-	}
-	const type = asString(obj.type) ?? "text";
-	const defaultRaw = obj.default;
-	const defaultValue =
-		typeof defaultRaw === "boolean" ||
-		typeof defaultRaw === "number" ||
-		typeof defaultRaw === "string"
-			? defaultRaw
-			: undefined;
-	return {
-		type,
-		prefKey,
-		label: asString(obj.label) ?? prefKey,
-		description: asString(obj.description),
-		placeholder: asString(obj.placeholder),
-		options: parseOptions(obj.options),
-		default: defaultValue,
-		min: asNumber(obj.min),
-		max: asNumber(obj.max),
-		step: asNumber(obj.step),
-	};
-}
-
-/**
- * Parse the raw `settings_tabs` feed (opaque records tagged with a `plugin`
- * id) into typed tabs. Entries missing a plugin id, a title, or any renderable
- * field are dropped.
- */
+/** Parse Core's manifest contribution records, dropping entries without a renderable surface. */
 export function parseSettingsTabs(
-	raw: Record<string, unknown>[]
+	raw: PluginSettingsTabInput[]
 ): PluginSettingsTab[] {
 	const tabs: PluginSettingsTab[] = [];
 	for (const entry of raw) {
-		const plugin = asString(entry.plugin);
-		if (!plugin) {
+		const parsed = settingsTabSchema.safeParse(entry);
+		if (!(parsed.success && parsed.data.plugin)) {
 			continue;
 		}
-		const fields = Array.isArray(entry.fields)
-			? (entry.fields.map(parseField).filter(Boolean) as PluginSettingsField[])
-			: [];
-		const view = asString(entry.view);
-		// A tab needs SOMETHING to render: either declarative fields or a named view.
-		// Drop an empty tab rather than show an inert section.
-		if (fields.length === 0 && !view) {
+		const tab = parsed.data;
+		const plugin = parsed.data.plugin;
+		const fields = tab.fields.filter((field) => field !== undefined);
+		const settings = tab.mcpSettings;
+		const serverId = settings?.serverId ?? plugin;
+		const mcpSettings =
+			settings?.readTool.startsWith(`${serverId}.`) &&
+			settings.updateTool.startsWith(`${serverId}.`)
+				? {
+						readTool: settings.readTool,
+						updateTool: settings.updateTool,
+						serverId,
+					}
+				: undefined;
+		if (fields.length === 0 && !tab.view && !tab.companion && !mcpSettings) {
 			continue;
 		}
 		tabs.push({
 			plugin,
-			id: asString(entry.id) ?? `${plugin}.settings`,
-			title: asString(entry.title) ?? "Settings",
-			scope: parseScope(entry.scope),
-			// Only an explicit `false` means disabled — an older Core omits the bit
-			// and everything it sends is from an enabled plugin.
-			enabled: entry.app_enabled !== false,
+			id: tab.id ?? `${plugin}.settings`,
+			title: tab.title ?? "Settings",
+			scope: tab.scope,
+			enabled: tab.app_enabled !== false,
 			fields,
-			view,
+			view: tab.view,
+			companion: tab.companion,
+			mcpSettings,
 		});
 	}
 	return tabs;
@@ -241,8 +253,8 @@ export interface ScopedEntityTabs {
 
 /**
  * Filter tabs to one {@link SettingsScope} and split them across the two nav
- * headers a settings dialog renders — **Apps** (entities with a companion) and
- * **Plugins** (the rest) — grouped by owning entity id, preserving order.
+ * headers a settings dialog renders, **Apps** (entities with a companion) and
+ * **Plugins** (the rest), grouped by owning entity id, preserving order.
  *
  * `isApp` decides the header: an *app* is a plugin that contributes a companion
  * surface (`AppInfo.companion != null`); a *plugin* is one that does not. The
@@ -288,7 +300,7 @@ export function isEntitySection(value: string): boolean {
 export interface SettingsDestination {
 	/** `"gateway"` = the node dialog, `"app"` = the App Settings dialog. */
 	dialog: "app" | "gateway";
-	/** `app:<id>` / `plugin:<id>` — must match what the nav would have built. */
+	/** `app:<id>` / `plugin:<id>`: must match what the nav would have built. */
 	section: string;
 }
 
@@ -299,7 +311,7 @@ export interface SettingsDestination {
  * The returned `section` must be a value {@link splitScopedTabs} +
  * `buildEntityNavGroups` would also have produced for this plugin, because the
  * dialogs look it up in exactly that map and fall back to their default section
- * when it misses — a wrong prefix or scope is a silent no-op, not an error. Both
+ * when it misses, a wrong prefix or scope is a silent no-op, not an error. Both
  * are derived here from the same tabs and the same `isApp` predicate the nav
  * uses, so the two cannot drift.
  *
@@ -307,7 +319,7 @@ export interface SettingsDestination {
  * `"node"`, so that is where a plugin's ordinary fields (an API key among them)
  * land, and it is the tab someone hunting for credentials wants.
  *
- * Returns `null` when the plugin contributes no settings tab at all — the caller
+ * Returns `null` when the plugin contributes no settings tab at all, the caller
  * should then render no affordance rather than one that opens a default page.
  */
 export function resolveSettingsDestination(

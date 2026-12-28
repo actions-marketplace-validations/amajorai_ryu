@@ -4,19 +4,21 @@ import {
 	Refresh01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@ryu/ui/components/badge";
-import { Button } from "@ryu/ui/components/button";
-import { Checkbox } from "@ryu/ui/components/checkbox";
-import { Input } from "@ryu/ui/components/input";
-import { Label } from "@ryu/ui/components/label";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { Badge } from "@ryu/ui/components/badge.tsx";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Checkbox } from "@ryu/ui/components/checkbox.tsx";
+import { Input } from "@ryu/ui/components/input.tsx";
+import { Label } from "@ryu/ui/components/label.tsx";
 import {
 	Select,
 	SelectContent,
 	SelectItem,
 	SelectTrigger,
 	SelectValue,
-} from "@ryu/ui/components/select";
+} from "@ryu/ui/components/select.tsx";
 import { useCallback, useEffect, useState } from "react";
+import { ErrorLine } from "@/src/components/agents/shared/error-line.tsx";
 import {
 	SettingsCard,
 	SettingsSection,
@@ -37,7 +39,7 @@ const APPLY_MODE_ITEMS = [
 	{ label: "Auto", value: "auto" },
 	{ label: "Always", value: "always" },
 	{ label: "Manual", value: "manual" },
-];
+] satisfies readonly { label: string; value: RuleApplyMode }[];
 
 export interface RulesAgentEditPanelProps {
 	agentId: string;
@@ -58,20 +60,23 @@ function newRule(index: number): AgentRule {
 	};
 }
 
-function ruleBadgeMode(mode: string | undefined): string {
+export function ruleBadgeMode(
+	mode: string | undefined,
+	tl: LiteralMessage
+): string {
 	if (mode === "path") {
-		return "Path";
+		return tl("Path");
 	}
 	if (mode === "intelligent") {
-		return "Intelligent";
+		return tl("Intelligent");
 	}
 	if (mode === "always") {
-		return "Always";
+		return tl("Always");
 	}
 	if (mode === "manual") {
-		return "Manual";
+		return tl("Manual");
 	}
-	return "Auto";
+	return tl("Auto");
 }
 
 function ProjectRules({
@@ -81,6 +86,7 @@ function ProjectRules({
 	cwd: string | null;
 	rules: DiscoveredProjectRule[];
 }) {
+	const tl = useLiteralMessages();
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex items-center justify-between">
@@ -93,29 +99,36 @@ function ProjectRules({
 				<Badge variant="secondary">{rules.length}</Badge>
 			</div>
 			{cwd ? (
-				<p className="truncate text-muted-foreground text-xs">Project: {cwd}</p>
+				<p className="truncate text-muted-foreground text-xs">
+					{tl("Project: {cwd}", { cwd })}
+				</p>
 			) : null}
 			{rules.length === 0 ? (
-				<p className="rounded-md border border-dashed px-3 py-2 text-muted-foreground text-xs">
+				<p className="text-detail text-muted-foreground">
 					No project rules found in this workspace.
 				</p>
 			) : (
 				<div className="flex flex-col gap-2">
 					{rules.map((rule) => (
 						<div
-							className="flex items-center gap-2 rounded-md border px-3 py-2"
+							className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-2"
 							key={`${rule.provider}:${rule.path}`}
 						>
 							<div className="min-w-0 flex-1">
 								<p className="truncate font-medium text-sm">
 									{rule.name ?? rule.path.split("/").at(-1) ?? rule.path}
 								</p>
-								<p className="truncate text-muted-foreground text-xs">
+								<p
+									className="truncate text-muted-foreground text-xs"
+									title={rule.path}
+								>
 									{rule.path}
 								</p>
 							</div>
 							<Badge variant="outline">{rule.provider}</Badge>
-							<Badge variant="secondary">{ruleBadgeMode(rule.applyMode)}</Badge>
+							<Badge variant="secondary">
+								{ruleBadgeMode(rule.applyMode, tl)}
+							</Badge>
 						</div>
 					))}
 				</div>
@@ -134,6 +147,7 @@ export function RulesAgentEditPanel({
 	target,
 	title = "Rules",
 }: RulesAgentEditPanelProps) {
+	const tl = useLiteralMessages();
 	const [config, setConfig] = useState<AgentRulesConfig>(() =>
 		legacyRulesToConfig(legacyRules)
 	);
@@ -178,9 +192,13 @@ export function RulesAgentEditPanel({
 			.then((ok) => {
 				if (!cancelled) {
 					setDirty(!ok);
-					if (!ok) {
-						setError("Could not save rules");
-					}
+					setError(ok ? null : "Could not save rules");
+				}
+			})
+			.catch(() => {
+				if (!cancelled) {
+					setDirty(true);
+					setError("Could not save rules");
 				}
 			})
 			.finally(() => {
@@ -211,7 +229,7 @@ export function RulesAgentEditPanel({
 
 	return (
 		<SettingsSection
-			caption="Configure agent-level rules and automatically detected project rules. Rules are injected into context according to the selected mode."
+			caption="Agent rules and detected project rules, injected into context by the selected mode."
 			headerAction={
 				saving ? (
 					<span className="text-muted-foreground text-xs">Saving…</span>
@@ -220,11 +238,9 @@ export function RulesAgentEditPanel({
 			title={title}
 		>
 			<SettingsCard className="flex flex-col gap-4">
-				{error ? (
-					<p className="text-status-destructive text-xs">{error}</p>
-				) : null}
+				{error ? <ErrorLine message={error} /> : null}
 				<div className="grid gap-3 sm:grid-cols-2">
-					<div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+					<div className="flex items-center justify-between gap-3">
 						<div>
 							<Label htmlFor="rules-enabled">Enable rules</Label>
 							<p className="text-muted-foreground text-xs">
@@ -238,7 +254,7 @@ export function RulesAgentEditPanel({
 							onCheckedChange={(value) => update({ enabled: value === true })}
 						/>
 					</div>
-					<div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+					<div className="flex items-center justify-between gap-3">
 						<div>
 							<Label htmlFor="rules-auto-inject">Auto-injected context</Label>
 							<p className="text-muted-foreground text-xs">
@@ -258,12 +274,10 @@ export function RulesAgentEditPanel({
 				<div className="grid gap-3 sm:grid-cols-2">
 					<div className="flex flex-col gap-1">
 						<Label htmlFor="rules-apply-mode">Apply mode</Label>
-						<Select
+						<Select<RuleApplyMode>
 							disabled={locked}
 							items={APPLY_MODE_ITEMS}
-							onValueChange={(value) =>
-								update({ applyMode: (value ?? "auto") as RuleApplyMode })
-							}
+							onValueChange={(value) => update({ applyMode: value ?? "auto" })}
 							value={config.applyMode}
 						>
 							<SelectTrigger id="rules-apply-mode">
@@ -300,7 +314,7 @@ export function RulesAgentEditPanel({
 						</p>
 					</div>
 				</div>
-				<div className="flex flex-col gap-2 border-t pt-4">
+				<div className="flex flex-col gap-2 pt-4">
 					<div className="flex items-center justify-between">
 						<div>
 							<p className="font-medium text-sm">Agent base rules</p>
@@ -327,12 +341,12 @@ export function RulesAgentEditPanel({
 					) : null}
 					{config.rules.map((rule) => (
 						<div
-							className="flex flex-col gap-2 rounded-md border p-3"
+							className="flex flex-col gap-2 rounded-lg bg-muted/50 p-3"
 							key={rule.id}
 						>
 							<div className="flex items-center gap-2">
 								<Checkbox
-									aria-label={`Enable rule ${rule.id}`}
+									aria-label={tl("Enable rule {id}", { id: rule.id })}
 									checked={rule.enabled}
 									disabled={locked}
 									onCheckedChange={(value) =>
@@ -363,15 +377,15 @@ export function RulesAgentEditPanel({
 								</Button>
 							</div>
 							<div className="flex items-center gap-2">
-								<Label className="text-xs" htmlFor={`rule-mode-${rule.id}`}>
+								<Label htmlFor={`rule-mode-${rule.id}`} size="compact">
 									Mode
 								</Label>
-								<Select
+								<Select<RuleApplyMode>
 									disabled={locked}
 									items={APPLY_MODE_ITEMS}
 									onValueChange={(value) =>
 										updateRule(rule.id, {
-											mode: (value ?? "auto") as RuleApplyMode,
+											mode: value ?? "auto",
 										})
 									}
 									value={rule.mode}
@@ -394,7 +408,7 @@ export function RulesAgentEditPanel({
 						</div>
 					))}
 				</div>
-				<div className="border-t pt-4">
+				<div className="pt-4">
 					<ProjectRules cwd={cwd} rules={projectRules} />
 				</div>
 				{loading ? (

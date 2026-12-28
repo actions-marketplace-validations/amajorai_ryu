@@ -9,14 +9,14 @@ import type { ContextUsage } from "../context-usage.tsx";
 import type { ComposerMenuGroup, ComposerMenuItem } from "./composer-menu.tsx";
 import { ContextMeter } from "./context-meter.tsx";
 import {
+	type ComposerDraftMenu,
 	type DoubleCheckControls,
 	type GhostControls,
 	type GoalControls,
 	GoalPlusButton,
-	type MediaGenControls,
 	type PluginComposerControlRow,
 } from "./goal-plus-button.tsx";
-import { SendButton } from "./send-button.tsx";
+import { SendButton, VoiceCallButton } from "./send-button.tsx";
 import { VoiceInputButton } from "./voice-input-button.tsx";
 
 export interface ComposerToolbarProps {
@@ -48,6 +48,8 @@ export interface ComposerToolbarProps {
 	 * `goalControls`, the "+" dropdown gains a "Double-check" toggle row.
 	 */
 	doubleCheckControls?: DoubleCheckControls;
+	/** "Save draft" and the saved drafts, offered in the "+" dropdown. */
+	drafts?: ComposerDraftMenu;
 
 	/**
 	 * Temporary-chat (`ghost`) affordance. When provided, the "+" dropdown gains a
@@ -81,6 +83,14 @@ export interface ComposerToolbarProps {
 
 	/** Content rendered on the left, next to the attachment button. */
 	leftActions?: React.ReactNode;
+	/**
+	 * Live-call controls. When set, the row collapses to a single line of "+",
+	 * the call (`center`), and these controls; host left/right actions, voice
+	 * input, and Send are hidden because the call owns the composer. The "+"
+	 * menu also drops its image/video generation and @ directory rows, which
+	 * would read or rewrite the hidden draft.
+	 */
+	liveCallActions?: React.ReactNode;
 	/** Whether the shared-layout morph is enabled for this toolbar. */
 	motionEnabled?: boolean;
 	onAttach?: () => void;
@@ -109,9 +119,9 @@ export interface ComposerToolbarProps {
 	voiceDisabled?: boolean;
 
 	/**
-	 * Live voice-mode (realtime conversation) entry. When provided, the trailing
-	 * button's empty state becomes the voice-mode waveform, and STT dictation
-	 * (`hasVoice`) relocates to its own small mic button in this row.
+	 * Live voice-mode (realtime conversation) entry. When provided, a quiet call
+	 * button sits beside the mic, STT dictation (`hasVoice`) has its own small mic
+	 * button in this row, and Send keeps the trailing slot.
 	 */
 	voiceMode?: { disabled?: boolean; onStart: () => void };
 }
@@ -131,7 +141,7 @@ function buildMediaGen(
 	onGenerate: (() => void) | undefined,
 	generating: boolean | undefined,
 	disabled: boolean
-): MediaGenControls | undefined {
+) {
 	if (!(enabled && onGenerate)) {
 		return undefined;
 	}
@@ -139,13 +149,19 @@ function buildMediaGen(
 }
 
 /**
- * Resolve the "+" dropdown's media-generation rows and whether the menu should
- * render at all. Kept out of the component body so its boolean chains don't
- * inflate the toolbar's cognitive complexity.
+ * Resolve the "+" dropdown's media-generation and directory rows and whether the
+ * menu should render at all. Kept out of the component body so its boolean
+ * chains don't inflate the toolbar's cognitive complexity.
+ *
+ * A live call hides the typed draft (it comes back when the call ends), so the
+ * rows that read or rewrite that draft — image/video generation and the @
+ * directory — are withheld while the call owns the composer; attach, sketch,
+ * goal, and plugin rows stay.
  */
-function resolvePlusMenu(
+export function resolvePlusMenu(
 	p: Pick<
 		ComposerToolbarProps,
+		| "directoryGroups"
 		| "disabled"
 		| "isStreaming"
 		| "hasInput"
@@ -160,30 +176,33 @@ function resolvePlusMenu(
 		| "isGeneratingVideo"
 		| "showAttach"
 		| "onSketch"
-	>
-): {
-	imageGen: MediaGenControls | undefined;
-	videoGen: MediaGenControls | undefined;
-	showPlusMenu: boolean;
-} {
-	// Disable a gen row while a run is streaming or the composer is empty —
-	// there'd be no prompt to generate from.
-	const genDisabled = Boolean(p.disabled) || p.isStreaming || !p.hasInput;
+		| "drafts"
+	> & { inLiveCall?: boolean }
+) {
+	// A gen row generates from the composer text, so it is hidden while the
+	// composer is empty (there is no prompt yet) and disabled while a run streams.
+	const genDisabled = Boolean(p.disabled) || p.isStreaming;
+	const genAvailable = !p.inLiveCall && p.hasInput;
 	const imageGen = buildMediaGen(
-		p.hasImageGen,
+		genAvailable ? p.hasImageGen : false,
 		p.onGenerateImage,
 		p.isGeneratingImage,
 		genDisabled
 	);
 	const videoGen = buildMediaGen(
-		p.hasVideoGen,
+		genAvailable ? p.hasVideoGen : false,
 		p.onGenerateVideo,
 		p.isGeneratingVideo,
 		genDisabled
 	);
+	const directoryGroups = p.inLiveCall ? undefined : p.directoryGroups;
 	return {
+		directoryGroups,
 		imageGen,
 		videoGen,
+		showDirectory: Boolean(
+			directoryGroups?.some((group) => group.items.length > 0)
+		),
 		// Attach alone is enough to open the menu. Gating the dropdown on the
 		// *optional* rows made the "+" mean two different things depending on the
 		// surface: a dropdown on the chat page (goal/ghost/plugins/gen wired) but a
@@ -195,6 +214,7 @@ function resolvePlusMenu(
 				p.goalControls ||
 				p.ghostControls ||
 				p.pluginControls?.length ||
+				p.drafts ||
 				imageGen ||
 				videoGen
 		),
@@ -217,6 +237,7 @@ export function ComposerToolbar({
 	doubleCheckControls,
 	pluginControls,
 	leftActions,
+	liveCallActions,
 	rightActions,
 	hasVoice,
 	isRecording,
@@ -232,6 +253,7 @@ export function ComposerToolbar({
 	onGenerateVideo,
 	directoryGroups,
 	directoryQuery,
+	drafts,
 	onDirectorySelect,
 	onExpand,
 	onMenuOpenChange,
@@ -243,7 +265,7 @@ export function ComposerToolbar({
 	contextMeter,
 	contextMeterOnOpen,
 	voiceMode,
-	compact = false,
+	compact: compactLayout = false,
 	center,
 	motionEnabled = true,
 	transition,
@@ -251,7 +273,9 @@ export function ComposerToolbar({
 	// The primary action always reflects what the user can do next: a typed
 	// message sends (and the host queues it when a turn is active), while Stop
 	// appears only for an active turn with an empty composer. The idle empty state
-	// is voice mode through SendButton's `voiceMode` prop.
+	// is a dimmed Send (or STT dictation when the host has no voice mode).
+	const inLiveCall = liveCallActions !== undefined;
+	const compact = compactLayout || inLiveCall;
 	let sendState: "idle" | "typing" | "streaming" = "idle";
 	if (hasInput && !disabled) {
 		sendState = "typing";
@@ -261,13 +285,22 @@ export function ComposerToolbar({
 
 	// Media generation lives in the "+" dropdown (alongside Goal / Double-check),
 	// not as standalone buttons. The rows + visibility are resolved in a helper to
-	// keep this component's complexity in check.
-	const { imageGen, videoGen, showPlusMenu } = resolvePlusMenu({
+	// keep this component's complexity in check (including what a live call
+	// withholds).
+	const {
+		directoryGroups: menuDirectoryGroups,
+		imageGen,
+		videoGen,
+		showDirectory,
+		showPlusMenu,
+	} = resolvePlusMenu({
+		directoryGroups,
 		disabled,
 		isStreaming,
 		hasInput,
 		goalControls,
 		ghostControls,
+		inLiveCall,
 		pluginControls,
 		hasImageGen,
 		onGenerateImage,
@@ -277,10 +310,8 @@ export function ComposerToolbar({
 		isGeneratingVideo,
 		showAttach,
 		onSketch,
+		drafts,
 	});
-	const showDirectory = Boolean(
-		directoryGroups?.some((group) => group.items.length > 0)
-	);
 
 	const leftCluster = (
 		<motion.div
@@ -294,10 +325,11 @@ export function ComposerToolbar({
 		>
 			{(showPlusMenu || showDirectory) && (
 				<GoalPlusButton
-					directoryGroups={directoryGroups}
+					directoryGroups={menuDirectoryGroups}
 					directoryQuery={directoryQuery}
 					disabled={disabled}
 					doubleCheck={doubleCheckControls}
+					drafts={inLiveCall ? undefined : drafts}
 					ghost={ghostControls}
 					goal={goalControls}
 					imageGen={imageGen}
@@ -309,11 +341,20 @@ export function ComposerToolbar({
 					videoGen={videoGen}
 				/>
 			)}
-			{leftActions}
+			{inLiveCall ? null : leftActions}
 		</motion.div>
 	);
 
-	const rightCluster = (
+	const rightCluster = inLiveCall ? (
+		<motion.div
+			className="col-start-3 row-start-1 flex shrink-0 items-center gap-1"
+			data-slot="composer-live-call-actions"
+			layout={motionEnabled ? "position" : false}
+			transition={transition}
+		>
+			{liveCallActions}
+		</motion.div>
+	) : (
 		<motion.div
 			className={
 				compact
@@ -332,14 +373,14 @@ export function ComposerToolbar({
 			{rightActions}
 			{onExpand && (
 				<Button
+					appearance="composer-icon"
 					aria-label="Expand composer"
-					className="size-8 text-muted-foreground hover:text-foreground"
 					disabled={disabled}
 					onClick={onExpand}
-					size="icon"
+					size="icon-sm"
 					title="Expand composer"
 					type="button"
-					variant="ghost"
+					variant="ghost-muted"
 				>
 					<HugeiconsIcon className="size-4" icon={ExpandIcon} />
 				</Button>
@@ -348,7 +389,9 @@ export function ComposerToolbar({
 			    textarea (see input-bar). Here we only surface the transcribing
 			    spinner-wave, so the two waveforms never render at once. */}
 			{hasVoice && isTranscribing && (
-				<Wave aria-label="Transcribing" className="h-4 w-7 text-primary" />
+				<span className="inline-flex h-4 w-8 text-muted-foreground">
+					<Wave aria-label="Transcribing" className="h-4 w-8" />
+				</span>
 			)}
 			{/* A right-side attach button used to live here, guarded on `!goalControls`
 			    — one of several menu triggers, so it could render alongside the "+"
@@ -371,8 +414,16 @@ export function ComposerToolbar({
 						onStop={onStopVoice}
 					/>
 				)}
-			{/* Trailing action: Send whenever text is present, Stop only for an
-			    active turn with an empty composer, otherwise live voice mode (or STT). */}
+			{/* Live voice mode is its own quiet button beside the mic; it never
+			    takes the send slot, so Send is always in the same place. */}
+			{voiceMode && !isStreaming ? (
+				<VoiceCallButton
+					disabled={voiceMode.disabled}
+					onStart={voiceMode.onStart}
+				/>
+			) : null}
+			{/* Trailing action: Send (dimmed when empty), Stop for an active turn
+			    with an empty composer, or STT dictation when there is no voice mode. */}
 			<SendButton
 				onClick={() => {
 					if (hasInput) {
@@ -393,7 +444,6 @@ export function ComposerToolbar({
 							}
 						: undefined
 				}
-				voiceMode={voiceMode}
 			/>
 		</motion.div>
 	);
@@ -403,7 +453,7 @@ export function ComposerToolbar({
 			className={
 				compact
 					? "contents"
-					: "order-2 flex items-center justify-between gap-2 px-2 pt-0.5 pb-2"
+					: "order-2 flex items-center justify-between gap-2 px-3 pt-1 pb-3"
 			}
 		>
 			{leftCluster}
@@ -415,7 +465,7 @@ export function ComposerToolbar({
 		<motion.div
 			className={
 				compact
-					? "grid min-h-12 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2.5"
+					? "grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"
 					: "flex flex-col gap-0"
 			}
 			data-composer-layout={compact ? "compact" : "full"}

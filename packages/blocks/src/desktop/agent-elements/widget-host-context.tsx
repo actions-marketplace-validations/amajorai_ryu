@@ -1,10 +1,11 @@
+import type { RpcJsonResponse, RyuJsonValue } from "@ryu/app-host/rpc";
 import { createContext, useContext } from "react";
 import type { WidgetRendererComponent } from "./types.ts";
 
 /**
  * Privileged host operations a mounted app widget can invoke. Implemented by
  * apps/desktop (which holds the Core node token); the sandboxed iframe never
- * calls these directly — the host bridges its postMessage RPC to them. All three
+ * calls these directly, the host bridges its postMessage RPC to them. All three
  * are governed server-side (provenance gate -> Gateway), so `serverId`/`instanceId`
  * are host-pinned, never frame-supplied.
  */
@@ -12,7 +13,7 @@ import type { WidgetRendererComponent } from "./types.ts";
  *  `apps/desktop` `WidgetCallToolResult`; blocks cannot import from the app). */
 export interface WidgetCallToolResult {
 	ok: boolean;
-	output: unknown;
+	output: RyuJsonValue;
 }
 
 export interface WidgetHostServices {
@@ -22,10 +23,15 @@ export interface WidgetHostServices {
 		serverId: string;
 		toolCallId: string;
 		name: string;
-		args: unknown;
+		args: RpcJsonResponse;
 	}): Promise<WidgetCallToolResult>;
+	clearModelContext?(owner: string): void;
+	fileAccess?: import("@ryu/app-host/opened-file").OpenedFileAccess;
+	getModelContext?(
+		owner: string
+	): import("@ryu/app-host/model-context").ModelContextState | null;
 	/** Inject a follow-up user turn on the owning conversation ->
-	 *  `POST /api/widgets/follow-up` (governed, R4) — not the raw chat transport. */
+	 *  `POST /api/widgets/follow-up` (governed, R4), not the raw chat transport. */
 	sendFollowUpMessage(args: {
 		instanceId: string;
 		toolCallId: string;
@@ -35,16 +41,22 @@ export interface WidgetHostServices {
 	setWidgetState(args: {
 		instanceId: string;
 		toolCallId: string;
-		state: unknown;
+		state: RpcJsonResponse;
 	}): Promise<void>;
+	updateModelContext?(args: {
+		owner: string;
+		input: import("@ryu/app-host/model-context").ModelContextInput;
+	}): Promise<import("@ryu/app-host/model-context").ModelContextState>;
 }
 
 /**
  * The two host-environment facts {@link AppWidget} cannot derive itself. Both
- * differ per shell — Tauri vs Electron — which is why the renderer takes them
+ * differ per shell (Tauri vs Electron) which is why the renderer takes them
  * through the context instead of importing an app module.
  */
 export interface WidgetHostEnv {
+	appPath?: string;
+	appTitle?: string;
 	/**
 	 * Open an http(s) URL in the user's real browser (the rpc gate has already
 	 * vetted the scheme). NEVER inside the sandboxed frame.

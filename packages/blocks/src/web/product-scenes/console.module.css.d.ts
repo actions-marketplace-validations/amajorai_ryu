@@ -1,0 +1,25 @@
+declare const styles: {
+	readonly approved: string;
+	readonly ask: string;
+	readonly early: string;
+	readonly entry: string;
+	readonly gate: string;
+	readonly incoming: string;
+	readonly late: string;
+	readonly list: string;
+	readonly lit: string;
+	readonly outgoing: string;
+	readonly panel: string;
+	readonly pending: string;
+	readonly queued: string;
+	readonly researchDone: string;
+	readonly ring: string;
+	readonly root: string;
+	readonly supportDone: string;
+	readonly supportStep: string;
+	readonly tag: string;
+	readonly track: string;
+	readonly triageA: string;
+	readonly triageB: string;
+};
+export default styles;

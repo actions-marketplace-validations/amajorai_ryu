@@ -10,7 +10,7 @@
 // There is no uncontrolled mode and no internal "start the upload" timer. The
 // component renders `items` and reports intent (`onFilesAdded`, `onRetry`,
 // `onRemove`); whoever owns the transfer owns the state. That split is what keeps
-// {@link FileUploadItem.progress} honest — a component that drove its own progress
+// {@link FileUploadItem.progress} honest, a component that drove its own progress
 // could only do it with a timer, and a timer-driven bar is a picture of an upload
 // rather than a report on one.
 //
@@ -29,8 +29,22 @@ import {
 	Upload04Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { activeLocale } from "@ryu/i18n/core";
+import { formatByteSize } from "@ryu/i18n/format-intl";
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { cn } from "@ryu/ui/lib/utils.ts";
-import { type DragEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	type DragEvent,
+	type ReactNode,
+	useId,
+	useRef,
+	useState,
+} from "react";
+
+interface UploadProgressStyle extends CSSProperties {
+	"--upload-progress": string;
+}
 
 /** Where a queued file has got to. `pending` is queued-but-not-started. */
 export type FileUploadStatus = "error" | "pending" | "success" | "uploading";
@@ -41,11 +55,13 @@ export interface FileUploadItem {
 	error?: string;
 	id: string;
 	name: string;
-	/** A secondary line under the name — used for an outcome the status alone
+	/** A secondary line under the name, used for an outcome the status alone
 	 *  cannot express (e.g. "stored, but nothing here can read this format"). */
 	note?: ReactNode;
 	/** `0`–`1`, or `null` for "in flight, fraction unknown" (indeterminate). */
 	progress?: number | null;
+	/** Whether an error can be retried unchanged. Omitted keeps Retry available. */
+	retryable?: boolean;
 	/** Bytes. Omitted renders no size. */
 	size?: number;
 	status: FileUploadStatus;
@@ -54,19 +70,12 @@ export interface FileUploadItem {
 /** Byte counts as a person reads them. Binary units, one decimal only where it
  *  carries information. */
 function formatSize(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes <= 0) {
-		return "0 B";
-	}
-	const units = ["B", "KB", "MB", "GB"];
-	let value = bytes;
-	let unit = 0;
-	while (value >= 1024 && unit < units.length - 1) {
-		value /= 1024;
-		unit += 1;
-	}
-	const rounded =
-		value >= 10 || Number.isInteger(value) ? Math.round(value) : value;
-	return `${Number(rounded.toFixed(1))} ${units[unit]}`;
+	const count = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+	return formatByteSize(count, activeLocale(), {
+		fractionDigits: (value) => (value >= 10 || Number.isInteger(value) ? 0 : 1),
+		maxUnit: "gigabyte",
+		trimZeros: true,
+	});
 }
 
 function StatusIcon({ status }: { status: FileUploadStatus }) {
@@ -100,15 +109,19 @@ function FileUploadRow({
 	onRemove?: (item: FileUploadItem) => void;
 	onRetry?: (item: FileUploadItem) => void;
 }) {
+	const tl = useLiteralMessages();
 	const inFlight = item.status === "uploading";
 	// Base UI reads `null` as indeterminate, which is exactly the distinction
-	// `progress: null` carries — so it maps straight through rather than being
+	// `progress: null` carries, so it maps straight through rather than being
 	// flattened to a 0 that would render as a stalled bar.
 	const value =
 		item.progress === null || item.progress === undefined
 			? null
 			: Math.round(item.progress * 100);
 
+	const progressStyle: UploadProgressStyle = {
+		"--upload-progress": `${value}%`,
+	};
 	return (
 		<li
 			className="flex items-center gap-3 rounded-xl border border-border bg-card px-3 py-2"
@@ -130,7 +143,7 @@ function FileUploadRow({
 					// `Progress.Root` stays for the ARIA (`progressbar`, `aria-valuenow`,
 					// and `aria-valuenow` correctly ABSENT when indeterminate), but the
 					// fill is rendered by hand, because Base UI draws an indeterminate
-					// indicator at FULL width — a bar that reads as "finished" on a file
+					// indicator at FULL width, a bar that reads as "finished" on a file
 					// that has not started. Unknown progress gets the design system's
 					// sweeping band instead (same treatment as `TrayProgressLine`), which
 					// is the one shape that cannot be mistaken for a percentage.
@@ -140,8 +153,8 @@ function FileUploadRow({
 								<span aria-hidden="true" className="t-progress-marquee" />
 							) : (
 								<div
-									className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out motion-reduce:transition-none"
-									style={{ width: `${value}%` }}
+									className="h-full w-(--upload-progress) rounded-full bg-primary transition-[width] duration-300 ease-out motion-reduce:transition-none"
+									style={progressStyle}
 								/>
 							)}
 						</Progress.Track>
@@ -154,9 +167,9 @@ function FileUploadRow({
 					<span className="text-muted-foreground text-xs">{item.note}</span>
 				) : null}
 			</div>
-			{item.status === "error" && onRetry ? (
+			{item.status === "error" && item.retryable !== false && onRetry ? (
 				<button
-					aria-label={`Retry ${item.name}`}
+					aria-label={tl("Retry {name}", { name: item.name })}
 					className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground motion-reduce:transition-none"
 					onClick={() => onRetry(item)}
 					type="button"
@@ -166,7 +179,7 @@ function FileUploadRow({
 			) : null}
 			{onRemove ? (
 				<button
-					aria-label={`Remove ${item.name}`}
+					aria-label={tl("Remove {name}", { name: item.name })}
 					className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground motion-reduce:transition-none"
 					// Removing mid-flight would leave the transfer running with nothing
 					// rendering it, so the row keeps its file until the owner settles it.
@@ -251,7 +264,12 @@ export function FileUpload({
 				// zone, which would flicker the highlight off and on across the icon and
 				// the two lines of copy. Only a leave that actually exits the zone counts.
 				onDragLeave={(e) => {
-					if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+					if (
+						!(
+							e.relatedTarget instanceof Node &&
+							e.currentTarget.contains(e.relatedTarget)
+						)
+					) {
 						setDragging(false);
 					}
 				}}
@@ -289,7 +307,7 @@ export function FileUpload({
 						e.target.value = "";
 					}}
 					// The zone's own `onClick` opens this input by calling `.click()` on
-					// it — and that synthetic click BUBBLES back to the zone, which would
+					// it, and that synthetic click BUBBLES back to the zone, which would
 					// open it again, forever. The input is a child of its own trigger, so
 					// the recursion is structural; this is the stop.
 					onClick={(e) => e.stopPropagation()}

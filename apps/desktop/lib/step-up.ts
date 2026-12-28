@@ -1,5 +1,5 @@
 import { createStepUpClient } from "@ryu/step-up";
-import { BACKEND_URL, TOKEN_KEY } from "./auth-client.ts";
+import { BACKEND_URL, getActiveToken } from "@/lib/auth-client.ts";
 
 /**
  * The desktop app's step-up client.
@@ -9,13 +9,13 @@ import { BACKEND_URL, TOKEN_KEY } from "./auth-client.ts";
  * read at call time rather than captured once, so switching accounts mid-session
  * points the prompt at the account actually acting.
  *
- * The protocol itself is shared with the website and the mobile app — see
+ * The protocol itself is shared with the website and the mobile app, see
  * `@ryu/step-up`.
  */
 export const stepUpClient = createStepUpClient({
 	baseUrl: BACKEND_URL,
 	headers: (): Record<string, string> => {
-		const token = localStorage.getItem(TOKEN_KEY);
+		const token = getActiveToken();
 		return token ? { Authorization: `Bearer ${token}` } : {};
 	},
 });

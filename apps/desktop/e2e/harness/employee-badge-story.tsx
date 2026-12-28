@@ -1,4 +1,4 @@
-// Standalone browser story for the REAL EmployeeBadge — the agent-as-employee
+// Standalone browser story for the REAL EmployeeBadge, the agent-as-employee
 // card on the desktop Agents page, now built on the same `PassCardShell` as the
 // waitlist pass. Rendered in both themes because the shell's metal ring and
 // dither backdrop are tuned per scheme.
@@ -33,7 +33,7 @@ function Column({ dark, label }: { dark: boolean; label: string }) {
 	);
 }
 
-createRoot(document.getElementById("root") as HTMLElement).render(
+createRoot(document.getElementById("root")!).render(
 	<div className="flex min-h-screen">
 		<Column dark={false} label="Light" />
 		<Column dark label="Dark" />

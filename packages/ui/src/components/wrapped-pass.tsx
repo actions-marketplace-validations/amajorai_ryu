@@ -1,14 +1,22 @@
 "use client";
 
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { formatCount } from "@ryu/ui/lib/number-format.ts";
+import { memberPassName } from "@ryu/ui/lib/pass-share.ts";
+import { USAGE_STREAK_HINT } from "@ryu/ui/lib/usage-streak.ts";
+import { useFormatLocale } from "../hooks/use-format-locale.ts";
 
 import { EntityAvatar } from "./entity-avatar.tsx";
 import { Logo } from "./logo.tsx";
 import { PassCardShell, type PassEdge } from "./pass-card-shell.tsx";
+import {
+	formatPassDays,
+	formatPassDecimalHours,
+} from "./pass-studio/labels.ts";
 import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
 
 /**
- * The WRAPPED pass — the fourth face of the pass family (`waitlist-pass` was
+ * The WRAPPED pass: the fourth face of the pass family (`waitlist-pass` was
  * the first, `tier-pass` the second, `referral-pass` the third), built on the
  * same `PassCardShell`: the laminated, two-sided, metal-ringed object that
  * turns, tilts, floats and can be dragged by hand.
@@ -18,7 +26,7 @@ import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
  * club, pressed into service for the annual snapshot. The hero is the member's
  * own name (the thing that makes the card theirs), the warp backdrop is seeded
  * off it so no two people get the same card, and the footer carries the four
- * numbers worth bragging about — tokens, agent hours, best streak, top model.
+ * numbers worth bragging about, tokens, agent hours, best streak, top model.
  *
  * Presentational and side-effect free, like the other three faces: it takes the
  * already-resolved stats and renders them. All colour comes from design tokens
@@ -26,7 +34,7 @@ import { AutoFitText, FIT_STEP_PX } from "./waitlist-pass.tsx";
  */
 
 /**
- * The name line's type ramp. Same ceiling and floor as the waitlist pass — a
+ * The name line's type ramp. Same ceiling and floor as the waitlist pass, a
  * name is never ours to truncate, and the family's hero line is 48px.
  */
 export const WRAPPED_NAME_MAX_PX = 48;
@@ -45,7 +53,7 @@ export const WRAPPED_META_PX = 12;
 export const WRAPPED_FIT_STEP_PX = FIT_STEP_PX;
 
 /** The year printed in the header kicker. Baked in, like the pass family's
- * serials — a Wrapped card is a record of a specific year. */
+ * serials, a Wrapped card is a record of a specific year. */
 export const WRAPPED_YEAR = 2026;
 
 export interface WrappedPassProps {
@@ -63,13 +71,13 @@ export interface WrappedPassProps {
 	/**
 	 * Which tuning of the metal ring to paint. `"auto"` follows
 	 * `prefers-color-scheme`, which is wrong wherever the app has a manual theme
-	 * toggle that can disagree with the OS — callers pass their resolved theme.
+	 * toggle that can disagree with the OS, callers pass their resolved theme.
 	 */
 	metalTheme?: "auto" | "dark" | "light";
-	/** Display name — the hero of the card. */
+	/** Display name: the hero of the card. */
 	name?: string | null;
 	/**
-	 * Kill the card's self-motion — the idle turn, the float, and
+	 * Kill the card's self-motion, the idle turn, the float, and
 	 * drag-to-rotate. Needed anywhere another gesture reads the same pointer.
 	 */
 	still?: boolean;
@@ -85,19 +93,23 @@ export interface WrappedPassProps {
  * One labelled fact in the footer: value above its label, the same treatment
  * the referral and tier cards give their stats.
  */
-function WrappedStat({ label, value }: { label: string; value: string }) {
+function WrappedStat({
+	hint,
+	label,
+	value,
+}: {
+	/** Plain-text explanation, shown as the native hover title. The pass tilts
+	 *  and drags, so a floating tooltip popup would fight the gesture. */
+	hint?: string;
+	label: string;
+	value: string;
+}) {
 	return (
-		<div className="flex min-w-0 flex-col">
-			<span
-				className="truncate font-medium font-mono tabular-nums leading-none"
-				style={{ fontSize: `${WRAPPED_STAT_VALUE_PX}px` }}
-			>
+		<div className="flex min-w-0 flex-col" title={hint}>
+			<span className="truncate font-medium font-mono text-[20px] tabular-nums leading-none">
 				{value}
 			</span>
-			<span
-				className="truncate text-muted-foreground"
-				style={{ fontSize: `${WRAPPED_META_PX}px` }}
-			>
+			<span className="truncate text-[12px] text-muted-foreground">
 				{label}
 			</span>
 		</div>
@@ -118,10 +130,12 @@ export function WrappedPass({
 	topModel,
 	still = false,
 }: WrappedPassProps) {
+	const tl = useLiteralMessages();
+	const formatLocale = useFormatLocale();
 	// Seeded off the NAME so the card is the member's own colour and two people
 	// never hold the same one. Falls back to a stable literal rather than a fresh
 	// value per render, which would rehash the backdrop on every paint for nothing.
-	const displayName = name?.trim() || "A Ryu Developer";
+	const displayName = memberPassName(name);
 	const seed = displayName;
 
 	return (
@@ -134,7 +148,7 @@ export function WrappedPass({
 			// Left at its default of on, unlike the waitlist pass. That card
 			// withholds the chrome edge until a handle is claimed, because there
 			// the ring is what the reserve step pays out; a Wrapped card has
-			// nothing left to earn — it is the finished object being shared.
+			// nothing left to earn, it is the finished object being shared.
 			still={still}
 		>
 			<div className="relative flex min-h-[27rem] w-full flex-1 flex-col gap-6 p-7">
@@ -147,8 +161,8 @@ export function WrappedPass({
 						<Logo size="20px" variant="outline" />
 						<span className="font-medium text-sm">Ryu</span>
 					</span>
-					<span className="text-[11px] text-muted-foreground uppercase tracking-widest">
-						Wrapped · {WRAPPED_YEAR}
+					<span className="type-caption text-muted-foreground uppercase tracking-widest">
+						{tl("Wrapped · {year}", { year: String(WRAPPED_YEAR) })}
 					</span>
 				</div>
 
@@ -175,7 +189,7 @@ export function WrappedPass({
 					>
 						{displayName}
 					</AutoFitText>
-					{/* The level and current streak — the two live facts, like the
+					{/* The level and current streak, the two live facts, like the
 					    header of the settings stats tab. The LONGEST streak sits in
 					    the footer instead, so nothing is printed twice. */}
 					<AutoFitText
@@ -184,7 +198,10 @@ export function WrappedPass({
 						minPx={WRAPPED_SUB_MIN_PX}
 						stepPx={WRAPPED_FIT_STEP_PX}
 					>
-						{`Level ${level} · ${streakCurrent}-day streak`}
+						{tl("Level {level} · {streakDays}-day streak", {
+							level: String(level),
+							streakDays: String(streakCurrent),
+						})}
 					</AutoFitText>
 				</div>
 
@@ -192,12 +209,19 @@ export function WrappedPass({
 				    hidden, exactly as the referral pass prints "0 joined": it is
 				    the honest starting state. */}
 				<div className="grid grid-cols-2 gap-3">
-					<WrappedStat label="Tokens" value={formatCount(totalTokens) ?? "—"} />
+					<WrappedStat
+						label="Tokens"
+						value={formatCount(totalTokens, formatLocale) ?? "—"}
+					/>
 					<WrappedStat
 						label="Agent hours"
-						value={`${agentHours.toFixed(1)}h`}
+						value={formatPassDecimalHours(agentHours, formatLocale)}
 					/>
-					<WrappedStat label="Best streak" value={`${streakLongest}d`} />
+					<WrappedStat
+						hint={USAGE_STREAK_HINT}
+						label="Best streak"
+						value={formatPassDays(streakLongest, formatLocale)}
+					/>
 					<WrappedStat label="Top model" value={topModel?.trim() || "Ryu"} />
 				</div>
 			</div>

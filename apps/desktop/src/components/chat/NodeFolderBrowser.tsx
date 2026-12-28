@@ -14,25 +14,24 @@
 // Core resolves into drives); other nodes start at the home directory. Both
 // roots open expanded so the tree shows folders immediately.
 
-import { ArrowRight01Icon, Folder03Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import { Button } from "@ryu/ui/components/button";
+import { useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Command,
 	CommandDialog,
 	CommandEmpty,
 	CommandGroup,
 	CommandInput,
-	CommandItem,
 	CommandList,
 	CommandSeparator,
-} from "@ryu/ui/components/command";
-import { Spinner } from "@ryu/ui/components/spinner";
-import { cn } from "@ryu/ui/lib/utils";
+} from "@ryu/ui/components/command.tsx";
+import { SkeletonRows } from "@ryu/ui/components/skeleton.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
+
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import type { ApiTarget } from "@/src/lib/api/client.ts";
 import { type DirectoryEntry, listDirectory } from "@/src/lib/api/workspace.ts";
+import { FolderRow } from "./NodeFolderBrowser-folder-row.tsx";
 
 interface NodeFolderBrowserProps {
 	/** Called when the command dialog requests to open/close. */
@@ -46,97 +45,6 @@ interface NodeFolderBrowserProps {
 // The Windows "This PC" sentinel Core resolves into a drive listing (git.rs).
 const THIS_PC = "::this-pc";
 
-/** One folder row plus (when expanded) its lazily-loaded sub-folders. Every node
- *  is a directory, so every row is expandable. */
-function FolderRow({
-	node,
-	depth,
-	expanded,
-	childrenByPath,
-	loadingPaths,
-	selected,
-	onToggle,
-	onSelect,
-}: {
-	node: DirectoryEntry;
-	depth: number;
-	expanded: ReadonlySet<string>;
-	childrenByPath: ReadonlyMap<string, DirectoryEntry[]>;
-	loadingPaths: ReadonlySet<string>;
-	selected: string | null;
-	onToggle: (path: string) => void;
-	onSelect: (path: string) => void;
-}) {
-	const isOpen = expanded.has(node.path);
-	const isSelected = node.path === selected;
-	const children = childrenByPath.get(node.path);
-	const isLoading = loadingPaths.has(node.path);
-
-	return (
-		<>
-			<CommandItem
-				className={cn("pr-2", isSelected && "bg-accent text-foreground")}
-				data-checked={isSelected}
-				onSelect={() => {
-					onSelect(node.path);
-					onToggle(node.path);
-				}}
-				style={{ paddingLeft: `${depth * 16 + 8}px` }}
-				value={node.path}
-			>
-				<HugeiconsIcon
-					className={cn(
-						"size-3.5 shrink-0 text-foreground/40 transition-transform",
-						isOpen && "rotate-90"
-					)}
-					icon={ArrowRight01Icon}
-				/>
-				<HugeiconsIcon
-					className="size-4 shrink-0 text-foreground/40"
-					icon={Folder03Icon}
-				/>
-				<span className="min-w-0 flex-1 truncate text-foreground/80">
-					{node.name}
-				</span>
-			</CommandItem>
-
-			{isOpen && (
-				<>
-					{isLoading && (
-						<p
-							className="py-1 text-[11px] text-muted-foreground"
-							style={{ paddingLeft: `${(depth + 1) * 16 + 24}px` }}
-						>
-							Loading…
-						</p>
-					)}
-					{!isLoading && children?.length === 0 && (
-						<p
-							className="py-1 text-[11px] text-muted-foreground"
-							style={{ paddingLeft: `${(depth + 1) * 16 + 24}px` }}
-						>
-							No sub-folders.
-						</p>
-					)}
-					{children?.map((child) => (
-						<FolderRow
-							childrenByPath={childrenByPath}
-							depth={depth + 1}
-							expanded={expanded}
-							key={child.path}
-							loadingPaths={loadingPaths}
-							node={child}
-							onSelect={onSelect}
-							onToggle={onToggle}
-							selected={selected}
-						/>
-					))}
-				</>
-			)}
-		</>
-	);
-}
-
 /**
  * A command dialog that browses the active node's filesystem as a lazy,
  * expandable tree and confirms a folder. Errors from the node (404/403) surface
@@ -148,6 +56,7 @@ export function NodeFolderBrowser({
 	onSelect,
 }: NodeFolderBrowserProps) {
 	const activeNode = useActiveNode();
+	const tl = useLiteralMessages();
 	const nodeUrl = activeNode.url;
 	const nodeToken = activeNode.token ?? null;
 	const nodeUserJwt = activeNode.userJwt ?? null;
@@ -169,26 +78,46 @@ export function NodeFolderBrowser({
 	// Monotonic id so out-of-order list responses (debounced typing, node
 	// switches) can't clobber a newer one. Any list bumps it and bails if stale.
 	const listReqId = useRef(0);
+	const browserSession = useRef(0);
+	const [childErrors, setChildErrors] = useState<ReadonlyMap<string, string>>(
+		new Map()
+	);
 
 	// Load a folder's children once, caching them so re-expanding is instant.
 	const loadChildren = useCallback(
 		async (path: string) => {
+			const session = browserSession.current;
+			setChildErrors((previous) => {
+				const next = new Map(previous);
+				next.delete(path);
+				return next;
+			});
 			setLoadingPaths((prev) => new Set(prev).add(path));
 			try {
 				const listing = await listDirectory(
 					{ url: nodeUrl, token: nodeToken, userJwt: nodeUserJwt },
 					path
 				);
-				setChildrenByPath((prev) => new Map(prev).set(path, listing.entries));
-			} catch {
-				// Unreadable folder: cache an empty listing so it shows "No sub-folders".
-				setChildrenByPath((prev) => new Map(prev).set(path, []));
+				if (session === browserSession.current) {
+					setChildrenByPath((prev) => new Map(prev).set(path, listing.entries));
+				}
+			} catch (cause) {
+				if (session === browserSession.current) {
+					setChildErrors((previous) =>
+						new Map(previous).set(
+							path,
+							cause instanceof Error ? cause.message : "Could not read folder"
+						)
+					);
+				}
 			} finally {
-				setLoadingPaths((prev) => {
-					const next = new Set(prev);
-					next.delete(path);
-					return next;
-				});
+				if (session === browserSession.current) {
+					setLoadingPaths((prev) => {
+						const next = new Set(prev);
+						next.delete(path);
+						return next;
+					});
+				}
 			}
 		},
 		[nodeUrl, nodeToken, nodeUserJwt]
@@ -217,6 +146,8 @@ export function NodeFolderBrowser({
 	// Used on open, on node change, and when the path input is cleared.
 	const buildDefaultRoots = useCallback(async () => {
 		const reqId = ++listReqId.current;
+		browserSession.current += 1;
+		setChildErrors(new Map());
 		const target: ApiTarget = {
 			url: nodeUrl,
 			token: nodeToken,
@@ -247,7 +178,7 @@ export function NodeFolderBrowser({
 				nextRoots.map((r) =>
 					listDirectory(target, r.path)
 						.then((l) => [r.path, l.entries] as const)
-						.catch(() => [r.path, [] as DirectoryEntry[]] as const)
+						.catch((): readonly [string, DirectoryEntry[]] => [r.path, []])
 				)
 			);
 
@@ -271,7 +202,7 @@ export function NodeFolderBrowser({
 
 	// Re-root the tree at a typed path so the tree reflects what the user typed.
 	// Guarded by the same request id so out-of-order responses can't win, and
-	// confirms on Core's canonical path — not the raw input string.
+	// confirms on Core's canonical path, not the raw input string.
 	const focusPath = useCallback(
 		async (rawPath: string) => {
 			const reqId = ++listReqId.current;
@@ -323,7 +254,9 @@ export function NodeFolderBrowser({
 	// into the input (handleTreeSelect) never re-triggers a list.
 	const handlePathInputChange = useCallback(
 		(value: string) => {
+			listReqId.current += 1;
 			setPathInput(value);
+			setSelected(null);
 			setPathInvalid(false);
 			if (debounceRef.current) {
 				clearTimeout(debounceRef.current);
@@ -336,6 +269,10 @@ export function NodeFolderBrowser({
 	// Mirror a tree click into the input for coherence. A programmatic setState
 	// here does NOT fire the input's onChange, so the tree won't collapse.
 	const handleTreeSelect = useCallback((path: string) => {
+		if (debounceRef.current) {
+			clearTimeout(debounceRef.current);
+		}
+		listReqId.current += 1;
 		setSelected(path);
 		setPathInput(path);
 		setPathInvalid(false);
@@ -349,6 +286,8 @@ export function NodeFolderBrowser({
 		setPathInput("");
 		buildDefaultRoots();
 		return () => {
+			listReqId.current += 1;
+			browserSession.current += 1;
 			if (debounceRef.current) {
 				clearTimeout(debounceRef.current);
 			}
@@ -356,21 +295,27 @@ export function NodeFolderBrowser({
 	}, [open, buildDefaultRoots]);
 
 	const handleConfirm = useCallback(() => {
-		if (selected) {
+		if (selected && !pathInvalid) {
 			onSelect(selected);
 			onOpenChange(false);
 		}
-	}, [selected, onSelect, onOpenChange]);
+	}, [selected, pathInvalid, onSelect, onOpenChange]);
 
-	const locationLabel =
-		activeNode.name === "local"
-			? "this device"
-			: `the "${activeNode.name}" node`;
+	const isLocalNode = activeNode.name === "local";
+	const nodeName = activeNode.name;
+	const browseDescription = isLocalNode
+		? tl("Browse folders on this device and add one as a Ryu project.")
+		: tl('Browse folders on the "{name}" node and add one as a Ryu project.', {
+				name: nodeName,
+			});
+	const foldersHeading = isLocalNode
+		? tl("Folders on this device")
+		: tl('Folders on the "{name}" node', { name: nodeName });
 
 	return (
 		<CommandDialog
 			className="sm:max-w-lg"
-			description={`Browse folders on ${locationLabel} and add one as a Ryu project.`}
+			description={browseDescription}
 			onOpenChange={onOpenChange}
 			open={open}
 			title="Add a project folder to Ryu"
@@ -381,7 +326,6 @@ export function NodeFolderBrowser({
 					aria-invalid={pathInvalid || undefined}
 					autoCapitalize="off"
 					autoCorrect="off"
-					className="font-mono text-[12px]"
 					onKeyDown={(e) => {
 						if (e.key === "Enter") {
 							e.preventDefault();
@@ -398,29 +342,25 @@ export function NodeFolderBrowser({
 				/>
 
 				<CommandList className="h-72 max-h-72">
-					{loading && (
-						<div className="flex h-full items-center justify-center">
-							<Spinner />
-						</div>
-					)}
+					{loading && <SkeletonRows rows={6} spacing="library" />}
 					{!loading && error && (
-						<p className="px-3 py-2 text-[12px] text-status-destructive">
-							{error}
-						</p>
+						<p className="px-3 py-2 text-status-destructive text-xs">{error}</p>
 					)}
 					{!(loading || error) && roots.length === 0 && (
 						<CommandEmpty>No folders found.</CommandEmpty>
 					)}
 					{!(loading || error) && (
-						<CommandGroup heading={`Folders on ${locationLabel}`}>
+						<CommandGroup heading={foldersHeading}>
 							{roots.map((root) => (
 								<FolderRow
+									childErrors={childErrors}
 									childrenByPath={childrenByPath}
 									depth={0}
 									expanded={expanded}
 									key={root.path}
 									loadingPaths={loadingPaths}
 									node={root}
+									onRetry={loadChildren}
 									onSelect={handleTreeSelect}
 									onToggle={handleToggle}
 									selected={selected}
@@ -435,7 +375,11 @@ export function NodeFolderBrowser({
 					<Button onClick={() => onOpenChange(false)} variant="ghost">
 						Cancel
 					</Button>
-					<Button disabled={!selected} onClick={handleConfirm} type="button">
+					<Button
+						disabled={!selected || pathInvalid}
+						onClick={handleConfirm}
+						type="button"
+					>
 						Add folder to Ryu
 					</Button>
 				</div>

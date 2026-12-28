@@ -1,11 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { z } from "zod";
+import { proofEvidencePath } from "./proof-evidence-path.ts";
 
 async function proofDirectory(browserName: string) {
-	const directory = path.resolve(
-		import.meta.dirname,
-		"../../../docs/proof/performance-sweep",
+	const directory = proofEvidencePath(
+		"performance-sweep",
 		browserName === "chromium" ? "" : `${browserName}-mount`
 	);
 	await mkdir(directory, { recursive: true });
@@ -19,7 +20,9 @@ test("real companion bridge survives cosmetic renders and reconnects after docum
 	const errors: string[] = [];
 	page.on("pageerror", (e) => errors.push(e.message));
 	await page.goto("/mount-performance-proof.html");
-	const frame = page.frameLocator('iframe[title="Warmup companion"]');
+	const frame = page
+		.frameLocator('iframe[title="Warmup companion"]')
+		.frameLocator("#ryu-app-frame");
 	await expect(
 		frame.getByRole("heading", { name: "Warmup", exact: true })
 	).toBeVisible();
@@ -54,14 +57,20 @@ test("records cold and repeat mounts through the actual sandbox host", async ({
 }) => {
 	await page.goto("/mount-performance-proof.html");
 	const samples = async () =>
-		JSON.parse(
-			(await page.getByTestId("mount-timings").textContent()) ?? "[]"
-		) as Array<{
-			version: number;
-			wrapperMs: number;
-			handshakeMs: number;
-			readyMs: number;
-		}>;
+		z
+			.array(
+				z.object({
+					version: z.number(),
+					wrapperMs: z.number(),
+					handshakeMs: z.number(),
+					readyMs: z.number(),
+				})
+			)
+			.parse(
+				JSON.parse(
+					(await page.getByTestId("mount-timings").textContent()) ?? "[]"
+				)
+			);
 	await expect.poll(async () => (await samples()).length).toBe(1);
 	for (let version = 2; version <= 6; version++) {
 		await page
@@ -97,6 +106,7 @@ test("closed companion cycles release frame documents and listeners", async ({
 	const heading = () =>
 		page
 			.frameLocator('iframe[title="Warmup companion"]')
+			.frameLocator("#ryu-app-frame")
 			.getByRole("heading", { name: "Warmup", exact: true });
 	await expect(heading()).toBeVisible();
 	const close = async () => {
@@ -149,14 +159,12 @@ test("closing or replacing a companion aborts its pending own-app read", async (
 	request,
 }) => {
 	const state = async () =>
-		(await (await request.get("/proof-read-state")).json()) as {
-			started: number;
-			closed: number;
-		};
+		await (await request.get("/proof-read-state")).json();
 	const before = await state();
 	await page.goto("/mount-performance-proof.html?pendingRead=1");
 	const heading = page
 		.frameLocator('iframe[title="Warmup companion"]')
+		.frameLocator("#ryu-app-frame")
 		.getByRole("heading", { name: "Warmup", exact: true });
 	await expect(heading).toBeVisible();
 	await expect
@@ -200,7 +208,9 @@ test("completed plugin host stream closes its HTTP body through the companion br
 }) => {
 	const before = await (await request.get("/proof-host-stream-state")).json();
 	await page.goto("/mount-performance-proof.html?hostStream");
-	const frame = page.frameLocator('iframe[title="Warmup companion"]');
+	const frame = page
+		.frameLocator('iframe[title="Warmup companion"]')
+		.frameLocator("#ryu-app-frame");
 	await expect(
 		frame.getByText("Stream complete: fixture reply", { exact: true })
 	).toBeVisible();

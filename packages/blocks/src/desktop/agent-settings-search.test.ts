@@ -1,12 +1,12 @@
 // Keeps the agent-editor search index honest.
 //
 // The index stores labels VERBATIM because the DOM anchor is an exact text
-// match — a renamed row does not degrade the search, it silently breaks it. So
+// match, a renamed row does not degrade the search, it silently breaks it. So
 // this re-reads the editor source and fails on any indexed label that no longer
 // appears there, which is the only thing a unit test can check without a DOM.
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	AGENT_SETTINGS_ENTRIES,
@@ -14,7 +14,17 @@ import {
 	searchAgentSettings,
 } from "./agent-settings-search.ts";
 
-const SOURCE = readFileSync(join(import.meta.dir, "agent-edit.tsx"), "utf8");
+// The editor is split across `agent-edit.tsx` and its `agent-edit-*.tsx` parts.
+const SOURCE = readdirSync(import.meta.dir)
+	.filter(
+		(name) =>
+			(name === "agent-edit.tsx" || name.startsWith("agent-edit-")) &&
+			name.endsWith(".tsx") &&
+			!name.includes(".test.")
+	)
+	.sort()
+	.map((name) => readFileSync(join(import.meta.dir, name), "utf8"))
+	.join("\n");
 
 describe("agent settings index", () => {
 	test("every indexed label still exists in the editor", () => {
@@ -73,6 +83,18 @@ describe("searchAgentSettings", () => {
 	test("ranks a label match above a keyword-only match", () => {
 		const hits = searchAgentSettings("skills");
 		expect(hits[0]?.id).toBe("agent.skills");
+	});
+
+	test("finds the identity and account access sections by plain words", () => {
+		expect(searchAgentSettings("on my behalf")[0]?.id).toBe(
+			"agent.identity-mode"
+		);
+		expect(searchAgentSettings("treg").map((h) => h.id)).toContain(
+			"agent.account-access"
+		);
+		expect(searchAgentSettings("which accounts")[0]?.id).toBe(
+			"agent.account-access"
+		);
 	});
 
 	test("respects the limit", () => {

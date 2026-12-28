@@ -1,3 +1,4 @@
+import { useLiteralMessages } from "@ryu/i18n/react";
 import { Button } from "@ryu/ui/components/button.tsx";
 import {
 	Dialog,
@@ -14,85 +15,44 @@ import {
 } from "@ryu/ui/components/native-select.tsx";
 import { Textarea } from "@ryu/ui/components/textarea.tsx";
 import {
-	createRnpContextBundle,
-	normalizeRnpNodeUrl,
-	parseRnpContinuityBundle,
+	RNP_WORKSPACE_LIMITS,
 	type RnpContinuityBundleV0,
-	type RnpResumeResultV0,
+	type RnpWorkspaceInspectionV0,
+	type RnpWorkspaceResumeResultV0,
 } from "@ryuhq/protocol/continuity";
 import { buildRyuDeepLink } from "@ryuhq/protocol/deep-link";
 import { useEffect, useMemo, useState } from "react";
+import {
+	ContinueOnNodeWorkspace,
+	defaultUntrackedSelection,
+	selectedUntrackedBytes,
+} from "@/src/components/chat/ContinueOnNodeWorkspace.tsx";
 import { toTarget } from "@/src/lib/api/client.ts";
 import {
 	exportRnpConversation,
 	resumeRnpConversation,
 } from "@/src/lib/api/continuity.ts";
+import {
+	continueRnpWorkspace,
+	exportRnpWorkspace,
+	inspectRnpWorkspace,
+	markRnpContinued,
+	probeRnpCapabilities,
+	type WorkspaceRelayProgress,
+	workspaceErrorMessage,
+} from "@/src/lib/api/continuity-workspace.ts";
 import type { Node } from "@/src/store/useNodeStore.ts";
+import {
+	type AttemptedWorkspace,
+	buildResumeBundle,
+	type ContinueOnNodeDialogProps,
+	currentNode,
+	errorMessage,
+	NEW_CLONE_DESTINATION,
+	sameNode,
+} from "./ContinueOnNodeDialog-bundle.ts";
 
-export interface ContinueOnNodeDialogProps {
-	conversationId: string;
-	conversationTitle: string;
-	nodes: readonly Node[];
-	onCompleted: (node: Node, result: RnpResumeResultV0) => Promise<void> | void;
-	onOpenChange: (open: boolean) => void;
-	open: boolean;
-	resolveNodes?: () => readonly Node[];
-	sourceNode: Node;
-	sourceUpdatedAt?: number;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error
-		? error.message
-		: "The handoff could not finish.";
-}
-
-function sameNode(left: Node, right: Node): boolean {
-	return normalizeRnpNodeUrl(left.url) === normalizeRnpNodeUrl(right.url);
-}
-
-function currentNode(
-	reference: Node,
-	nodes: readonly Node[]
-): Node | undefined {
-	return nodes.find((node) => sameNode(node, reference));
-}
-
-function buildResumeBundle(
-	preview: RnpContinuityBundleV0,
-	contextNote: string,
-	includeAgentHint: boolean
-): RnpContinuityBundleV0 {
-	const context = contextNote
-		? createRnpContextBundle({
-				items: [
-					{
-						id: "operator-note",
-						kind: "text",
-						label: "Operator note",
-						mediaType: "text/plain",
-						text: contextNote,
-						source: { kind: "manual" },
-					},
-				],
-			})
-		: { version: 0 as const, items: [] };
-	const source = includeAgentHint
-		? preview.source
-		: {
-				conversationId: preview.source.conversationId,
-				updatedAt: preview.source.updatedAt,
-				...(preview.source.checkpointMessageId
-					? { checkpointMessageId: preview.source.checkpointMessageId }
-					: {}),
-				...(preview.source.title ? { title: preview.source.title } : {}),
-			};
-	const parsed = parseRnpContinuityBundle({ ...preview, source, context });
-	if (!parsed.ok) {
-		throw new Error(`The reviewed handoff is invalid: ${parsed.error.message}`);
-	}
-	return parsed.value;
-}
+export type { ContinueOnNodeDialogProps } from "./ContinueOnNodeDialog-bundle.ts";
 
 export function ContinueOnNodeDialog({
 	conversationId,
@@ -105,6 +65,7 @@ export function ContinueOnNodeDialog({
 	sourceNode,
 	sourceUpdatedAt,
 }: ContinueOnNodeDialogProps) {
+	const tl = useLiteralMessages();
 	const destinations = useMemo(
 		() => nodes.filter((node) => !sameNode(node, sourceNode)),
 		[nodes, sourceNode]
@@ -119,6 +80,18 @@ export function ContinueOnNodeDialog({
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
+	const [inspection, setInspection] = useState<RnpWorkspaceInspectionV0 | null>(
+		null
+	);
+	const [workspaceSupported, setWorkspaceSupported] = useState(false);
+	const [workspaceEnabled, setWorkspaceEnabled] = useState(true);
+	const [selectedUntracked, setSelectedUntracked] = useState<Set<string>>(
+		() => new Set()
+	);
+	const [attemptedWorkspace, setAttemptedWorkspace] =
+		useState<AttemptedWorkspace | null>(null);
+	const [relayProgress, setRelayProgress] =
+		useState<WorkspaceRelayProgress | null>(null);
 
 	useEffect(() => {
 		if (!open) {
@@ -143,6 +116,11 @@ export function ContinueOnNodeDialog({
 		setError(null);
 		setCopied(false);
 		setPreviewPending(true);
+		setInspection(null);
+		setWorkspaceEnabled(true);
+		setSelectedUntracked(new Set());
+		setAttemptedWorkspace(null);
+		setRelayProgress(null);
 
 		const availableNodes = resolveNodes?.() ?? nodes;
 		const currentSource = currentNode(sourceNode, availableNodes);
@@ -151,6 +129,16 @@ export function ContinueOnNodeDialog({
 			setPreviewPending(false);
 			return;
 		}
+		// The working tree is optional: an older source, a thread without a git
+		// folder or a running turn simply hides the section.
+		inspectRnpWorkspace(toTarget(currentSource), conversationId)
+			.then((inspected) => {
+				if (!cancelled) {
+					setInspection(inspected);
+					setSelectedUntracked(defaultUntrackedSelection(inspected));
+				}
+			})
+			.catch(() => undefined);
 		void exportRnpConversation(toTarget(currentSource), conversationId, {
 			version: 0,
 			ifUpdatedAt: sourceUpdatedAt,
@@ -162,7 +150,7 @@ export function ContinueOnNodeDialog({
 					setPreview(bundle);
 				}
 			})
-			.catch((cause: unknown) => {
+			.catch((cause) => {
 				if (!cancelled) {
 					setError(errorMessage(cause));
 				}
@@ -178,7 +166,76 @@ export function ContinueOnNodeDialog({
 		};
 	}, [conversationId, nodes, open, resolveNodes, sourceNode, sourceUpdatedAt]);
 
+	useEffect(() => {
+		const destination = destinations.find((node) => node.name === selectedName);
+		if (!(open && destination)) {
+			setWorkspaceSupported(false);
+			return;
+		}
+		let cancelled = false;
+		setWorkspaceSupported(false);
+		// An older or unreachable destination only hides the optional working-tree
+		// section; the transcript can still move, and Continue reports its errors.
+		probeRnpCapabilities(toTarget(destination))
+			.then((supported) => {
+				if (!cancelled) {
+					setWorkspaceSupported(supported);
+				}
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, [destinations, open, selectedName]);
+
 	const locked = pending || attemptedBundle !== null;
+	const workspaceAvailable = Boolean(inspection && workspaceSupported);
+	const workspaceBlocked =
+		workspaceAvailable &&
+		workspaceEnabled &&
+		attemptedWorkspace === null &&
+		inspection !== null &&
+		(selectedUntracked.size > RNP_WORKSPACE_LIMITS.untrackedCount ||
+			selectedUntrackedBytes(inspection, selectedUntracked) >
+				RNP_WORKSPACE_LIMITS.untrackedTotalBytes);
+	const toggleUntracked = (path: string) => {
+		setSelectedUntracked((current) => {
+			const next = new Set(current);
+			if (next.has(path)) {
+				next.delete(path);
+			} else {
+				next.add(path);
+			}
+			return next;
+		});
+	};
+
+	/** Export once, then reuse the same manifest and folder choice on retry. */
+	const workspaceForAttempt = async (
+		source: Node
+	): Promise<AttemptedWorkspace | null> => {
+		if (attemptedWorkspace) {
+			return attemptedWorkspace;
+		}
+		if (!(workspaceAvailable && workspaceEnabled && inspection)) {
+			return null;
+		}
+		const manifest = await exportRnpWorkspace(
+			toTarget(source),
+			conversationId,
+			{
+				version: 0,
+				ifHead: inspection.repo.baseCommit,
+				includeUntracked: [...selectedUntracked].sort(),
+				...(sourceUpdatedAt === undefined
+					? undefined
+					: { ifUpdatedAt: sourceUpdatedAt }),
+			}
+		);
+		const attempt = { manifest, destination: NEW_CLONE_DESTINATION };
+		setAttemptedWorkspace(attempt);
+		return attempt;
+	};
 	const handleContinue = async () => {
 		if (!preview) {
 			return;
@@ -201,11 +258,37 @@ export function ContinueOnNodeDialog({
 			if (!attemptedBundle) {
 				setAttemptedBundle(bundle);
 			}
+			const workspace = await workspaceForAttempt(currentSource);
+			// Transcript first (idempotent), then the working tree, then the
+			// source marking, which only runs once the destination rebuilt the tree.
 			const result = await resumeRnpConversation(toTarget(destination), bundle);
-			await onCompleted(destination, result);
+			let workspaceResult: RnpWorkspaceResumeResultV0 | undefined;
+			if (workspace) {
+				workspaceResult = await continueRnpWorkspace({
+					conversationId,
+					source: toTarget(currentSource),
+					destination: toTarget(destination),
+					manifest: workspace.manifest,
+					destinationChoice: workspace.destination,
+					nodeLabel: destination.name,
+					bundleId: bundle.bundleId,
+					onProgress: setRelayProgress,
+				});
+			} else {
+				try {
+					await markRnpContinued(toTarget(currentSource), conversationId, {
+						nodeLabel: destination.name,
+						bundleId: bundle.bundleId,
+						at: Date.now(),
+					});
+				} catch {
+					// An older source cannot record the marker; the transcript moved.
+				}
+			}
+			await onCompleted(destination, result, workspaceResult);
 			onOpenChange(false);
 		} catch (cause) {
-			setError(errorMessage(cause));
+			setError(workspaceErrorMessage(cause, errorMessage(cause)));
 		} finally {
 			setPending(false);
 		}
@@ -238,14 +321,19 @@ export function ContinueOnNodeDialog({
 			}}
 			open={open}
 		>
-			<DialogContent className="gap-5 sm:max-w-[36rem]">
+			{/* The working-tree review can outgrow a short window; scroll inside the
+			    dialog so the footer actions stay reachable. */}
+			<DialogContent
+				appearance="continue-on-node"
+				className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+			>
 				<DialogHeader>
 					<DialogTitle>Continue on another node</DialogTitle>
 					<DialogDescription>
-						Review the exact visible transcript from {sourceNode.name} before
-						copying it. Node credentials, structured authentication data, files,
-						tool state, workspace paths, and the running agent session stay
-						behind.
+						{tl(
+							"Review the exact visible transcript from {name} before copying it. Node credentials, structured authentication data, tool state, workspace paths, and the running agent session stay behind. Files move only when you bring the reviewed working tree.",
+							{ name: sourceNode.name }
+						)}
 					</DialogDescription>
 				</DialogHeader>
 
@@ -277,7 +365,11 @@ export function ContinueOnNodeDialog({
 						<div className="flex items-center justify-between gap-3">
 							<Label>Reviewed transcript</Label>
 							<span className="text-muted-foreground text-xs">
-								{preview ? `${preview.messages.length} messages` : "Loading…"}
+								{preview
+									? tl("{length} messages", {
+											length: String(preview.messages.length),
+										})
+									: "Loading…"}
 							</span>
 						</div>
 						<div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3">
@@ -299,14 +391,29 @@ export function ContinueOnNodeDialog({
 							)}
 						</div>
 						<p className="text-muted-foreground text-xs">
-							“{reviewedTitle}” from {sourceNode.name}
 							{preview?.selection.omittedEarlierMessages
-								? "; earlier messages are omitted"
-								: "; no earlier visible messages are omitted"}
-							. Visible messages can contain pasted secrets, so review them
-							before continuing.
+								? tl(
+										"“{reviewedTitle}” from {name}; earlier messages are omitted. Visible messages can contain pasted secrets, so review them before continuing.",
+										{ name: sourceNode.name, reviewedTitle }
+									)
+								: tl(
+										"“{reviewedTitle}” from {name}; no earlier visible messages are omitted. Visible messages can contain pasted secrets, so review them before continuing.",
+										{ name: sourceNode.name, reviewedTitle }
+									)}
 						</p>
 					</div>
+
+					{workspaceAvailable && inspection ? (
+						<ContinueOnNodeWorkspace
+							enabled={workspaceEnabled}
+							inspection={inspection}
+							locked={locked}
+							onEnabledChange={setWorkspaceEnabled}
+							onToggleUntracked={toggleUntracked}
+							progress={relayProgress}
+							selectedUntracked={selectedUntracked}
+						/>
+					) : null}
 
 					<div className="grid gap-2">
 						<Label htmlFor="rnp-context-note">Context note (optional)</Label>
@@ -348,7 +455,7 @@ export function ContinueOnNodeDialog({
 					) : null}
 				</div>
 
-				<DialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+				<DialogFooter className="flex-col-reverse sm:flex-row sm:justify-between">
 					<Button
 						disabled={pending}
 						onClick={() => void handleCopyLink()}
@@ -357,7 +464,7 @@ export function ContinueOnNodeDialog({
 						{copied ? "Handoff link copied" : "Copy handoff link"}
 					</Button>
 					<Button
-						disabled={!(preview && selectedName) || pending}
+						disabled={!(preview && selectedName) || pending || workspaceBlocked}
 						onClick={() => void handleContinue()}
 					>
 						{pending

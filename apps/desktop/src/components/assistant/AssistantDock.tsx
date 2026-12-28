@@ -1,7 +1,6 @@
-import { Logo } from "@ryu/ui/components/logo";
-import { useEffect, useState } from "react";
+import { Logo } from "@ryu/ui/components/logo.tsx";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useAssistantStore } from "@/src/store/useAssistantStore.ts";
-import { AssistantPanel } from "./AssistantPanel.tsx";
 import { MorphPopover } from "./MorphPopover.tsx";
 import { ISLAND_CHROME, ISLAND_FILL } from "./skin.ts";
 
@@ -15,10 +14,23 @@ const PANEL_WIDTH = 400;
 const PANEL_MAX_HEIGHT = 620;
 const PANEL_VIEWPORT_MARGIN = 32;
 
+// The panel (and its chat graph) loads on first open, not with the shell. The
+// shell's docked layout lazy-loads the same module, so both share one chunk.
+const loadAssistantPanel = () =>
+	import("./AssistantPanel.tsx").then((module) => ({
+		default: module.AssistantPanel,
+	}));
+const AssistantPanel = lazy(loadAssistantPanel);
+function warmAssistantPanel(): void {
+	// Only a prefetch; opening the panel loads it again through lazy(), which
+	// surfaces a real load failure.
+	loadAssistantPanel().catch(() => undefined);
+}
+
 /**
  * The always-present Ask Ryu surface. When closed it's a round button wearing the
  * island's cursor-tracking, blinking eyes (`Logo variant="eyes"`, zoomed in). Tap
- * it and the button springs straight into the floating chat window — one glass
+ * it and the button springs straight into the floating chat window, one glass
  * surface morphing open, no menu, the window *is* the morph target (it hosts
  * `<AssistantPanel bare />` as the popover's content). The panel's own close
  * control (or Escape) melts it back.
@@ -65,7 +77,7 @@ export function AssistantDock() {
 			// open panel read as the same card relaxing open.
 			bgClassName={ISLAND_FILL}
 			chromeClassName={ISLAND_CHROME}
-			className="fixed right-4 bottom-4 z-50"
+			className="fixed end-4 bottom-4 z-50"
 			contentHeight={panelSize.height}
 			contentWidth={panelSize.width}
 			dismissable={false}
@@ -74,12 +86,21 @@ export function AssistantDock() {
 			trigger={
 				// The island's exact eyes: 34px in a 40px circle, drawn in the skin's
 				// light text color (currentColor) on the dark glass.
-				<Logo className="text-current" size={EYES_SIZE} variant="eyes" />
+				// Pointing at the launcher warms the panel chunk, so the morph opens
+				// onto the real panel rather than an empty frame.
+				<span
+					className="flex items-center justify-center"
+					onPointerEnter={warmAssistantPanel}
+				>
+					<Logo size={EYES_SIZE} tone="inherit" variant="eyes" />
+				</span>
 			}
 			triggerLabel="Ask Ryu"
 			triggerSize={TRIGGER_SIZE}
 		>
-			<AssistantPanel bare />
+			<Suspense fallback={null}>
+				<AssistantPanel bare />
+			</Suspense>
 		</MorphPopover>
 	);
 }

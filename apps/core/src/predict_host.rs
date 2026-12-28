@@ -8,7 +8,7 @@
 //! trait, wiring the crate to Core's real machinery:
 //!
 //! - **enabled flag** → [`crate::predict::is_enabled`] (the plugin-owned kernel
-//!   switch, seeded at boot + flipped on plugin enable/disable — stays in Core),
+//!   switch, seeded at boot + flipped on plugin enable/disable, stays in Core),
 //! - **preferences** → [`crate::server::ServerState::preferences`],
 //! - **agent-bound model** → [`crate::server::ServerState::agent_store`],
 //! - **default model** → [`crate::registry::DEFAULT_LLM_MODEL`],
@@ -71,6 +71,14 @@ impl ryu_predict::PredictHost for CorePredictHost {
         system: &str,
         user: &str,
     ) -> Result<String, String> {
-        crate::server::call_side_model(&self.state, model, effort, system, user).await
+        crate::server::call_side_model(
+            &self.state,
+            &crate::sidecar::gateway::SidePurpose::Predict,
+            model,
+            effort,
+            system,
+            user,
+        )
+        .await
     }
 }

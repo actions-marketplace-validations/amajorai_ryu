@@ -2,7 +2,7 @@
 // bar-placed `select` entries of `contributes.composer_controls[]`.
 //
 // This is the renderer for the half of the vocabulary that does NOT belong in a
-// menu — a live pill, a one-shot button, an inline mode picker. It exists so an
+// menu, a live pill, a one-shot button, an inline mode picker. It exists so an
 // app can put a real control in the composer declaratively instead of the shell
 // hand-writing one per app (the thing `dock_panels` did for the workspace docks).
 //
@@ -12,7 +12,7 @@
 //
 // Two host rules are load-bearing here:
 //   - a `chip` polls its declared `source` through the host's authenticated Core
-//     seam (`/api/…` only, exactly like a declarative view) — the manifest never
+//     seam (`/api/…` only, exactly like a declarative view), the manifest never
 //     names a host, and no plugin code runs;
 //   - an `action` dispatches through `POST /api/plugins/:id/host`, which is
 //     grant-gated Core-side, so a capability the owning app was not granted is
@@ -22,22 +22,18 @@ import {
 	contributionSourceRequest,
 	sourceItemsFromResponse,
 } from "@ryu/app-host/views";
-import { Button } from "@ryu/ui/components/button";
-import { Icon } from "@ryu/ui/components/icon";
+import { type LiteralMessage, useLiteralMessages } from "@ryu/i18n/react";
+import { Button } from "@ryu/ui/components/button.tsx";
+import { Icon } from "@ryu/ui/components/icon.tsx";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
-} from "@ryu/ui/components/popover";
-import { toast } from "@ryu/ui/components/sileo";
-import { cn } from "@ryu/ui/lib/utils";
+} from "@ryu/ui/components/popover.tsx";
+import { toast } from "@ryu/ui/components/sileo.tsx";
+import { cn } from "@ryu/ui/lib/utils.ts";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
-import {
-	COMPOSER_SELECT_ITEM,
-	COMPOSER_SELECT_POPOVER,
-	COMPOSER_SELECT_TRIGGER,
-} from "@/components/agent-elements/input/composer-select.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
 	composerSelectOptions,
 	composerSelectValue,
@@ -46,6 +42,7 @@ import {
 import { useActiveNode } from "@/src/hooks/useActiveNode.ts";
 import { apiUrl, requestHeaders, toTarget } from "@/src/lib/api/client.ts";
 import { pluginHostInvoke } from "@/src/lib/api/plugins.ts";
+import { manifestCopy, optionalManifestCopy } from "@/src/lib/manifest-copy.ts";
 
 /** How often a `chip` re-reads its source. Slow enough to be free, fast enough
  *  that a pill tracking a recording/selection reads as live. */
@@ -92,8 +89,26 @@ export function PluginComposerBarControls({
 	);
 }
 
+/** A control's manifest copy (label, description, option labels) in the
+ *  active locale. Values, flags and the live chip title stay as they are. */
+function localizeControl(
+	tl: LiteralMessage,
+	control: KnownComposerControl
+): KnownComposerControl {
+	return {
+		...control,
+		description: optionalManifestCopy(tl, control.description),
+		label: manifestCopy(tl, control.label),
+		// Core forwards entries verbatim; `composerSelectOptions` drops a
+		// malformed option later, so only a real one is mapped here.
+		options: control.options?.map((option) =>
+			option ? { ...option, label: manifestCopy(tl, option.label) } : option
+		),
+	};
+}
+
 function PluginComposerBarControl({
-	control,
+	control: declared,
 	values,
 	onValueChange,
 	onActionFired,
@@ -103,6 +118,8 @@ function PluginComposerBarControl({
 	onValueChange: (flag: string, value: string | null) => void;
 	values: Record<string, string>;
 }) {
+	const tl = useLiteralMessages();
+	const control = useMemo(() => localizeControl(tl, declared), [tl, declared]);
 	if (control.type === "chip") {
 		return <PluginComposerChip control={control} onValue={onValueChange} />;
 	}
@@ -145,7 +162,7 @@ function PluginComposerSelect({
 	const [open, setOpen] = useState(false);
 	const options = composerSelectOptions(control);
 	const value = composerSelectValue(control, values);
-	// Nothing pickable (an options-less or malformed `select`) — render nothing
+	// Nothing pickable (an options-less or malformed `select`), render nothing
 	// rather than a dead trigger.
 	if (options.length === 0) {
 		return null;
@@ -156,8 +173,8 @@ function PluginComposerSelect({
 			<PopoverTrigger
 				render={
 					<Button
+						appearance="composer-settings"
 						aria-label={control.label}
-						className={COMPOSER_SELECT_TRIGGER}
 						size="sm"
 						title={control.description ?? control.label}
 						type="button"
@@ -170,16 +187,15 @@ function PluginComposerSelect({
 			</PopoverTrigger>
 			<PopoverContent
 				align="start"
-				className={COMPOSER_SELECT_POPOVER}
+				className="max-h-80 w-auto min-w-[200px] max-w-[280px] overflow-y-auto"
 				side="top"
 				sideOffset={6}
 			>
 				{options.map((option) => (
 					<Button
-						className={cn(
-							COMPOSER_SELECT_ITEM,
-							option.value === value ? "text-foreground" : "text-foreground/80"
-						)}
+						appearance={
+							option.value === value ? "composer-mode-active" : "composer-mode"
+						}
 						key={option.value}
 						onClick={() => {
 							onValue(control.flag, option.value);
@@ -202,7 +218,7 @@ function PluginComposerSelect({
  * A live pill. The declared `source` is polled through the host's authenticated
  * Core seam and the FIRST row is the current value: its title is displayed, its
  * id is exposed through `flag`. An empty result (or a failing source) clears the
- * flag and the pill falls back to the control's own label — so a chip whose app
+ * flag and the pill falls back to the control's own label, so a chip whose app
  * has nothing to report reads as idle instead of stale.
  */
 function PluginComposerChip({
@@ -259,7 +275,7 @@ function PluginComposerChip({
 	return (
 		<span
 			className={cn(
-				"inline-flex items-center gap-1 rounded-md px-1.5 text-[12px] leading-4",
+				"inline-flex items-center gap-1 rounded-md px-1.5 text-xs leading-4",
 				first ? "text-foreground" : "text-muted-foreground"
 			)}
 			title={control.description ?? control.label}
@@ -274,7 +290,7 @@ function PluginComposerChip({
 
 /**
  * A one-shot button. Dispatches the declared `capability` (+ `args`) through the
- * plugin host bridge — grant-gated in Core — and marks its `flag` on success so
+ * plugin host bridge (grant-gated in Core) and marks its `flag` on success so
  * the turn hook can see that it fired.
  */
 function PluginComposerAction({
@@ -309,7 +325,7 @@ function PluginComposerAction({
 		}
 	}, [capability, control.args, control.plugin, flag, node, onFired]);
 
-	// An `action` with no capability has nothing to dispatch — skip it rather
+	// An `action` with no capability has nothing to dispatch, skip it rather
 	// than render a button that cannot do anything.
 	if (!capability) {
 		return null;
@@ -317,8 +333,8 @@ function PluginComposerAction({
 
 	return (
 		<Button
+			appearance="composer-settings"
 			aria-label={control.label}
-			className={COMPOSER_SELECT_TRIGGER}
 			disabled={busy}
 			onClick={() => {
 				void fire();

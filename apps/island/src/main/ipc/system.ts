@@ -9,7 +9,7 @@
 // The attach action opens an image picker (parented to the island window so it is
 // modal-attached), reads each chosen file into a data URL, and returns them. The
 // renderer stages them on the composer and sends them to Core as image file-parts
-// — the same multimodal path the desktop composer uses. Only images are offered:
+// the same multimodal path the desktop composer uses. Only images are offered:
 // the island chat is text-only otherwise and the default agent has no file tools,
 // so an arbitrary-file attach would be a dead button.
 
@@ -22,23 +22,28 @@ import {
 	type OpenDialogOptions,
 	shell,
 } from "electron";
+import { z } from "zod";
+import { attachDialogLabels } from "../../shared/attach-dialog.ts";
 import { IPC, type IslandAttachment } from "../../shared/ipc.ts";
 
 /** Only these schemes may be handed to the OS; everything else is ignored. */
 const SAFE_SCHEME_RE = /^https?:\/\//i;
 
 /** Image extensions offered in the picker, mapped to their MIME type. */
-const IMAGE_MIME: Record<string, string> = {
-	".png": "image/png",
-	".jpg": "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif": "image/gif",
-	".webp": "image/webp",
-};
+const IMAGE_MIME = new Map(
+	Object.entries({
+		".png": "image/png",
+		".jpg": "image/jpeg",
+		".jpeg": "image/jpeg",
+		".gif": "image/gif",
+		".webp": "image/webp",
+	})
+);
+const externalUrlSchema = z.string().trim().regex(SAFE_SCHEME_RE);
 
 /** Read one image path into an attachment (data URL), or null if unreadable. */
 async function readAttachment(path: string): Promise<IslandAttachment | null> {
-	const mimeType = IMAGE_MIME[extname(path).toLowerCase()];
+	const mimeType = IMAGE_MIME.get(extname(path).toLowerCase());
 	if (!mimeType) {
 		return null;
 	}
@@ -58,22 +63,32 @@ async function readAttachment(path: string): Promise<IslandAttachment | null> {
 
 /** Register the system IPC handlers (open-external + attach images). */
 export function registerSystemIpc(getWindow: () => BrowserWindow | null): void {
-	ipcMain.handle(IPC.system.openExternal, async (_event, url: unknown) => {
-		if (typeof url !== "string" || !SAFE_SCHEME_RE.test(url.trim())) {
-			return;
+	ipcMain.handle(
+		IPC.system.openExternal,
+		async (_event, url: Parameters<typeof externalUrlSchema.safeParse>[0]) => {
+			const parsed = externalUrlSchema.safeParse(url);
+			if (!parsed.success) {
+				return;
+			}
+			await shell.openExternal(parsed.data);
 		}
-		await shell.openExternal(url.trim());
-	});
+	);
 
 	ipcMain.handle(
 		IPC.system.attachFiles,
-		async (): Promise<IslandAttachment[]> => {
+		async (_event, rawLabels: unknown): Promise<IslandAttachment[]> => {
 			const win = getWindow();
+			// The renderer sends this copy translated (main has no translator);
+			// missing or malformed labels fall back to English.
+			const labels = attachDialogLabels(rawLabels);
 			const options: OpenDialogOptions = {
 				properties: ["openFile", "multiSelections"],
-				title: "Attach images",
+				title: labels.title,
 				filters: [
-					{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] },
+					{
+						name: labels.filterName,
+						extensions: ["png", "jpg", "jpeg", "gif", "webp"],
+					},
 				],
 			};
 			// Parent to the island window when present so the picker is modal-attached;

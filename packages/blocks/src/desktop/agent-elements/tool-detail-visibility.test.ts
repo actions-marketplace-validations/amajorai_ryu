@@ -57,6 +57,29 @@ describe("isHiddenAtNoDetail", () => {
 		);
 	});
 
+	it("keeps cards that ask the user something", () => {
+		// The agent ended its turn to wait for the answer, so the card must not
+		// vanish with the rest of the tool detail.
+		expect(isHiddenAtNoDetail({ type: "tool-feedback.draft" })).toBe(false);
+		expect(
+			isHiddenAtNoDetail({ type: "dynamic-tool", toolName: "feedback.draft" })
+		).toBe(false);
+		expect(isHiddenAtNoDetail({ type: "tool-consent.connect_app" })).toBe(
+			false
+		);
+		expect(isHiddenAtNoDetail({ type: "tool-shopping.shortlist" })).toBe(false);
+		expect(
+			isHiddenAtNoDetail({
+				type: "dynamic-tool",
+				toolName: "shopping.shortlist",
+			})
+		).toBe(false);
+		// Only the exact tool counts.
+		expect(
+			isHiddenAtNoDetail({ type: "dynamic-tool", toolName: "feedback.send" })
+		).toBe(true);
+	});
+
 	it("hides thinking/reasoning traces, which arrive as tool parts", () => {
 		expect(isHiddenAtNoDetail({ type: "tool-Thinking" })).toBe(true);
 		expect(
@@ -82,6 +105,32 @@ describe("isHiddenAtNoDetail", () => {
 	it("hides tool-TaskOutput even when it failed, as the render loop does", () => {
 		expect(
 			isHiddenAtNoDetail({ type: "tool-TaskOutput", state: "output-error" })
+		).toBe(true);
+	});
+
+	it("keeps a confirm card, whether it still waits or was answered", () => {
+		const confirm = {
+			input: {
+				confirm: {
+					buttons: [{ id: "send", label: "Send" }],
+					title: "Send this email?",
+				},
+				questions: [],
+			},
+			type: "tool-Question",
+		};
+		expect(isHiddenAtNoDetail(confirm)).toBe(false);
+		expect(
+			isHiddenAtNoDetail({
+				...confirm,
+				output: { confirm: { buttonId: "send" } },
+				state: "output-available",
+			})
+		).toBe(false);
+		expect(hasVisibleContentAtNoDetail([confirm])).toBe(true);
+		// A plain Question row is tool detail like any other.
+		expect(
+			isHiddenAtNoDetail({ input: { questions: [] }, type: "tool-Question" })
 		).toBe(true);
 	});
 

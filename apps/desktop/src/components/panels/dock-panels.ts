@@ -1,3 +1,8 @@
+import { z } from "zod";
+import type {
+	PersistedDockTabKind,
+	WorkspaceSessionTab,
+} from "@/src/lib/workspace-session.ts";
 // The data-driven half of the workspace docks: turning an enabled app's
 // `contributes.dock_panels[]` entries into dock tabs.
 //
@@ -7,7 +12,7 @@
 // placement, order) and the shell renders it, which also means disabling the app
 // removes the tab with no shell change. The shell keeps owning the panels that
 // are genuinely shell infrastructure (terminal, code review, files, cowork,
-// subagent, artifact, inspector, mission) — those are not apps and have nothing
+// subagent, artifact, inspector, mission), those are not apps and have nothing
 // to contribute from.
 //
 // Everything here is PURE (no React, no fetch) so the ordering/placement/
@@ -15,28 +20,33 @@
 // `WorkspacePanels.tsx`, which owns the native component registry.
 
 import { DOCK_PANEL_KINDS, type DockPanelKind } from "@ryu/app-host/views";
+import type { WorkbenchRegion } from "@ryu/workbench/model";
 import type { PluginDockPanel } from "@/src/lib/api/plugins.ts";
 
 /** One of the two workspace docks a panel can be offered in. `"both"` is a
- *  PLACEMENT, never a dock — it fans out into these two. */
+ *  PLACEMENT, never a dock, it fans out into these two. */
 export type DockSide = "bottom" | "right";
 
 /** Panels the SHELL owns. Not apps: they render shell infrastructure (a terminal,
  *  the diff of the open folder, the current run's cowork context …) and are
  *  always offered, contributions or not. */
-export type BuiltinTabKind =
-	| "terminal"
-	| "codereview"
-	| "files"
-	| "gitgraph"
-	| "cowork"
-	| "sources"
-	| "subagents"
-	| "subagent"
-	| "artifact"
-	| "inspector"
-	| "context"
-	| "mission";
+const builtinDockTabKindSchema = z.enum([
+	"terminal",
+	"codereview",
+	"files",
+	"gitgraph",
+	"cowork",
+	"sources",
+	"subagents",
+	"subagent",
+	"artifact",
+	"inspector",
+	"context",
+	"mission",
+	"agent-activity",
+	"box-screen",
+]);
+export type BuiltinTabKind = z.infer<typeof builtinDockTabKindSchema>;
 
 /** A contributed panel's tab kind: the `plugin:<pluginId>:<panelId>` key minted
  *  by {@link pluginDockPanelKey}. Kept as a template-literal type so a tab kind
@@ -53,13 +63,32 @@ export type PluginTabKind = `plugin:${string}`;
  * reasons. It keeps `PanelTab`/`ProjectDockTab` a single-discriminant shape, so
  * the persisted project-dock rows (which only carry `kind`/`label`/`side`)
  * restore a pinned page with no schema change; and it makes
- * `usePanelTabs.openTab`'s reuse-by-kind dedup per-PAGE for free — raising the
+ * `usePanelTabs.openTab`'s reuse-by-kind dedup per-PAGE for free, raising the
  * same page twice re-focuses its tab instead of stacking a second copy.
  */
 export type RouteTabKind = `route:${string}`;
 
 /** What a dock tab is: a shell-owned panel, an app-contributed one, or a page. */
 export type DockTabKind = BuiltinTabKind | PluginTabKind | RouteTabKind;
+
+const dockTabKindSchema = z.union([
+	builtinDockTabKindSchema,
+	z.templateLiteral(["plugin:", z.string()]),
+	z.templateLiteral(["route:", z.string()]),
+]);
+export interface RestoredDockTabKind {
+	kind: DockTabKind | "unavailable";
+	persistedKind?: PersistedDockTabKind;
+}
+/** Keep unknown saved identifiers intact while using an unavailable renderer. */
+export function restoreDockTabKind(
+	persistedKind: PersistedDockTabKind
+): RestoredDockTabKind {
+	const parsed = dockTabKindSchema.safeParse(persistedKind);
+	return parsed.success
+		? { kind: parsed.data }
+		: { kind: "unavailable", persistedKind };
+}
 
 /** True when the tab is an app-contributed panel rather than a built-in. */
 export function isPluginTabKind(kind: DockTabKind): kind is PluginTabKind {
@@ -82,7 +111,7 @@ export function routeTabPath(kind: DockTabKind): string {
 }
 
 /** The empty-split-pane picker. Spelled out rather than imported from
- *  `lib/splitPresets.ts` to keep this module free of the split-tree graph — it is
+ *  `lib/splitPresets.ts` to keep this module free of the split-tree graph, it is
  *  the pure, unit-tested half of the dock. `dock-panels.test.ts` asserts the two
  *  agree. */
 const PANE_CHOOSER_ROUTE = "/pane";
@@ -94,7 +123,7 @@ const PANE_CHOOSER_ROUTE = "/pane";
  * so the only genuinely unsafe input is a path that is not a route at all. Two
  * paths are refused: the empty-pane CHOOSER, whose whole job is to replace itself
  * with a window tab (it has no meaning inside a dock), and anything not rooted at
- * `/` — a relative or scheme-bearing string is never a tab route, and treating one
+ * `/`, a relative or scheme-bearing string is never a tab route, and treating one
  * as a route would hand the registry's pattern matchers attacker-shaped input.
  *
  * `/chat` is deliberately ALLOWED: `WorkspacePanels` renders its docks only when
@@ -112,11 +141,11 @@ export function isDockableRoutePath(path: string): boolean {
  * Kinds that can be pinned and shared across chats in the same project folder.
  *
  * Workspace infrastructure (terminal, files, changes, app panels) belongs to the
- * project, not a single chat — pinning opts them into that shared strip. Chat-run
+ * project, not a single chat, pinning opts them into that shared strip. Chat-run
  * panels (cowork / subagent / artifact / inspector / context / mission) stay
  * conversation-local and are never pinnable: each describes ONE conversation's
  * run, so sharing the live instance across the folder's chats would show the
- * wrong thread's data — a context breakdown would show the wrong chat's numbers,
+ * wrong thread's data, a context breakdown would show the wrong chat's numbers,
  * a turn digest the wrong chat's work.
  *
  * This is also why a conversation-local panel cannot be an app's
@@ -130,11 +159,12 @@ export function isPinnableDockTabKind(kind: DockTabKind): boolean {
 	if (isPluginTabKind(kind)) {
 		return true;
 	}
-	// A PAGE is workspace-level, not conversation-level — the Spaces library or
-	// the Store shows the same thing in every chat of the folder — so it pins like
+	// A PAGE is workspace-level, not conversation-level, the Spaces library or
+	// the Store shows the same thing in every chat of the folder, so it pins like
 	// a terminal. The one page that carries per-chat state is `/chat`, and it
 	// carries its OWN (its conversation id), not the host chat's, so sharing the
-	// live instance across the folder is still correct.
+	// live instance across the folder is still correct. Agent activity is also
+	// conversation-local because the selected chat agent supplies its contents.
 	if (isRouteTabKind(kind)) {
 		return true;
 	}
@@ -151,7 +181,7 @@ export function isPinnableDockTabKind(kind: DockTabKind): boolean {
  *
  * This is the same key `pluginDockPanelKey` in `hooks/usePluginContributions.ts`
  * mints, spelled out here rather than imported so this module stays free of the
- * React/query graph — it is the pure, unit-tested half of the dock, and pulling a
+ * React/query graph, it is the pure, unit-tested half of the dock, and pulling a
  * hooks module (and the pages it registers routes for) in behind it would make
  * every test load the app. The format is asserted in `dock-panels.test.ts`; if it
  * ever changes, both definitions move together.
@@ -163,7 +193,7 @@ export function dockTabKind(panel: {
 	return `plugin:${panel.plugin}:${panel.id}`;
 }
 
-/** The registry key a `panel: "native"` entry resolves its shell component by —
+/** The registry key a `panel: "native"` entry resolves its shell component by,
  *  `<plugin>/<id>`, as documented on the Rust `DockPanelContribution`. */
 export function nativeDockPanelKey(panel: {
 	id: string;
@@ -174,15 +204,30 @@ export function nativeDockPanelKey(panel: {
 
 /** Whether `panel` names a render mode this build knows how to draw. An unknown
  *  member (a newer Core, a hand-written manifest) must degrade to a placeholder,
- *  never crash the dock — the same forward-compatibility rule the contract states. */
+ *  never crash the dock, the same forward-compatibility rule the contract states. */
 export function isKnownDockPanelKind(panel: string): panel is DockPanelKind {
-	return (DOCK_PANEL_KINDS as readonly string[]).includes(panel);
+	return z.enum(DOCK_PANEL_KINDS).safeParse(panel).success;
 }
 
-/** Whether a contributed panel is offered in `side`. Mirrors the Rust
+/** The workbench region where a contributed panel prefers to open. `"both"`
+ *  retains its legacy bottom/right offering through {@link panelDocksIn}, so its
+ *  deterministic single-region preference is bottom. Unknown wire values also
+ *  fall back to bottom rather than making the panel unreachable. */
+export function panelPreferredRegion(panel: PluginDockPanel): WorkbenchRegion {
+	const placement: string = panel.placement;
+	if (placement === "left" || placement === "center" || placement === "right") {
+		return placement;
+	}
+	return "bottom";
+}
+
+/** Whether a contributed panel is offered in a legacy `side`. Mirrors the Rust
  *  `DockPanelPlacement::docks()` fan-out, and is LENIENT for the same reason its
  *  deserializer is: a placement this build has never heard of falls back to the
- *  bottom dock rather than making the panel unreachable. */
+ *  bottom dock rather than making the panel unreachable.
+ *
+ * @deprecated Use {@link panelPreferredRegion} with the workbench source registry.
+ */
 export function panelDocksIn(panel: PluginDockPanel, side: DockSide): boolean {
 	const placement: string = panel.placement;
 	if (placement === "both") {
@@ -196,7 +241,7 @@ export function panelDocksIn(panel: PluginDockPanel, side: DockSide): boolean {
 }
 
 /** Panels carrying no explicit `order` sort after the ordered ones, then
- *  alphabetically — a stable, declaration-order-independent result (Core
+ *  alphabetically, a stable, declaration-order-independent result (Core
  *  concatenates contributions in manifest-load order, which is not meaningful). */
 const UNORDERED = Number.MAX_SAFE_INTEGER;
 
@@ -219,6 +264,11 @@ function compareContributions(
  *  `"both"` fanned out) and `order`. Entries missing the identity fields Core is
  *  supposed to tag (`plugin`) are dropped: without an owner there is no tab key,
  *  no native registry lookup and no capability owner. */
+const dockPanelIdentitySchema = z.object({
+	plugin: z.string().min(1),
+	id: z.string().min(1),
+});
+
 export function dockPanelsFor(
 	panels: PluginDockPanel[],
 	side: DockSide
@@ -226,11 +276,7 @@ export function dockPanelsFor(
 	return panels
 		.filter(
 			(p) =>
-				typeof p.plugin === "string" &&
-				p.plugin.length > 0 &&
-				typeof p.id === "string" &&
-				p.id.length > 0 &&
-				panelDocksIn(p, side)
+				dockPanelIdentitySchema.safeParse(p).success && panelDocksIn(p, side)
 		)
 		.sort(compareContributions);
 }
@@ -249,4 +295,30 @@ export function findDockPanel(
 		return;
 	}
 	return panels.find((p) => p.plugin && p.id && dockTabKind(p) === kind);
+}
+
+export interface DockTabPersistence extends RestoredDockTabKind {
+	label: string;
+	persistedTab?: WorkspaceSessionTab;
+	pinned?: boolean;
+	projectHosted?: boolean;
+	uid: string;
+}
+/** Save an unavailable tab without erasing its original kind or project metadata. */
+export function serializeRestoredDockTab(
+	tab: DockTabPersistence
+): WorkspaceSessionTab {
+	const descriptor: WorkspaceSessionTab = {
+		...tab.persistedTab,
+		kind: tab.persistedKind ?? tab.kind,
+		label: tab.label,
+		uid: tab.uid,
+	};
+	if (tab.projectHosted) {
+		descriptor.project = true;
+		if (tab.pinned) {
+			descriptor.pinned = true;
+		}
+	}
+	return descriptor;
 }
